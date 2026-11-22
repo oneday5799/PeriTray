@@ -4,8 +4,6 @@
 
 <h1 align="center">PeriTray</h1>
 
-> 本项目原名为 PeriphMonitor，现更名为 PeriTray。
-
 <p align="center">
   一款轻量级的 Windows 系统托盘外设监控工具，实时显示所有连接设备的状态信息。
 </p>
@@ -24,10 +22,6 @@
 PeriTray 是一款运行在 Windows 系统托盘中的轻量级外设监控工具，实时检测音频、USB、蓝牙、电池、显示器等设备状态，并提供音量控制、蓝牙管理、蓝牙音频接收、全局快捷键、任务栏信息组件等功能。
 
 基于 Tauri v2 构建（Rust 后端 + 原生 HTML/CSS/JS 前端），界面采用 WinUI 风格，支持深浅主题。
-
-## 升级提醒
-
-- 项目正式更名为 PeriTray（原名 PeriphMonitor），仓库、配置、文档全面更新，**1.3.4 之前的版本建议卸载后重新安装**
 
 ## 功能
 
