@@ -139,8 +139,9 @@ curl -sS --ssl-no-revoke "https://api.github.com/repos/oneday5799/PeriTray/actio
 curl -sS --ssl-no-revoke "https://api.github.com/repos/oneday5799/PeriTray/releases/tags/vX.Y.Z"
 ```
 
-逐项核对：`conclusion=success` · `prerelease` 与「tag 是否含 `-`」一致 · **附件恰好 2 个
-`PeriTray_<ver>_{x64,arm64}-setup.exe`** · 正文含手写的各分组标题、且 **compare 链接只出现 1 次**。
+逐项核对：`conclusion=success` · `prerelease` 与「tag 是否含 `-`」一致 · **附件恰好 4 个
+（`PeriTray_<ver>_{x64,arm64}-setup.exe` + 同名 `_portable.zip`，2026-11-21 v1.4.5-beta.1 实测）**
+· 正文含手写的各分组标题、且 **compare 链接只出现 1 次**。
 ✓ **Release 页不带 `.msix`**（2026-09-22 起的产品约定）：MSIX 仍照常构建并作为 **workflow artifact**
 （`msix-*`）留存，供手动上传 Partner Center，但**不挂到 Release**（避免用户从发布页直接安装而绕过商店
 分发与更新链路）。见 `release.yml` 的 `Create Release`。

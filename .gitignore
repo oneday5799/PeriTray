@@ -25,6 +25,8 @@ Thumbs.db
 *.tmp
 *.bak
 *.user
+# 仓库根的临时调试草稿（脚本 / 日志 / 截图，本机产物不入库）
+/_out/
 
 # MSIX 打包临时文件
 /src-tauri/msix/stage/
