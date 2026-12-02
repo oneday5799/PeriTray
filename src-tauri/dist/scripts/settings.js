@@ -1,6 +1,6 @@
 /* settings.js — 设置页·入口框架：init 装配/导航与 tab 切换/ComboBox 装配薄壳/更新检测横切流程/
  *            NumberBox 焦点装配/材质浮层背景/config-changed 与 settings-tab 监听/自绘标题栏装配
- * 加载序 8/8（最后执行，调用各分区脚本提供的 init 系列与刷新函数）
+ * 加载序 9/9（最后执行，调用各分区脚本提供的 init 系列与刷新函数）
  * 提供：saveConfig/createCheckableMenu/bindToggle/createToggle/createExpandableCard/
  *       initComboBox/runUpdateCheck/copyToClipboard/showUpdateErrorFlyout/renderUpdateInfobar/
  *       updateFlyoutBackdrop 等框架级共享函数
@@ -675,6 +675,10 @@ function initTitleBar() {
 }
 
 async function init() {
+  // ✓ 取包与替换必须排在 initNavigation 之前：bindComboBox 取「当前选中文本」当值回填，
+  //   applyI18n() 若排在各 init*Tab() 之后，组合框拿到的就是未翻译的初始中文。
+  await i18nLoad();
+  applyI18n();
   initNavigation();
   initTitleBar();
 

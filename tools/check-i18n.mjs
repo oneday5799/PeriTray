@@ -20,6 +20,17 @@
 //   引入跨行态会让一个游离反引号把后续整行吞进字符串段。
 // ⚠ 已知盲区三：Rust 字符字面量（`'中'`）与 CJK Ext B 起（U+20000+）不计——
 //   UI 文案不走这两个通道，出现即按评审处理。
+//
+// ── 「首帧占位」豁免（判据 6 唯一新口径，唯一实现点：scanHtmlLine 的 exemptText）──
+// ✓ HTML 里所在行含 `data-i18n` 的**文本段**中文不计预算——方案要求 HTML 保留原文
+//   当首帧占位（`applyI18n()` 之前不许出现空白/闪烁），故同一行必然同时有
+//   `data-i18n="k"` 与中文文本节点；该串的可译性由判据 5 接管（键必须双包都存在），
+//   比「数一条中文」更强，两判据互补而非二选一。
+// ✓ 依据：豁免按**行**判定 ⇒ 中文文本节点必须留在带标记的元素自身；
+//   包一层子标签把中文挪到无标记的行，豁免即失效。
+// ✗ 豁免**不扩大到属性值**（`aria-label="中文"` / `data-i18n="中文"` 仍计数），
+//   ✗ 也不扩大到 `.js` 里的同形串（JS 侧没有首帧概念，必须走 `t()`）。
+// ✓ 位置：样本 S14 / S14b / S14c 双向钉住「带标记的行不计、不带的计入、属性照计」。
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -144,13 +155,15 @@ function scanCodeLine(line, st, kind) {
   return { literals: out, depth };
 }
 
-/** html 单行扫描：标签外文本段 + 标签内带引号的属性值；st 携带 <!-- --> 与标签态。 */
-function scanHtmlLine(line, st) {
+/** html 单行扫描：标签外文本段 + 标签内带引号的属性值；st 携带 <!-- --> 与标签态。
+ *  ✓ exemptText（所在行含 `data-i18n`）时只丢**文本段**，属性值照收——
+ *    「首帧占位」豁免的口径见文件头，✗ 不得顺手把豁免挪到属性分支。 */
+function scanHtmlLine(line, st, exemptText = false) {
   const out = [];
   let text = "";
   let i = 0;
   const flush = () => {
-    if (text.trim() !== "") out.push(text);
+    if (text.trim() !== "" && !exemptText) out.push(text);
     text = "";
   };
   while (i < line.length) {
@@ -319,7 +332,7 @@ function fileLiterals(rel, lines) {
   for (let i = 0; i < lines.length; i++) {
     // ✓ 豁免行照样过分词器：块注释状态要跨行携带，跳过会让其后的代码被当注释吞掉。
     const segs = kind === "html"
-      ? scanHtmlLine(lines[i], st)
+      ? scanHtmlLine(lines[i], st, lines[i].includes("data-i18n"))
       : kind === "css"
         ? scanCssLine(lines[i], st)
         : scanCodeLine(lines[i], st, kind).literals;
@@ -759,6 +772,37 @@ const SAMPLES = [
     name: "S13 预算表计数非整数",
     files: () => ({ ...sampleBase(), __debt: [["src/i18n.rs", 0], ["src/app.js", "x"]] }),
     expect: [{ rule: 6, msg: "预算行格式非法" }],
+  },
+  {
+    // ✓ 双向样本：同一条中文，带标记的行不计、不带的计入——只断言「不计」时
+    //   把豁免写反（豁免无标记行）也会绿，故计数值本身就是另一头的锚。
+    name: "S14 首帧占位豁免只放过带标记行的文本段",
+    files: () => {
+      const s = sampleBase();
+      s["index.html"] = '<span data-i18n="app.name">外设监控</span>\n<span>未标记中文</span>\n';
+      return s;
+    },
+    expect: [{ rule: 6, msg: "裸中文 1 条 > 预算 0" }, { rule: 6, msg: "未标记中文" }],
+  },
+  {
+    // ✓ 属性值不在豁免范围内：同行有 `data-i18n` 也只放过文本段。
+    name: "S14b 豁免不扩大到属性值",
+    files: () => {
+      const s = sampleBase();
+      s["index.html"] = '<span data-i18n="app.name" aria-label="最小化">外设监控</span>\n';
+      return s;
+    },
+    expect: [{ rule: 6, msg: "裸中文 1 条 > 预算 0" }, { rule: 6, msg: "最小化" }],
+  },
+  {
+    // ✓ JS 没有首帧概念：同一行同时含 `data-i18n` 与中文照计（豁免只挂在 html 分支）。
+    name: "S14c JS 同形串不豁免",
+    files: () => {
+      const s = sampleBase();
+      s["src/app.js"] = 'const a = "确定"; // 该行同样含 data-i18n 字样\n';
+      return s;
+    },
+    expect: [{ rule: 6, msg: "裸中文 1 条 > 预算 0" }, { rule: 6, msg: "确定" }],
   },
   {
     name: "GOOD 全绿基线",

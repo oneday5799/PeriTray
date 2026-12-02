@@ -1,5 +1,5 @@
 /* settings-taskbar.js — 设置页·任务栏 tab：设备信息组件 + 音乐控制组件（两个独立开关）
- * 加载序 6/8 · 提供：initTaskbarTab()
+ * 加载序 7/9 · 提供：initTaskbarTab()
  * 依赖：common.js / settings.js(config/bindToggle/initComboBox/createExpandableCard/saveConfig)
  *
  * ✓ 本页控件全部接线真实数据：

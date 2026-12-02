@@ -3,6 +3,8 @@
   "common.unknown": "Unknown",
   "common.not-available": "N/A",
   "common.count": "{n} items, {left} left",
+  "settings.title": "Settings - Peripheral Monitor",
+  "settings.btn.minimize": "Minimize",
   "lang.zh-CN": "简体中文",
   "lang.en-US": "English"
 }

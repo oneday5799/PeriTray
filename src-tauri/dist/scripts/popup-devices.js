@@ -1,6 +1,6 @@
 /* popup-devices.js — 主窗口·设备信息 tab：设备列表对账式渲染/右键菜单/连接与托盘项/
  *            A2DP 音频接收接入（可接收设备的连接/断开改走 Sink 会话 + 「音频接收」标签）
- * 加载序 3/4（common → popup-audio → 本文件 → popup.js）
+ * 加载序 4/5（i18n → common → popup-audio → 本文件 → popup.js）
  * 提供：loadDevices(fresh24g, opts)（供 popup.js 的刷新按钮/focus 刷新调用，
  *       刷新按钮传 true 走 get_devices_fresh 强制现查 2.4G 电量）；
  *       loadA2dpSnapshot()（a2dp-changed 订阅内部调用）；

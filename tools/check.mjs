@@ -4,7 +4,8 @@
  * 运行：`node tools/check.mjs`（`.git/hooks/pre-commit` 与 CI 都会调用）
  *
  * ── 检查项（共 7 类）───────────────────────────────────────
- * 1. HTML 引用 ↔ 磁盘文件双向一致（含孤立文件检测）
+ * 1. HTML 引用 ↔ 磁盘文件双向一致（含孤立文件检测）+ 加载序窄断言
+ *    （同页同时引用 `scripts/i18n.js` 与 `scripts/common.js` ⇒ i18n.js 必须在最前）
  * 2. 跨文件调用审计：被调用的标识符必有声明
  * 3. 跨文件同名全局函数检测（经典脚本后加载会遮蔽先加载的，属静默逻辑错误）
  * 4. 全量 JS `node --check` 语法机检
@@ -35,7 +36,8 @@
  *   Promise、`try/catch` 漏网（P2-3 那类「运行时未注入即整文件停摆」）。
  * - **跨文件加载序**：第 2 类审计的声明池由 `pageJs` **按页汇总**，是个**无序集合**
  *   ⇒ 重排 `<script>` 顺序、把定义搬到别的文件、或在「顶层声明」与 `window.` 挂载
- *   之间改形式，本脚本**一律看不见**。实测把 `settings.html` 的 common.js 排到最后：
+ *   之间改形式，除第 1 类那条 i18n.js/common.js 窄断言外，本脚本**一律看不见**。
+ *   实测把 `settings.html` 的 common.js 排到最后：
  *   本脚本仍输出「前端完整性检查通过」，而页面运行时报
  *   `Uncaught ReferenceError: registerContextMenu is not defined @settings.js:120`
  *   （两页顶层代码都隐式依赖 common.js 先执行；详见 `AGENTS.md`「防护边界」
@@ -225,6 +227,25 @@ for (const page of PAGES) {
       continue;
     }
     pageJs.push(abs);
+  }
+
+  // ── 加载序窄断言（第 1 类顺带的一条，✗ 不是通用加载序推断）──────────
+  // ✓ 同页同时引用 scripts/i18n.js 与 scripts/common.js 时，前者下标必须更小。
+  // ✓ 依据：经典脚本按 `<script>` 顺序逐个求值，函数声明只在**本文件内**提升，
+  //   故 common.js 及其后各脚本的**顶层** `t()` 调用若排在 i18n.js 之前必然
+  //   ReferenceError；common.js 是其余脚本的依赖根 ⇒ 它成了「i18n 是否在最前」的哨兵。
+  // ✗ 通用加载序推断不在本闸门范围（第 2 类审计的声明池按页汇总且无序，
+  //   见文件头「已知无法覆盖的类别」与 AGENTS「防护边界」）。
+  {
+    const at = (name) => pageJs.findIndex((f) => f.endsWith(path.join("scripts", name)));
+    const i18n = at("i18n.js");
+    const common = at("common.js");
+    if (i18n >= 0 && common >= 0 && i18n > common) {
+      errors.push(
+        `${page}: scripts/i18n.js 必须排在 scripts/common.js 之前` +
+          `（当前 ${i18n + 1} > ${common + 1}，跨文件顶层 t() 调用会 ReferenceError）`,
+      );
+    }
   }
 
   const defined = new Set();

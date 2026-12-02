@@ -16,9 +16,9 @@
        穿透到拖拽区；三键行为由 settings.js initTitleBar 装配（关闭走后端
        CloseRequested：隐藏+延迟销毁） -->
   <header class="settings-title-bar" data-tauri-drag-region>
-    <span class="settings-title-text">设置 - 外设监控</span>
+    <span class="settings-title-text" data-i18n="settings.title">设置 - 外设监控</span>
     <div class="settings-caption-btns">
-      <button class="caption-btn" id="btn-titlebar-min" aria-label="最小化">
+      <button class="caption-btn" id="btn-titlebar-min" data-i18n-aria-label="settings.btn.minimize">
         <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1">
           <path d="M0 5h10"/>
         </svg>
@@ -1030,6 +1030,7 @@
     </div>
   </div>
 
+  <script src="scripts/i18n.js"></script>
   <script src="scripts/common.js"></script>
   <script src="scripts/settings-general.js"></script>
   <script src="scripts/settings-shortcut.js"></script>

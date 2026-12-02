@@ -3,7 +3,7 @@
  *            设备显示名解析（simplifyDeviceName/lookupDeviceAlias/formatDeviceName/getDisplayName）/
  *            对话框与 toast/快捷键录制器（码表为本文件内部实现细节，不对外）/
  *            共享数据（CATEGORIES 设备分类/A2DP_ACTIVE_STATES Sink 占用态）
- * 加载序 1/N · 提供：window 全局 API —— CATEGORIES/A2DP_ACTIVE_STATES/initTheme/applyThemeMode/applyMaterialMode/
+ * 加载序 2/N（i18n.js 之后）· 提供：window 全局 API —— CATEGORIES/A2DP_ACTIVE_STATES/initTheme/applyThemeMode/applyMaterialMode/
  *             getInvoke/getDisplayName/simplifyDeviceName/lookupDeviceAlias/formatDeviceName/
  *             attachTooltip/
  *             attachSessionTooltip/showSessionTip/hideSessionTip/reconcileCards/registerContextMenu/
@@ -343,7 +343,7 @@ window.clampMenuPosition = function (menu, x, y) {
 // ── 任务栏「已钉设备」名单（**设备页与音量页共用**）────────────────────
 //
 // ✓ 为什么放 `common.js` 而不是某个 tab 的脚本：两个 tab 的右键菜单都要读它，
-// 而 `popup-audio.js`（加载序 2/4）**先于** `popup-devices.js`（3/4）执行
+// 而 `popup-audio.js`（加载序 3/5）**先于** `popup-devices.js`（4/5）执行
 // ⇒ 放在 devices 里会让 audio 在定义时拿到 `undefined`。共用状态必须回到
 // 最先加载的公共层——这是加载序决定的，不是风格偏好。
 //
