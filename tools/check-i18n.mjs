@@ -44,6 +44,14 @@ const KEY_RE = /^[a-z0-9]+(-[a-z0-9]+)*(\.[a-z0-9]+(-[a-z0-9]+)*){1,4}$/;
 // ✓ `lang.` 是唯一豁免命名空间：末段是 ISO 语言码原形（大小写敏感），与
 //   `i18n::locale_codes()` 逐字相同——前端靠 `"lang." + code` 拼键，✗ 不改键名迁就通用文法。
 const LANG_KEY_RE = /^lang\.[a-z]{2}-[A-Z]{2}$/;
+// ✓ 键的命名空间首段必须在本表内（判据 1 的机械来源）。
+// ✗ 不得新增未登记的段名——确有新的 surface 时，同处补本表并回头补计划的全局约束清单。
+//   ⚠ 本表与计划清单是同一口径的两份副本，实测清单落后过两次（`app.` 由 Task 1 引入、
+//   `dialog.` 由 Task 4 引入），说明「靠人回头补清单」不成立 ⇒ 由闸门盯住段名。
+const NAMESPACES = [
+  "app", "common", "dialog", "enum", "error", "lang", "notify",
+  "popup", "settings", "taskbar", "toast", "tray",
+];
 const LANG_CODES = ["zh-CN", "en-US"]; // 与 src-tauri/src/i18n.rs 的 locale_codes() 文本对账
 // ⚠ 匹配占位符时一律 `new RegExp(PLACEHOLDER.source, "g")` 现取新对象：带 `g` 的
 //   共享正则在 `test`/`exec` 之间保留 `lastIndex`，复用常量会漏判同一 key 的第二个占位符。
@@ -388,6 +396,10 @@ function checkPacks(cfg, errors) {
       if (isLang ? !LANG_KEY_RE.test(k) : !KEY_RE.test(k)) {
         errors.push({ rule: 1, where: lineOf(k), msg: `键 ${k} 违反文法（lang. 前缀只能走 LANG_KEY_RE）`, fix: "改成小写点分段，或恢复语言码原形" });
       }
+      const ns = k.split(".")[0];
+      if (!NAMESPACES.includes(ns)) {
+        errors.push({ rule: 1, where: lineOf(k), msg: `键 ${k} 的命名空间首段「${ns}」未登记`, fix: `改用 NAMESPACES 里的段名，或确认口径后把「${ns}」补进 NAMESPACES 与计划清单` });
+      }
       if (typeof v !== "string" || v.trim() === "") {
         errors.push({ rule: 1, where: lineOf(k), msg: `键 ${k} 的值必须是非空字符串`, fix: "补齐译文或删键" });
       }
@@ -656,6 +668,16 @@ const SAMPLES = [
       return s;
     },
     expect: [{ rule: 1, msg: "locale_codes() 口径变了" }],
+  },
+  {
+    name: "S1d 命名空间首段未登记",
+    files: () => {
+      const s = sampleBase();
+      s["locales/zh-CN.json"]["menu.quit"] = "退出";
+      s["locales/en-US.json"]["menu.quit"] = "Quit";
+      return s;
+    },
+    expect: [{ rule: 1, msg: "命名空间首段" }],
   },
   {
     name: "S2 en 缺键",
