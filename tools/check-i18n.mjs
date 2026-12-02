@@ -44,10 +44,10 @@ const KEY_RE = /^[a-z0-9]+(-[a-z0-9]+)*(\.[a-z0-9]+(-[a-z0-9]+)*){1,4}$/;
 // ✓ `lang.` 是唯一豁免命名空间：末段是 ISO 语言码原形（大小写敏感），与
 //   `i18n::locale_codes()` 逐字相同——前端靠 `"lang." + code` 拼键，✗ 不改键名迁就通用文法。
 const LANG_KEY_RE = /^lang\.[a-z]{2}-[A-Z]{2}$/;
-// ✓ 键的命名空间首段必须在本表内（判据 1 的机械来源）。
-// ✗ 不得新增未登记的段名——确有新的 surface 时，同处补本表并回头补计划的全局约束清单。
-//   ⚠ 本表与计划清单是同一口径的两份副本，实测清单落后过两次（`app.` 由 Task 1 引入、
-//   `dialog.` 由 Task 4 引入），说明「靠人回头补清单」不成立 ⇒ 由闸门盯住段名。
+// ✓ 键的命名空间首段必须在本表内（判据 1 的机械来源）：确有新的 surface 时先补本表再落键。
+// ✗ 不得为绕过本判据把文案塞进语义不相干的既有段。
+//   ⚠ 文档里的命名空间清单落后过两次（`app.`、`dialog.` 都是先落键、无人回头补清单），
+//   而闸门只读本表 ⇒ 两处不一致时以本表为准，补段名必须同步回改文档。
 const NAMESPACES = [
   "app", "common", "dialog", "enum", "error", "lang", "notify",
   "popup", "settings", "taskbar", "toast", "tray",
@@ -398,7 +398,7 @@ function checkPacks(cfg, errors) {
       }
       const ns = k.split(".")[0];
       if (!NAMESPACES.includes(ns)) {
-        errors.push({ rule: 1, where: lineOf(k), msg: `键 ${k} 的命名空间首段「${ns}」未登记`, fix: `改用 NAMESPACES 里的段名，或确认口径后把「${ns}」补进 NAMESPACES 与计划清单` });
+        errors.push({ rule: 1, where: lineOf(k), msg: `键 ${k} 的命名空间首段「${ns}」未登记`, fix: `改用 NAMESPACES 里的段名；确有新 surface 时把「${ns}」补进 NAMESPACES 并同步文档清单` });
       }
       if (typeof v !== "string" || v.trim() === "") {
         errors.push({ rule: 1, where: lineOf(k), msg: `键 ${k} 的值必须是非空字符串`, fix: "补齐译文或删键" });
