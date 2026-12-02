@@ -10,6 +10,7 @@ use tauri::{
 
 use crate::audio;
 use crate::config;
+use crate::i18n;
 use crate::popup;
 use crate::state::{get_devices_cache, AUTO_MENU_ITEM, AUTO_START, TRAY_POS};
 use crate::windows;
@@ -113,7 +114,7 @@ fn build_tooltip_text() -> String {
     });
 
     if lines.is_empty() {
-        "外设监控".to_string()
+        i18n::t("app.name")
     } else {
         lines.join("\n")
     }
@@ -449,16 +450,28 @@ fn build_full_menu(
     audio_devices_menu: &Submenu<tauri::Wry>,
 ) -> Result<Menu<tauri::Wry>, Box<dyn std::error::Error>> {
     let auto_text = if AUTO_START.load(Ordering::Relaxed) {
-        "开机自启 ✓"
+        i18n::t("tray.auto-start.on")
     } else {
-        "开机自启"
+        i18n::t("tray.auto-start.off")
     };
-    let show_i = MenuItem::with_id(app, "show", "设备信息", true, None::<&str>)?;
-    let volume_i = MenuItem::with_id(app, "volume", "音量控制", true, None::<&str>)?;
-    let settings_i = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
-    let about_i = MenuItem::with_id(app, "about", "关于", true, None::<&str>)?;
+    let show_i = MenuItem::with_id(app, "show", i18n::t("tray.device-info"), true, None::<&str>)?;
+    let volume_i = MenuItem::with_id(
+        app,
+        "volume",
+        i18n::t("tray.volume-control"),
+        true,
+        None::<&str>,
+    )?;
+    let settings_i = MenuItem::with_id(
+        app,
+        "settings",
+        i18n::t("tray.settings"),
+        true,
+        None::<&str>,
+    )?;
+    let about_i = MenuItem::with_id(app, "about", i18n::t("tray.about"), true, None::<&str>)?;
     let auto_i = MenuItem::with_id(app, "auto_start", auto_text, true, None::<&str>)?;
-    let exit_i = MenuItem::with_id(app, "exit", "退出", true, None::<&str>)?;
+    let exit_i = MenuItem::with_id(app, "exit", i18n::t("tray.exit"), true, None::<&str>)?;
     let win_sound_menu = build_windows_sound_settings_menu(app)?;
     let slot = AUTO_MENU_ITEM.get_or_init(|| Mutex::new(None));
     *crate::state::lock_unpoisoned(slot) = Some(auto_i.clone());
@@ -508,7 +521,7 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     let _tray = TrayIconBuilder::with_id("main-tray")
         .icon(tray_icon)
-        .tooltip("外设监控")
+        .tooltip(i18n::t("app.name"))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| {
@@ -725,11 +738,11 @@ fn update_auto_text() {
         None => return,
     };
     let text = if AUTO_START.load(Ordering::Relaxed) {
-        "开机自启 ✓"
+        i18n::t("tray.auto-start.on")
     } else {
-        "开机自启"
+        i18n::t("tray.auto-start.off")
     };
-    apply_text(&item, text);
+    apply_text(&item, &text);
 }
 
 /// 根据默认打开页面与系统深色模式更新托盘图标
@@ -798,10 +811,16 @@ pub(crate) fn simplify_device_name(name: &str) -> &str {
 fn build_audio_devices_menu(
     app: &tauri::AppHandle,
 ) -> Result<Submenu<tauri::Wry>, Box<dyn std::error::Error>> {
-    let submenu = Submenu::with_id(app, "audio_devices", "音频设备", true)?;
+    let submenu = Submenu::with_id(app, "audio_devices", i18n::t("tray.audio-devices"), true)?;
     let devices = audio::enumerate_output_devices().unwrap_or_default();
     if devices.is_empty() {
-        let empty = MenuItem::with_id(app, "audio_dev_empty", "无音频设备", false, None::<&str>)?;
+        let empty = MenuItem::with_id(
+            app,
+            "audio_dev_empty",
+            i18n::t("tray.audio-devices.empty"),
+            false,
+            None::<&str>,
+        )?;
         submenu.append(&empty)?;
     } else {
         // 锁内：只做纯内存快照（菜单 id + 显示文案），不触碰任何 Tauri API
@@ -902,14 +921,32 @@ fn rebuild_audio_devices_menu_once() {
 fn build_windows_sound_settings_menu(
     app: &tauri::AppHandle,
 ) -> Result<Submenu<tauri::Wry>, Box<dyn std::error::Error>> {
-    let submenu = Submenu::with_id(app, "win_sound", "声音设置", true)?;
+    let submenu = Submenu::with_id(app, "win_sound", i18n::t("tray.sound-settings"), true)?;
+    // ✓ Classic 后缀单独成键并与菜单名拼接：`win_sound_volume_mixer` 与
+    //   `win_sound_app_volume` 共用 volume-mixer 键，整串两份必然跨语言漂移
+    let classic = i18n::t("tray.sound-settings.classic-suffix");
     let items = [
-        ("win_sound_volume_mixer", "音量合成器 (Classic)"),
-        ("win_sound_playback", "播放设备 (Classic)"),
-        ("win_sound_recording", "录制设备 (Classic)"),
-        ("win_sound_sounds", "声音 (Classic)"),
-        ("win_sound_settings", "声音设置"),
-        ("win_sound_app_volume", "音量合成器"),
+        (
+            "win_sound_volume_mixer",
+            format!("{}{}", i18n::t("tray.sound-settings.volume-mixer"), classic),
+        ),
+        (
+            "win_sound_playback",
+            format!("{}{}", i18n::t("tray.sound-settings.playback"), classic),
+        ),
+        (
+            "win_sound_recording",
+            format!("{}{}", i18n::t("tray.sound-settings.recording"), classic),
+        ),
+        (
+            "win_sound_sounds",
+            format!("{}{}", i18n::t("tray.sound-settings.sounds"), classic),
+        ),
+        ("win_sound_settings", i18n::t("tray.sound-settings")),
+        (
+            "win_sound_app_volume",
+            i18n::t("tray.sound-settings.volume-mixer"),
+        ),
     ];
     for (id, label) in items {
         let item = MenuItem::with_id(app, id, label, true, None::<&str>)?;

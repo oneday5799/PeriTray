@@ -225,7 +225,7 @@ fn write_panic_sync(msg: &str, location: &str, thread: Option<&str>) {
 
 fn show_error_box(msg: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
-    let title = crate::process::to_wide("外设监控 - 启动失败");
+    let title = crate::process::to_wide(&i18n::t("dialog.startup-failed.title"));
     let message = crate::process::to_wide(msg);
     unsafe {
         MessageBoxW(
@@ -575,12 +575,15 @@ fn spawn_startup_update_check(app: &tauri::AppHandle) {
                         let ico_path = crate::windows::resolve_toast_icon();
                         let app = app_handle.clone();
                         let toast_text = if status == "storeUpdate" {
-                            "Microsoft Store 有新版本可用".to_string()
+                            i18n::t("notify.update.store-text")
                         } else {
-                            format!("发现新版本 v{}，点击查看详情", info.latest_version)
+                            i18n::tf(
+                                "notify.update.text",
+                                &[("version", info.latest_version.as_str())],
+                            )
                         };
                         let toast = crate::windows::build_toast(
-                            "发现新版本",
+                            &i18n::t("notify.update.title"),
                             &toast_text,
                             ico_path.as_deref(),
                         )
@@ -1021,7 +1024,10 @@ fn main() {
     let app = match builder.build(tauri::generate_context!()) {
         Ok(app) => app,
         Err(e) => {
-            show_error_box(&format!("应用初始化失败：\n{}", e));
+            show_error_box(&i18n::tf(
+                "dialog.init-failed.text",
+                &[("msg", &e.to_string())],
+            ));
             // 日志已改为独立写线程、配置落盘已改为写线程，
             // 退出前须等两个队列都排空，否则启动期日志与刚写入的设置会丢
             crate::process::flush_log();

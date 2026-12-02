@@ -264,8 +264,11 @@ fn emit_notifications(notices: &[PendingBatteryNotice]) {
         {
             let icon = crate::windows::resolve_toast_icon();
             crate::toast::show_toast(
-                "低电量提醒",
-                &format!("{} 电量仅剩 {}%", n.display_name, n.level),
+                &crate::i18n::t("notify.battery.title"),
+                &crate::i18n::tf(
+                    "notify.battery.text",
+                    &[("name", &n.display_name), ("level", &n.level.to_string())],
+                ),
                 icon.as_deref(),
             );
         }
