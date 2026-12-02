@@ -126,9 +126,6 @@ fn t_in(loc: Locale, key: &str) -> String {
     lookup_in(loc, key, table(Locale::ZhCn), table(Locale::EnUs)).unwrap_or_else(|| key.to_string())
 }
 
-// ⚠ 消费点尚未接满。
-// ✗ 不得为消 dead_code 警告删掉入口。
-#[allow(dead_code)]
 pub fn t(key: &str) -> String {
     t_in(current(), key)
 }
@@ -143,7 +140,6 @@ fn tf_in(loc: Locale, key: &str, args: &[(&str, &str)]) -> String {
     out
 }
 
-#[allow(dead_code)]
 pub fn tf(key: &str, args: &[(&str, &str)]) -> String {
     tf_in(current(), key, args)
 }
