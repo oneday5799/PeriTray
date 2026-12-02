@@ -51,10 +51,15 @@ window.addEventListener("focus", async () => {
   try {
     const volumeTab = document.getElementById("tab-volume");
     const deviceTab = document.getElementById("tab-devices");
-    // 判据读类而非内联样式：CSP 收紧后内联 style 属性被拦，`style.display` 恒为空串，
-    // 会让这里恒取 volumeTab —— 每次 focus 都读写错误元素的 scrollTop，
-    // 并无条件多跑一遍 loadAudioDevices()/loadAudioSessions()。
-    const isVolume = volumeTab.classList.contains("active");
+    // ✗ 判定不读内联样式：CSP 收紧后内联 style 属性被拦，`style.display` 恒为空串，
+    //   会让这里恒取 volumeTab —— 每次 focus 都读写错误元素的 scrollTop，
+    //   并无条件多跑一遍 loadAudioDevices()/loadAudioSessions()。
+    // ✗ 也不读内容面板的 `active` 类：它只由 `applyTabContentDisplay` 同步，而该函数
+    //   只有 reduced-motion 与「抑制动画」两条路径会被调用，默认动画分支从不碰它
+    //   ⇒ 用户手点切到音量后，这个判定恒为 false。
+    // ✓ 读权威状态 `tabOrder[currentTabIndex]`：导航点击处理器同步更新下标，
+    //   `switchToTab` 经 `.click()` 汇入同一路径 ⇒ 手点 / `#volume` 哈希 / `switch-tab` 都覆盖。
+    const isVolume = tabOrder[currentTabIndex] === "volume";
     const scrollTop = (isVolume ? volumeTab : deviceTab).scrollTop;
 
     // #16 复用 loadDevices 替代手工 config 赋值 + renderDevices
@@ -324,7 +329,7 @@ onTauriEvent("locale-changed", async () => {
   //   不产生「状态与用户操作不一致」，故 catch 后仅记日志即可
   try {
     await loadDevices(false, { notify: false });
-    if (document.getElementById("tab-volume").classList.contains("active")) {
+    if (tabOrder[currentTabIndex] === "volume") {
       await loadAudioDevices();
       if (selectedDeviceId) {
         await loadAudioSessions(selectedDeviceId);
