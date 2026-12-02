@@ -220,6 +220,7 @@ src-tauri/src/i18n.rs	fn lookup_in	✗	1
 src-tauri/src/i18n.rs	fn set	✓	1
 src-tauri/src/i18n.rs	fn t_in	✗	1
 src-tauri/src/main.rs	const EVENT_LOOP_TICK	✗	1
+src-tauri/src/main.rs	fn format_item_debug	✗	1
 src-tauri/src/main.rs	fn handle_window_event	✗	1
 src-tauri/src/main.rs	fn install_panic_hook	✗	1
 src-tauri/src/main.rs	fn main	✓	2

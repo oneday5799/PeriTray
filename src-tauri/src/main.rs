@@ -501,6 +501,10 @@ fn spawn_taskbar_widget_dev(app: &tauri::AppHandle) {
 ///   —— 排查「哪台设备读不出数据」时，知道是**哪一台**才有意义。
 #[cfg(target_os = "windows")]
 fn format_item_debug(it: &crate::taskbar_widget::WidgetItem) -> String {
+    // ⚠ 下面 8 条中文字面量全是日志文本：唯一调用点包在一行 `append_log` 里，但判据 6 的行窗口只
+    //   回看字面量的前两行，看不到定义之外的调用点 ⇒ 它们被计入 `tools/i18n-debt.txt` 的
+    //   `src-tauri/src/main.rs`，属已核实的假阳性而非漏翻。
+    // ✗ 不得靠把这里的串改成英文（或搬进语言包）来「清零预算」：日志口径是中文且不本地化。
     // 图标类别用短标签，便于和屏幕上的图标对照
     let icon = match it.icon {
         crate::device_identity::AudioKind::Pointer => "默认/鼠标",
