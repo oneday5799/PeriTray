@@ -1,5 +1,5 @@
 /* settings.js — 设置页·入口框架：init 装配/导航与 tab 切换/ComboBox 装配薄壳/更新检测横切流程/
- *            NumberBox 焦点装配/材质浮层背景/config-changed 与 settings-tab 监听/自绘标题栏装配
+ *            NumberBox 焦点装配/材质浮层背景/config-changed 与 locale-changed 与 settings-tab 监听/自绘标题栏装配
  * 加载序 9/9（最后执行，调用各分区脚本提供的 init 系列与刷新函数）
  * 提供：saveConfig/createCheckableMenu/bindToggle/createToggle/createExpandableCard/
  *       initComboBox/runUpdateCheck/copyToClipboard/showUpdateErrorFlyout/renderUpdateInfobar/
@@ -775,6 +775,13 @@ onTauriEvent("config-changed", async (event) => {
   if (!window.__materialChangeInProgress) {
     initMaterialEffects();
   }
+});
+
+// 语言切换：整页重载。
+// ✗ 不逐个重跑装配器——init() 里 20 个 init* 调用点漏一个就残留旧语言，重载天然覆盖全部；
+//   后端广播本事件前已置好当前语言，重载后取包拿到的就是新文案。
+onTauriEvent("locale-changed", () => {
+  location.reload();
 });
 
 // 托盘「关于」指向设置页关于标签（窗口已存在时）

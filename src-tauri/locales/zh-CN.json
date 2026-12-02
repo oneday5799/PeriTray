@@ -7,6 +7,8 @@
   "settings.title": "设置 - 外设监控",
   "settings.nav.device": "设备信息",
   "settings.btn.minimize": "最小化",
+  "settings.general.language.title": "软件语言",
+  "settings.general.language.desc": "切换后立即生效，无需重启（安装向导语言由系统语言决定，与此无关）",
   "tray.auto-start.on": "开机自启 ✓",
   "tray.auto-start.off": "开机自启",
   "tray.device-info": "设备信息",

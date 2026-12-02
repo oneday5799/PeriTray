@@ -7,6 +7,8 @@
   "settings.title": "Settings - Peripheral Monitor",
   "settings.nav.device": "Device info",
   "settings.btn.minimize": "Minimize",
+  "settings.general.language.title": "Language",
+  "settings.general.language.desc": "Applies immediately, no restart needed (the installer language follows the system language and is unrelated to this setting).",
   "tray.auto-start.on": "Start with Windows ✓",
   "tray.auto-start.off": "Start with Windows",
   "tray.device-info": "Device Info",

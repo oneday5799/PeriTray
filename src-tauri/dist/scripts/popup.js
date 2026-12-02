@@ -1,4 +1,4 @@
-/* popup.js — 主窗口·入口：导航指示条/tab 切换动画/按钮与 focus 刷新/托盘联动
+/* popup.js — 主窗口·入口：导航指示条/tab 切换动画/按钮与 focus 刷新/托盘联动与语言切换重刷
  * 加载序 5/5（i18n → common → popup-audio → popup-devices → 本文件）
  * 提供：（入口，无跨文件函数；switchToTab 为内部，由 switch-tab 事件/#volume 哈希驱动）；focus 处理器写入 popup-devices.js 的域缓存变量（同页全局作用域）
  * 依赖：common.js(initTheme/getInvoke/onTauriEvent) / popup-audio.js(loadAudioDevices/loadAudioSessions) /
@@ -309,4 +309,14 @@ if (location.hash === "#volume") {
 
 onTauriEvent("switch-tab", (e) => {
   switchToTab(e.payload);
+});
+
+// 语言切换：强制重取语言包 + 重落静态标记 + 重渲染设备卡片。
+// ✓ 三段缺一不可——`i18nLoad(true)` 的 `force` 是绕开「已加载就不取」的短路，
+//   不重取则 `applyI18n()` 仍用旧包；设备卡片由渲染期 `t()` 取名，不重渲染则残留旧语言。
+// ✓ `notify: false`：本轮是文案刷新，不是用户点「刷新」，不该报「已刷新」。
+onTauriEvent("locale-changed", async () => {
+  await i18nLoad(true);
+  applyI18n();
+  loadDevices(false, { notify: false });
 });

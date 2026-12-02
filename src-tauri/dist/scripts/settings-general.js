@@ -1,5 +1,5 @@
 /* settings-general.js — 设置页·通用设置 tab：主题模式/窗口材质/默认打开页/硬件加速/
- *                        开机自启动/日志设置/更新开关（更新检测流程在 settings.js 横切共享）
+ *                        开机自启动/软件语言/日志设置/更新开关（更新检测流程在 settings.js 横切共享）
  * 加载序 3/9 · 提供：initGeneralTab() / initLogSettings() / initUpdateSettings()
  * 依赖：common.js(applyThemeMode/showToast) /
  *       settings.js(config/bindToggle/initComboBox/saveConfig) */
@@ -55,6 +55,13 @@ function initGeneralTab() {
       applyMaterialMode(val);
     }
     window.__materialChangeInProgress = false;
+  });
+
+  // 只写配置：切语言的即时生效链在后端（置当前语言 → 重建托盘文案 → 广播 locale-changed），
+  // 本页由该广播整页重载，判据见 settings.js 的同名监听
+  initComboBox("combo-language", config.language || "zh-CN", async (val) => {
+    config.language = val;
+    await saveConfig();
   });
 }
 
