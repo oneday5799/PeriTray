@@ -117,27 +117,33 @@ function readQuoted(line, start, q) {
   return null;
 }
 
-/** js/rs 单行扫描：返回代码段（非注释）内的字符串字面量与该行的花括号净增量。
+/** js/rs 单行扫描：返回代码段（非注释）内的字符串字面量、该行的花括号净增量、
+ *  以及本行「注释起始列」（`commentAt`，Infinity = 整行到结尾都是代码）。
  *  ✓ 括号配对必须走这条同一个分词器：字符串里的 `{}`、Rust 字符字面量 `'{'`、
- *    行注释 / 块注释里的 `{}` 都会让朴素 strip 版算出假闭合点。 */
+ *    行注释 / 块注释里的 `{}` 都会让朴素 strip 版算出假闭合点。
+ *  ✓ `commentAt` 同属这把分词尺子（判据 5 的「注释不计引用」靠它，✗ 不另写一份注释判断）：
+ *    字符串里的 `//` 不算注释、块注释状态跨行携带；块注释若在本行闭合则其后按代码算。 */
 function scanCodeLine(line, st, kind) {
   const out = [];
   let depth = 0;
   let i = 0;
+  let commentAt = st.block ? 0 : Infinity;
   while (i < line.length) {
     const ch = line[i];
     if (st.block) {
       if (ch === "*" && line[i + 1] === "/") {
         st.block = false;
+        commentAt = Infinity;
         i += 2;
         continue;
       }
       i += 1;
       continue;
     }
-    if (ch === "/" && line[i + 1] === "/") return { literals: out, depth }; // 行注释到行尾
+    if (ch === "/" && line[i + 1] === "/") return { literals: out, depth, commentAt: i }; // 行注释到行尾
     if (ch === "/" && line[i + 1] === "*") {
       st.block = true;
+      commentAt = i;
       i += 2;
       continue;
     }
@@ -163,7 +169,7 @@ function scanCodeLine(line, st, kind) {
     else if (ch === "}") depth -= 1;
     i += 1;
   }
-  return { literals: out, depth };
+  return { literals: out, depth, commentAt };
 }
 
 /** html 单行扫描：标签外文本段 + 标签内带引号的属性值；st 携带 <!-- --> 与标签态。
@@ -468,29 +474,90 @@ const REF_I18N_QUALIFIED = /\bi18n::t(?:f)?\(\s*"([^"]+)"/g;
 const REF_BARE = /(?<![\w.:])t(?:f)?\(\s*"([^"]+)"/g;
 const REF_DATA_I18N = /data-i18n[a-zA-Z-]*="([^"]+)"/g;
 
+/** 每行「注释起始列」（Infinity = 整行都是代码）。判据 5 用它把注释排除在引用之外。
+ *  ✓ rs/js 直接复用 scanCodeLine —— 与判据 6 同一把分词尺子，✗ 不在这里再写一份注释判断。
+ *  ✓ html 只有块注释一条通道（起闭标记成对），按同一形态跨行携带 st.block。
+ *  ⚠ 已知盲区：口径是「从哪一列起到行尾都是注释」这一个标量，表达不了「注释—代码—注释」，
+ *    故与闭合标记同行、或同行开闭的注释**内部**键按代码处理——现仓 0 例，出现即按评审处理
+ *    （宁留一条文档假红，不为此把口径拆成逐段区间表）。
+ *  ⚠ 本段注释不得出现真正的注释定界符字面量：模块语法禁止 HTML 注释序列，块注释内的
+ *    闭合标记也会提前结束整段。 */
+function commentStops(lines, kind) {
+  const st = { block: false };
+  if (kind !== "html") return lines.map((l) => scanCodeLine(l, st, kind).commentAt);
+  return lines.map((l) => {
+    if (st.block) {
+      const e = l.indexOf("-->");
+      if (e < 0) return 0;
+      st.block = false;
+      return Infinity;
+    }
+    const o = l.indexOf("<!--");
+    if (o < 0) return Infinity;
+    if (l.indexOf("-->", o + 4) >= 0) return Infinity;
+    st.block = true;
+    return o;
+  });
+}
+
+/** 行起始偏移表。✓ 必须由 `lines` 累加推出（行间分隔符恒 1 字符）——
+ *  在原始字节上按「行长 + 1」累加会让 CRLF 文件整表行号漂移，把代码行误判成注释行。 */
+function lineStarts(lines) {
+  const starts = new Array(lines.length);
+  let acc = 0;
+  for (let i = 0; i < lines.length; i++) {
+    starts[i] = acc;
+    acc += lines[i].length + 1;
+  }
+  return starts;
+}
+
+/** 二分定位偏移所在行（0 基）。 */
+function lineOf(starts, off) {
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (starts[mid] <= off) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
 function checkRefs(cfg, packs, errors) {
   if (!packs.zh || !packs.en) return;
   // 判据 5：所有取文案的引用键必须存在于两份包
   for (const rel of cfg.uiFiles) {
     const kind = kindOf(rel);
     const lines = readLines(path.join(cfg.root, rel));
+    // CSS 没有取文案的语法（值走判据 6 的裸中文口径），✗ 不得套用 js 的裸 `t(` 模式。
+    const patterns = kind === "html"
+      ? [REF_DATA_I18N]
+      : kind === "rs"
+        ? [REF_I18N_QUALIFIED, REF_BARE]
+        : kind === "js"
+          ? [REF_BARE]
+          : [];
+    if (!patterns.length) continue;
     const mask = kind === "rs" ? testModMask(lines) : null;
-    for (let i = 0; i < lines.length; i++) {
-      if (mask && mask[i]) continue;
-      // CSS 没有取文案的语法（值走判据 6 的裸中文口径），✗ 不得套用 js 的裸 `t(` 模式。
-      const patterns = kind === "html"
-        ? [REF_DATA_I18N]
-        : kind === "rs"
-          ? [REF_I18N_QUALIFIED, REF_BARE]
-          : kind === "js"
-            ? [REF_BARE]
-            : [];
-      for (const re of patterns) {
-        for (const m of lines[i].matchAll(new RegExp(re.source, "g"))) {
-          const k = m[1];
-          if (!(k in packs.zh) || !(k in packs.en)) {
-            errors.push({ rule: 5, where: `${rel}:${i + 1}`, msg: `引用键 ${k} 不在两份语言包`, fix: "补键或改引用" });
-          }
+    // ✓ 必须整文件匹配再回推行号：`\s` 含换行，逐行 `matchAll` 永远够不到 `i18n::tf(` 与
+    //   `"` 之间的换行，跨行写法的键因此脱离防线（实测 Task 6 新增 70 枚键里有 16 枚够不到）。
+    //   ✗ 报错定位不得退化成只有文件名——判据 5 的可执行性靠行号。
+    const src = lines.join("\n");
+    const starts = lineStarts(lines);
+    const stops = commentStops(lines, kind);
+    for (const re of patterns) {
+      for (const m of src.matchAll(new RegExp(re.source, "g"))) {
+        const keyAt = m.index + m[0].indexOf(m[1]);
+        const no = lineOf(starts, keyAt);
+        if (mask && mask[no]) continue;
+        // ✓ 注释里的键名不计引用（口径与判据 6「注释不计裸中文」同向）：判定整条命中
+        //   的两端——键本身、以及可能落在上一行的 `t(` 锚点，任一端在注释内就跳过。
+        const anchorNo = lineOf(starts, m.index);
+        if (keyAt - starts[no] >= stops[no] || m.index - starts[anchorNo] >= stops[anchorNo]) continue;
+        const k = m[1];
+        if (!(k in packs.zh) || !(k in packs.en)) {
+          errors.push({ rule: 5, where: `${rel}:${no + 1}`, msg: `引用键 ${k} 不在两份语言包`, fix: "补键或改引用" });
         }
       }
     }
@@ -844,6 +911,30 @@ const SAMPLES = [
       return s;
     },
     expect: [{ rule: 6, msg: "裸中文 1 条 > 预算 0" }, { rule: 6, msg: "最小化" }],
+  },
+  {
+    // ✓ 跨行写法必须计入引用：`\s` 含换行，旧口径逐行 `matchAll` 够不到 `i18n::tf(` 与
+    //   `"` 之间的换行 ⇒ 这一形态的键曾经完全脱离判据 5（实测 Task 6 新增 70 枚里占 16 枚）。
+    //   样本在修复前必须漏红（报 ANCHOR MISS），修复后才转红——这就是本次改动的可证伪点。
+    name: "S15 rs 跨行 i18n::tf() 引用缺键",
+    files: () => {
+      const s = sampleBase();
+      s["src/widget.rs"] = 'let s = i18n::tf(\n    "no.key.cross",\n    &[("n", "1")],\n);\n';
+      return s;
+    },
+    expect: [{ rule: 5, msg: "引用键 no.key.cross 不在两份语言包" }],
+  },
+  {
+    // ✓ 反向钉住「注释不计引用」：整行 `//` 与**行尾** `//` 两头的注释键名都不得转红——
+    //   注释里写错键名是文档问题，不是「界面渲染出键名」的缺陷，口径与判据 6「注释不计
+    //   裸中文」同向。⚠ 行尾那一头同时钉住「必须走分词器而不是行首前缀判断」。
+    name: "S15b 注释行内的 t() 不计引用",
+    files: () => {
+      const s = sampleBase();
+      s["src/widget.rs"] = 'let a = t("app.name");\n// 文档里的示例键 t("no.key.in.comment");\nlet b = t("app.name"); // 同上 t("no.key.trailing")\n';
+      return s;
+    },
+    expect: [],
   },
   {
     name: "GOOD 全绿基线",
