@@ -88,7 +88,7 @@ src-tauri/src/commands.rs	fn toggle_pinned_taskbar_device	✗	2
 src-tauri/src/commands.rs	fn toggle_taskbar_device_pin	✓	3
 src-tauri/src/commands.rs	fn toggle_taskbar_device_pin	✗	1
 src-tauri/src/commands.rs	fn ttl_decides_between_cache_and_live_query	✓	1
-src-tauri/src/commands.rs	fn update_config	✓	1
+src-tauri/src/commands.rs	fn update_config	✓	2
 src-tauri/src/commands.rs	fn update_config	✗	1
 src-tauri/src/config.rs	const VALID_LANGUAGES	✗	1
 src-tauri/src/config.rs	const VALID_THEME_MODES	✓	1
@@ -974,4 +974,4 @@ tools/strip-comment-narrative.mjs	<file>	✗	2
 tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✗	2
 
-# FLOOR	✗+✓ 总数下界	1614
+# FLOOR	✗+✓ 总数下界	1615

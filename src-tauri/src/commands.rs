@@ -410,8 +410,8 @@ pub fn update_config(app: tauri::AppHandle, base: Option<Config>, mut new_config
     // 文案与 tooltip → 让任务栏重绘 → 广播 locale-changed 让两个页面重渲染。
     // ✓ `i18n::set` 必须排在下面 `config-changed` 广播**之前**：该广播的托盘监听会在
     //   子线程整棵重建菜单，语言置晚了那一轮拿到的还是旧文案。
-    // ✓ 本命令是同步命令，这里只做纯内存赋值与 `set_text`；✗ 不得现查设备
-    //   （WMI 单轮实测 517~684ms，见 `state.rs::DEVICES_CACHE`；架构纪律 6）。
+    // ✓ 本命令是同步命令，这里只做纯内存赋值与 `set_text`
+    // ✗ 不得现查设备（WMI 单轮实测 517~684ms，见 `state.rs::DEVICES_CACHE`；架构纪律 6）。
     if config_snapshot.language != lang_before {
         let next = crate::i18n::Locale::parse(&config_snapshot.language)
             .unwrap_or_else(crate::i18n::resolve_system);

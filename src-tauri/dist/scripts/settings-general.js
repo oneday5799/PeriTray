@@ -2,7 +2,8 @@
  *                        开机自启动/软件语言/日志设置/更新开关（更新检测流程在 settings.js 横切共享）
  * 加载序 3/9 · 提供：initGeneralTab() / initLogSettings() / initUpdateSettings()
  * 依赖：common.js(applyThemeMode/showToast) /
- *       settings.js(config/bindToggle/initComboBox/saveConfig) */
+ *       settings.js(config/bindToggle/initComboBox/saveConfig) /
+ *       i18n.js(i18nLocale) */
 function initGeneralTab() {
   bindToggle("toggle-autostart", {
     get: () => config.auto_start,
@@ -59,8 +60,7 @@ function initGeneralTab() {
 
   // 只写配置：切语言的即时生效链在后端（置当前语言 → 重建托盘文案 → 广播 locale-changed），
   // 本页由该广播整页重载，判据见 settings.js 的同名监听
-  // ✓ 本组合框按钮的初值由 bindComboBox 在绑定期抄写选中项 `.win-combo-item-content` 文本，
-  //   非本行的 config 值 ⇒ applyI18n() 必须先于本装配落文本，否则就地重渲染会把按钮钉在简体中文
+  // ✗ 本组合框的按钮初值由 bindComboBox 抄写，装配前必须已 applyI18n()（判据见 i18n.js 的 applyI18n）
   initComboBox("combo-language", config.language || i18nLocale(), async (val) => {
     config.language = val;
     await saveConfig();

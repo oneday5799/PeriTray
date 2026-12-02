@@ -815,7 +815,8 @@ pub fn rebuild_menu_texts(_app: &tauri::AppHandle) {
     // ✗ 不在这里重拼自启项文案：它自带选中态对勾，唯一实现点在 update_auto_text
     update_auto_text();
     // ✗ 本函数不触发整棵菜单重建：只就地 set_text，重建会覆盖刚刷好的文案；
-    //   音频子菜单的动态条目（空态那条）只有整棵重建才翻新，交由 app.listen("config-changed") 里的 update_audio_devices_menu() 做
+    //   音频子菜单的动态条目（空态那条）只有整棵重建才翻新，交由
+    //   app.listen("config-changed") 里的 update_audio_devices_menu() 做
 }
 
 /// 根据默认打开页面与系统深色模式更新托盘图标
@@ -924,11 +925,13 @@ fn build_audio_devices_menu(
 
 /// 音频菜单重建的单飞标志 / 合并标志。
 ///
-/// 触发源有三个且都在**各自新开的线程**上：`config-changed`（一次连做
-/// 图标 + 菜单 + 设备缓存 + tooltip）、`tray-devices-changed`、
-/// `audio-devices-changed`。改造前它们各自独立重建菜单，撞车时「后写覆盖」——
-/// 较慢的那次会用稍旧的一份菜单盖掉较新的一份，且整棵菜单（含 COM 枚举）
-/// 会被重复构造。现由 [`crate::state::run_coalesced`] 收敛为「单飞 + 合并」。
+/// 触发源有三个且都在**各自新开的线程**上：托盘菜单事件选中某个音频设备
+/// （`audio_dev_*` 分支的收尾）、`config-changed`（一次连做图标 + 菜单 +
+/// 设备缓存 + tooltip）、`audio-devices-changed`。⚠ `tray-devices-changed`
+/// 只重拼 tooltip，不重建菜单，不在这三个里。改造前它们各自独立重建菜单，
+/// 撞车时「后写覆盖」——较慢的那次会用稍旧的一份菜单盖掉较新的一份，且整棵
+/// 菜单（含 COM 枚举）会被重复构造。现由 [`crate::state::run_coalesced`]
+/// 收敛为「单飞 + 合并」。
 static MENU_REBUILD_RUNNING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 static MENU_REBUILD_PENDING: std::sync::atomic::AtomicBool =
