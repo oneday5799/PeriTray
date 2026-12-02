@@ -22,15 +22,18 @@
 //   UI 文案不走这两个通道，出现即按评审处理。
 //
 // ── 「首帧占位」豁免（判据 6 唯一新口径，唯一实现点：scanHtmlLine 的 exemptText）──
-// ✓ HTML 里所在行含 `data-i18n` 的**文本段**中文不计预算——方案要求 HTML 保留原文
-//   当首帧占位（`applyI18n()` 之前不许出现空白/闪烁），故同一行必然同时有
-//   `data-i18n="k"` 与中文文本节点；该串的可译性由判据 5 接管（键必须双包都存在），
-//   比「数一条中文」更强，两判据互补而非二选一。
+// ✓ HTML 里所在行含 `data-i18n` ⇒ 该行中文**整行**不计预算：文本段与属性值同等对待，
+//   两者都是首帧占位（`applyI18n()` 之前不许出现空白、图标按钮不许没有可访问名）。
+// ✓ 依据：图标按钮的可访问名只有 `aria-label` 一条来源；同页 settings.html:26/37/942
+//   本来就带静态中文 `aria-label`，只让带标记的按钮没有名字是不一致而非设计。
+// ✓ 键名里的中文不吃这条豁免：`data-i18n="中文"` 由判据 1（KEY_RE 文法）与判据 5
+//   （引用键必须双包都存在）拦住，比「数一条中文」更强，两判据互补而非二选一。
 // ✓ 依据：豁免按**行**判定 ⇒ 中文文本节点必须留在带标记的元素自身；
 //   包一层子标签把中文挪到无标记的行，豁免即失效。
-// ✗ 豁免**不扩大到属性值**（`aria-label="中文"` / `data-i18n="中文"` 仍计数），
-//   ✗ 也不扩大到 `.js` 里的同形串（JS 侧没有首帧概念，必须走 `t()`）。
-// ✓ 位置：样本 S14 / S14b / S14c 双向钉住「带标记的行不计、不带的计入、属性照计」。
+// ✗ 豁免不扩大到 `.js` 里的同形串（JS 侧没有首帧概念，必须走 `t()`）。
+// ⚠ 代价：与标记同行的**非 i18n 属性**漏翻的硬编码中文（`title="中文"` 一类）判据 6
+//   看不见，由 `--lang en-US` 真机遍与评审兜——不为此把口径拆成逐属性白名单。
+// ✓ 位置：样本 S14 / S14b / S14c / S14d 双向钉住「标记行不计、无标记行计入、JS 不豁免」。
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -156,8 +159,11 @@ function scanCodeLine(line, st, kind) {
 }
 
 /** html 单行扫描：标签外文本段 + 标签内带引号的属性值；st 携带 <!-- --> 与标签态。
- *  ✓ exemptText（所在行含 `data-i18n`）时只丢**文本段**，属性值照收——
- *    「首帧占位」豁免的口径见文件头，✗ 不得顺手把豁免挪到属性分支。 */
+ *  ✓ exemptText（所在行含 `data-i18n`）时文本段与属性值**一并**跳过，整行不计预算。
+ *  ✓ 依据：图标按钮的可访问名只有 `aria-label` 一个来源，属性值不留原文 ⇒ paint→pack
+ *    的 IPC 窗口内按钮处于「没有名字」状态；同页 settings.html:26/37/942 本就带静态值。
+ *  ✗ 不拆成「逐属性白名单」：每加一种可译属性都要回来改闸门，不可维护。
+ *  ✗ 不得挪进 scanCodeLine：豁免只挂在 html 分支，JS 侧没有首帧概念。 */
 function scanHtmlLine(line, st, exemptText = false) {
   const out = [];
   let text = "";
@@ -195,7 +201,7 @@ function scanHtmlLine(line, st, exemptText = false) {
       if (ch === '"' || ch === "'") {
         const r = readQuoted(line, i, ch);
         if (r) {
-          out.push(r.content);
+          if (!exemptText) out.push(r.content);
           i = r.end;
           continue;
         }
@@ -785,14 +791,16 @@ const SAMPLES = [
     expect: [{ rule: 6, msg: "裸中文 1 条 > 预算 0" }, { rule: 6, msg: "未标记中文" }],
   },
   {
-    // ✓ 属性值不在豁免范围内：同行有 `data-i18n` 也只放过文本段。
-    name: "S14b 豁免不扩大到属性值",
+    // ✓ 首帧占位豁免覆盖属性值：标记行的 `aria-label` 中文与文本段一并跳过——图标按钮的
+    //   可访问名只有这一条来源，不留静态值首帧就是无名按钮。期望全绿 ⇒ 一旦豁免失效，
+    //   多出的那条违规会让本样本报 ANCHOR MISS。
+    name: "S14b 标记行的属性值一并豁免",
     files: () => {
       const s = sampleBase();
       s["index.html"] = '<span data-i18n="app.name" aria-label="最小化">外设监控</span>\n';
       return s;
     },
-    expect: [{ rule: 6, msg: "裸中文 1 条 > 预算 0" }, { rule: 6, msg: "最小化" }],
+    expect: [],
   },
   {
     // ✓ JS 没有首帧概念：同一行同时含 `data-i18n` 与中文照计（豁免只挂在 html 分支）。
@@ -803,6 +811,17 @@ const SAMPLES = [
       return s;
     },
     expect: [{ rule: 6, msg: "裸中文 1 条 > 预算 0" }, { rule: 6, msg: "确定" }],
+  },
+  {
+    // ✓ 反向钉住豁免边界：没有 `data-i18n` 的行中文属性值照计——只断言「标记行不计」时，
+    //   把豁免写成「所有属性都不计」也会绿，故这一头必须单独钉。
+    name: "S14d 无标记行的属性值照计",
+    files: () => {
+      const s = sampleBase();
+      s["index.html"] = '<span aria-label="最小化">x</span>\n';
+      return s;
+    },
+    expect: [{ rule: 6, msg: "裸中文 1 条 > 预算 0" }, { rule: 6, msg: "最小化" }],
   },
   {
     name: "GOOD 全绿基线",

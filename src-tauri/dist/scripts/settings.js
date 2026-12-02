@@ -675,12 +675,14 @@ function initTitleBar() {
 }
 
 async function init() {
+  // ✓ initTitleBar() 必须排在取包之前：它只读 location.search 与 DOM id，而取包是一次
+  //   跨进程 IPC 往返，排在前面会让自绘标题栏先画后摘（首帧判据见 initTitleBar 头注释）。
+  initTitleBar();
   // ✓ 取包与替换必须排在 initNavigation 之前：bindComboBox 取「当前选中文本」当值回填，
   //   applyI18n() 若排在各 init*Tab() 之后，组合框拿到的就是未翻译的初始中文。
   await i18nLoad();
   applyI18n();
   initNavigation();
-  initTitleBar();
 
   // 从托盘「关于」打开时定位到对应标签页
   const hash = location.hash.slice(1);
