@@ -1334,33 +1334,81 @@ mod tests {
         }
     }
 
-    /// 槽位存的是**语言键**，而 `tools/check-i18n.mjs` 判据 5 只扫 `t("…")` 字面量
-    /// ⇒ 键写在 `TextSlot` 里时闸门对「键是否存在于包」完全失明，本用例补这条防线。
-    /// ✓ 判据从源码文本里提取键（不手抄清单：手抄的那份会与代码各自漂移）。
+    /// 槽位存的是**语言键**，而 `tools/check-i18n.mjs` 判据 5 扫的是 `t()` / `tf()` 调用点
+    /// 里的字面键（整文件匹配，由该文件的样本钉住）⇒ 走槽位构造器的键闸门看不见，本用例补。
+    /// ✓ 锚点取**构造调用本身**：前缀锚对非 `error.*` 命名空间的槽位键整批失明，
+    ///   还得靠「剔尾点」的形态 hack 躲开检索词自身与断言里的前缀。
+    /// ✗ 不得改回以命名空间前缀做锚点（两个失效面见上一条）。
+    /// ✓ 每条通道的**站点数与提键数必须各自 > 0**：只断言「提到过若干键」证明不了扫全
+    ///   （旧口径 `keys.len() > 20` 的两个静默失效面），锚点名写错也要能转红。
+    /// ⚠ 非字面量实参计站点不计键 —— 现仓唯一一例是 match 分支的解构绑定。
+    ///   站点数、提键数与站点明细一并进断言消息 ⇒ 锚点命中情况肉眼可读。
+    /// ⚠ 盲区：直填结构体字面量（`TextSlot` 的 key 字段）不在锚点内 —— 现仓只有 NO_TEXT
+    ///   走这条且键留空，新增槽位必须经构造器，否则本用例与闸门都看不见。
+    /// ✗ 本注释提到构造器时不得紧跟左括号：紧跟就被自己当成调用点。
     #[test]
     fn every_slot_key_resolves_in_both_packs() {
         let src = include_str!("a2dp_sink.rs");
+        const ANCHORS: [(&str, &str); 3] = [
+            ("TextSlot::plain", "TextSlot::plain("),
+            ("TextSlot::with", "TextSlot::with("),
+            ("SlotDetail::Key", "SlotDetail::Key("),
+        ];
         let mut keys: BTreeSet<&str> = BTreeSet::new();
-        for (pos, _) in src.match_indices("\"error.") {
-            let rest = &src[pos + 1..];
-            if let Some(end) = rest.find('"') {
-                let key = &rest[..end];
-                // 剔除以点开尾的形态（`error.` / `error.a2dp.`）：本行检索词自身与
-                // 断言里的键前缀都会被扫到，而真键必须带名字段、不会以点结束
-                if key.ends_with('.') {
+        let mut sites = [0usize; 3];
+        let mut hits = [0usize; 3];
+        let mut nonliteral: Vec<String> = Vec::new();
+        for (ai, (label, anchor)) in ANCHORS.iter().enumerate() {
+            let mut from = 0usize;
+            while let Some(rel) = src[from..].find(anchor) {
+                let at = from + rel;
+                from = at + anchor.len();
+                // 锚点串出现在本测试自己的字面量里（前一字符是引号）⇒ 不是调用点。
+                if at > 0 && matches!(src.as_bytes()[at - 1], b'"' | b'\'') {
                     continue;
                 }
-                keys.insert(key);
+                sites[ai] += 1;
+                let args = src[from..].trim_start();
+                let Some(end) = args.strip_prefix('"').and_then(|s| s.find('"')) else {
+                    nonliteral.push(format!("{label}:{}", src[..at].matches('\n').count() + 1));
+                    continue;
+                };
+                // 空键是「无文案」哨兵而非键名：当站点计数但不进待校验集合。
+                if !args[1..1 + end].is_empty() {
+                    keys.insert(&args[1..1 + end]);
+                    hits[ai] += 1;
+                }
             }
         }
-        assert!(
-            keys.len() > 20,
-            "键提取本身失效（只提到 {} 条，锚点未命中）",
-            keys.len()
+        let stats = format!(
+            "站点=[{}] 提键=[{}] 非字面量=[{}]",
+            sites
+                .iter()
+                .enumerate()
+                .map(|(i, n)| format!("{}:{n}", ANCHORS[i].0))
+                .collect::<Vec<_>>()
+                .join(" "),
+            hits.iter()
+                .enumerate()
+                .map(|(i, n)| format!("{}:{n}", ANCHORS[i].0))
+                .collect::<Vec<_>>()
+                .join(" "),
+            nonliteral.join(" ")
         );
+        for (ai, (label, _)) in ANCHORS.iter().enumerate() {
+            assert!(
+                sites[ai] > 0,
+                "锚点 {label} 站点数为 0 ⇒ 该通道脱离校验；{stats}"
+            );
+            assert!(
+                hits[ai] > 0,
+                "锚点 {label} 站点 {} 条却一个键都没提到 ⇒ 提取失效；{stats}",
+                sites[ai]
+            );
+        }
         for loc in [i18n::Locale::ZhCn, i18n::Locale::EnUs] {
             for key in &keys {
-                assert!(!value_in(loc, key).is_empty(), "{key} 空值");
+                assert!(!value_in(loc, key).is_empty(), "{key} 空值；{stats}");
             }
         }
     }
