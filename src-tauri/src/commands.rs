@@ -492,7 +492,10 @@ fn is_allowed_open_url(url: &str) -> bool {
 pub async fn open_url(url: String) -> Result<(), String> {
     if !is_allowed_open_url(&url) {
         standard_log!("[cmd] open_url 拒绝非白名单协议: {}", url);
-        return Err(format!("不允许的链接协议: {}", url));
+        return Err(crate::i18n::tf(
+            "error.command.url-blocked",
+            &[("detail", &url)],
+        ));
     }
     run_blocking(move || process::shell_open(&url, None)).await?
 }
@@ -663,7 +666,10 @@ const TRAY_DEVICE_LIMIT: usize = 4;
 fn try_toggle_tray_device(c: &mut Config, name: &str) -> Result<(), String> {
     let already_added = c.tray_devices.iter().any(|v| v == name);
     if !already_added && c.tray_devices.len() >= TRAY_DEVICE_LIMIT {
-        return Err(format!("托盘最多添加 {} 个设备", TRAY_DEVICE_LIMIT));
+        return Err(crate::i18n::tf(
+            "error.command.tray-limit",
+            &[("limit", &TRAY_DEVICE_LIMIT.to_string())],
+        ));
     }
     toggle_vec_item(&mut c.tray_devices, name);
     Ok(())
@@ -749,7 +755,7 @@ fn try_toggle_pinned_taskbar_device(
     // 空键会变成「永不命中的幽灵条目」：显示侧匹配不上任何设备，前端却会为它渲染
     // 一行永久置灰的占位，用户既看不出它是什么、也只能原样再切一次才删得掉。
     if key.trim().is_empty() {
-        return Err("固定的设备缺少身份键".to_string());
+        return Err(crate::i18n::t("error.command.pin-no-key"));
     }
 
     // 先按**显示侧同一判据**删净命中项；删到了就说明本次语义是「取消固定」。
@@ -762,7 +768,10 @@ fn try_toggle_pinned_taskbar_device(
 
     // 走到这里 ⇒ 本次是「新增」。已达上限时**不得写入**（否则上限形同虚设）。
     if c.pinned_taskbar_devices.len() >= PINNED_TASKBAR_LIMIT {
-        return Err(format!("任务栏最多固定 {} 个设备", PINNED_TASKBAR_LIMIT));
+        return Err(crate::i18n::tf(
+            "error.command.taskbar-limit",
+            &[("limit", &PINNED_TASKBAR_LIMIT.to_string())],
+        ));
     }
     c.pinned_taskbar_devices.push(config::PinnedDevice {
         key: key.to_string(),
@@ -988,8 +997,11 @@ pub async fn toggle_taskbar_device_pin(
     let (key_opt, fallback) = resolved?;
     let Some(key) = key_opt else {
         // ⚠ 找不到 = 这台设备此刻不在枚举结果里（刚拔掉/刚断开）。
-        //   **不静默成功**：否则前端会把菜单项翻成「已钉」而实际没钉。
-        return Err(format!("未找到设备：{log_name}"));
+        // ✗ **不静默成功**：否则前端会把菜单项翻成「已钉」而实际没钉。
+        return Err(crate::i18n::tf(
+            "error.command.device-not-found",
+            &[("name", &log_name)],
+        ));
     };
 
     let key_for_log = key.clone();
@@ -1163,8 +1175,15 @@ pub async fn open_log_dir() -> Result<(), String> {
         // 目录建不出来时，随后的 `shell_open` 只会返回一个语焉不详的
         // `ShellExecuteW` 错误码（`≤ 32` 即失败），无法归因。这里先把真正的原因报出去
         // （该失败会让「目录状态与用户点击不一致」，不得静默）。
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("无法创建日志目录 {}：{}", dir.display(), e))?;
+        std::fs::create_dir_all(&dir).map_err(|e| {
+            crate::i18n::tf(
+                "error.command.log-dir",
+                &[
+                    ("dir", &dir.display().to_string()),
+                    ("detail", &e.to_string()),
+                ],
+            )
+        })?;
         process::shell_open(&dir.to_string_lossy(), None)
     })
     .await?
@@ -1177,7 +1196,7 @@ pub async fn check_for_update(
 ) -> Result<crate::update::UpdateStatus, String> {
     let current_version = app.package_info().version.to_string();
     let _ = crate::update::check_and_store("", current_version, include_prerelease).await;
-    crate::update::get_last_status().ok_or_else(|| "状态未存储".to_string())
+    crate::update::get_last_status().ok_or_else(|| crate::i18n::t("error.command.no-status"))
 }
 
 #[tauri::command]
@@ -1236,6 +1255,10 @@ pub fn set_hotkey_config(
                                          // 若按「已占用」拒绝，用户重新选中同一个键就会失败。
             let same_as_prev = prev_sc.as_ref() == Some(&sc);
             if !same_as_prev && app.global_shortcut().is_registered(sc) {
+                // ✗ 本函数与 `set_device_shortcut` 的「已被占用 / 已被其他程序占用」两条
+                // 串不得迁入语言包：前端 `describeShortcutError` 按中文子串路由提示语
+                // （`includes("已被占用")` / `includes("被其他程序占用")`），换成英文
+                // 会让占用被误报成「暂不支持该快捷键」。改这些串前先改前端的分类口径。
                 return Err("快捷键已被占用".to_string()); // 被占用：状态零变化
             }
             Some(sc)

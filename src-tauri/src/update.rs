@@ -1,3 +1,4 @@
+use crate::i18n;
 use crate::standard_log;
 use serde::Serialize;
 use std::ffi::c_void;
@@ -127,11 +128,26 @@ const STORE_URL: &str = "ms-windows-store://pdp/?productid=9PLTSS6S80XJ";
 async fn check_store_update(current_version: &str) -> Result<UpdateInfo, String> {
     use windows::Services::Store::StoreContext;
 
-    let ctx = StoreContext::GetDefault().map_err(|e| format!("Store 服务初始化失败: {:?}", e))?;
+    let ctx = StoreContext::GetDefault().map_err(|e| {
+        i18n::tf(
+            "error.update.store-init",
+            &[("detail", &format!("{:?}", e))],
+        )
+    })?;
     let op = ctx
         .GetAppAndOptionalStorePackageUpdatesAsync()
-        .map_err(|e| format!("Store 查询失败: {:?}", e))?;
-    let updates = op.await.map_err(|e| format!("Store 请求失败: {:?}", e))?;
+        .map_err(|e| {
+            i18n::tf(
+                "error.update.store-query",
+                &[("detail", &format!("{:?}", e))],
+            )
+        })?;
+    let updates = op.await.map_err(|e| {
+        i18n::tf(
+            "error.update.store-request",
+            &[("detail", &format!("{:?}", e))],
+        )
+    })?;
 
     let has_update = updates.Size().unwrap_or(0) > 0;
     standard_log!(
@@ -164,13 +180,13 @@ fn winhttp_get(host: &str, path: &str) -> Result<String, String> {
             0,
         );
         if session.is_null() {
-            return Err("网络连接失败".to_string());
+            return Err(i18n::t("error.update.network"));
         }
 
         let connect = WinHttpConnect(session, host_wide.as_ptr(), 443, 0);
         if connect.is_null() {
             WinHttpCloseHandle(session);
-            return Err("无法连接到服务器".to_string());
+            return Err(i18n::t("error.update.server"));
         }
 
         let request = WinHttpOpenRequest(
@@ -185,7 +201,7 @@ fn winhttp_get(host: &str, path: &str) -> Result<String, String> {
         if request.is_null() {
             WinHttpCloseHandle(connect);
             WinHttpCloseHandle(session);
-            return Err("请求创建失败".to_string());
+            return Err(i18n::t("error.update.request"));
         }
 
         WinHttpSetTimeouts(request, 5000, 10000, 10000, 10000);
@@ -196,11 +212,20 @@ fn winhttp_get(host: &str, path: &str) -> Result<String, String> {
             WinHttpCloseHandle(connect);
             WinHttpCloseHandle(session);
             return if err == 12007 {
-                Err(format!("DNS 解析失败 ({})", err))
+                Err(i18n::tf(
+                    "error.update.dns",
+                    &[("detail", &err.to_string())],
+                ))
             } else if err == 12002 || err == 12030 {
-                Err(format!("网络连接超时 ({})", err))
+                Err(i18n::tf(
+                    "error.update.timeout",
+                    &[("detail", &err.to_string())],
+                ))
             } else {
-                Err(format!("网络错误 ({})", err))
+                Err(i18n::tf(
+                    "error.update.generic",
+                    &[("detail", &err.to_string())],
+                ))
             };
         }
 
@@ -210,9 +235,15 @@ fn winhttp_get(host: &str, path: &str) -> Result<String, String> {
             WinHttpCloseHandle(connect);
             WinHttpCloseHandle(session);
             return if err == 12002 || err == 12030 {
-                Err(format!("网络连接超时 ({})", err))
+                Err(i18n::tf(
+                    "error.update.timeout",
+                    &[("detail", &err.to_string())],
+                ))
             } else {
-                Err(format!("网络错误 ({})", err))
+                Err(i18n::tf(
+                    "error.update.generic",
+                    &[("detail", &err.to_string())],
+                ))
             };
         }
 
@@ -234,13 +265,16 @@ fn winhttp_get(host: &str, path: &str) -> Result<String, String> {
                 WinHttpCloseHandle(request);
                 WinHttpCloseHandle(connect);
                 WinHttpCloseHandle(session);
-                return Err("请求过于频繁，请稍后再试 (403)".to_string());
+                return Err(i18n::t("error.update.rate-limited"));
             }
             code => {
                 WinHttpCloseHandle(request);
                 WinHttpCloseHandle(connect);
                 WinHttpCloseHandle(session);
-                return Err(format!("GitHub 服务器错误 ({})", code));
+                return Err(i18n::tf(
+                    "error.update.github-status",
+                    &[("detail", &code.to_string())],
+                ));
             }
         }
 
@@ -262,9 +296,15 @@ fn winhttp_get(host: &str, path: &str) -> Result<String, String> {
                 WinHttpCloseHandle(connect);
                 WinHttpCloseHandle(session);
                 return if err == 12002 || err == 12030 {
-                    Err(format!("网络连接超时 ({})", err))
+                    Err(i18n::tf(
+                        "error.update.timeout",
+                        &[("detail", &err.to_string())],
+                    ))
                 } else {
-                    Err(format!("网络错误 ({})", err))
+                    Err(i18n::tf(
+                        "error.update.generic",
+                        &[("detail", &err.to_string())],
+                    ))
                 };
             }
             if bytes_read == 0 {
@@ -283,9 +323,12 @@ fn winhttp_get(host: &str, path: &str) -> Result<String, String> {
                 WinHttpCloseHandle(request);
                 WinHttpCloseHandle(connect);
                 WinHttpCloseHandle(session);
-                return Err(format!(
-                    "响应体过大（{} 字节，上限 {} 字节），已中止下载",
-                    size, MAX_RESPONSE_BODY
+                return Err(i18n::tf(
+                    "error.update.body-too-large",
+                    &[
+                        ("size", &size.to_string()),
+                        ("limit", &MAX_RESPONSE_BODY.to_string()),
+                    ],
                 ));
             }
         }
@@ -294,7 +337,7 @@ fn winhttp_get(host: &str, path: &str) -> Result<String, String> {
         WinHttpCloseHandle(connect);
         WinHttpCloseHandle(session);
 
-        String::from_utf8(body).map_err(|_| "响应编码错误".to_string())
+        String::from_utf8(body).map_err(|_| i18n::t("error.update.encoding"))
     }
 }
 
@@ -433,7 +476,7 @@ fn check_for_update(current_version: &str, include_prerelease: bool) -> Result<U
     let body = winhttp_get("api.github.com", "/repos/oneday5799/PeriTray/releases")?;
 
     let releases: Vec<GitHubRelease> =
-        serde_json::from_str(&body).map_err(|_| "响应数据解析失败".to_string())?;
+        serde_json::from_str(&body).map_err(|_| i18n::t("error.update.parse"))?;
 
     // 按版本号取最大（而非依赖 API 返回顺序）。
     // 抽成纯函数见 `latest_release`：本函数要做网络 I/O，无法单测，

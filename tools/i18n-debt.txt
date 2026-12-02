@@ -24,12 +24,12 @@ src-tauri/src/app_icon.rs	0
 src-tauri/src/audio.rs	2
 src-tauri/src/audio_notify.rs	0
 src-tauri/src/audio_policy.rs	0
-src-tauri/src/audio_spatial.rs	12
+src-tauri/src/audio_spatial.rs	4
 src-tauri/src/battery_notify.rs	0
 src-tauri/src/bluetooth.rs	0
 src-tauri/src/bt_ble.rs	0
 src-tauri/src/classify.rs	10
-src-tauri/src/commands.rs	9
+src-tauri/src/commands.rs	3
 src-tauri/src/config.rs	4
 src-tauri/src/dedup.rs	2
 src-tauri/src/device.rs	2
@@ -49,7 +49,7 @@ src-tauri/src/taskbar_tooltip.rs	2
 src-tauri/src/taskbar_widget.rs	36
 src-tauri/src/toast.rs	0
 src-tauri/src/tray.rs	0
-src-tauri/src/update.rs	18
+src-tauri/src/update.rs	0
 src-tauri/src/webview.rs	0
 src-tauri/src/window_material.rs	0
 src-tauri/src/windows.rs	1

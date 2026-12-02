@@ -4,6 +4,7 @@
 //! 对外仅暴露 get_spatial_sound / set_spatial_sound / SpatialSoundFormat / SpatialSoundState。
 //! 日志沿用 [audio] 前缀以保持检索习惯。
 
+use crate::i18n;
 use crate::standard_log;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -132,7 +133,10 @@ pub fn set_spatial_sound(
 ) -> std::result::Result<(), String> {
     let guid_hex = match format_guid.map(str::trim).filter(|s| !s.is_empty()) {
         None => None,
-        Some(s) => Some(parse_guid_str(s).ok_or_else(|| format!("无效的格式 GUID：{}", s))?),
+        Some(s) => Some(
+            parse_guid_str(s)
+                .ok_or_else(|| i18n::tf("error.spatial.bad-guid", &[("detail", s)]))?,
+        ),
     };
     let entry = SPATIAL_SOUND_FORMATS
         .iter()
@@ -140,7 +144,7 @@ pub fn set_spatial_sound(
     // 已知格式需校验提供应用是否仍安装，防止写入已卸载格式
     if let (Some(_), Some((_, name, pkgs))) = (&guid_hex, entry) {
         if !spatial_format_available(pkgs) {
-            return Err(format!("{} 未安装或已被卸载", name));
+            return Err(i18n::tf("error.spatial.not-installed", &[("name", name)]));
         }
     }
     let target_name = match (&guid_hex, entry) {
@@ -182,7 +186,10 @@ pub fn set_spatial_sound(
                 let hr = client.try_set_state(wide.as_ptr(), &new_state, fmt_ptr);
                 CoTaskMemFree(Some(fmt_ptr as *const c_void));
                 if hr < 0 {
-                    return Err(format!("设置空间音效失败（hr={:#010x}）", hr as u32));
+                    return Err(i18n::tf(
+                        "error.spatial.set-failed",
+                        &[("detail", &format!("{:#010x}", hr as u32))],
+                    ));
                 }
                 if !verify_after_write(
                     &client,
@@ -190,7 +197,7 @@ pub fn set_spatial_sound(
                     guid_hex.is_some(),
                     guid_hex.as_ref(),
                 ) {
-                    return Err("设置未生效（接口布局可能已变化）".to_string());
+                    return Err(i18n::t("error.spatial.not-applied"));
                 }
             }
             Err(query_err) => {
@@ -202,7 +209,10 @@ pub fn set_spatial_sound(
                 );
                 let hr = client.try_set_state(wide.as_ptr(), &new_state, ptr::null());
                 if hr < 0 {
-                    return Err(format!("设置空间音效失败（hr={:#010x}）", hr as u32));
+                    return Err(i18n::tf(
+                        "error.spatial.set-failed",
+                        &[("detail", &format!("{:#010x}", hr as u32))],
+                    ));
                 }
                 if !verify_after_write(
                     &client,
@@ -210,7 +220,7 @@ pub fn set_spatial_sound(
                     guid_hex.is_some(),
                     guid_hex.as_ref(),
                 ) {
-                    return Err("设置未生效（接口布局可能已变化）".to_string());
+                    return Err(i18n::t("error.spatial.not-applied"));
                 }
             }
         }
@@ -281,7 +291,7 @@ impl PolicySpatialClient {
             &mut unk,
         );
         if hr < 0 || unk.is_null() {
-            return Err("无法创建音频策略配置对象".to_string());
+            return Err(i18n::t("error.spatial.policy-object"));
         }
         // 扩展接口 IID 候选：
         // - 4495581A：Win11 24H2 实测（slot22 单声道 / slot34/35 空间音效读写）
@@ -320,7 +330,7 @@ impl PolicySpatialClient {
         let release_unk: unsafe extern "system" fn(*mut c_void) -> u32 =
             std::mem::transmute(*unk_vt.add(2));
         release_unk(unk);
-        Err("当前系统不支持空间音效控制接口".to_string())
+        Err(i18n::t("error.spatial.api-unsupported"))
     }
 
     /// slot34：GetDeviceFormatAndSpatialSettings → (状态块前 0x48 字节, WAVEFORMATEX*)
