@@ -267,7 +267,7 @@ function buildCases(locale, ntb) {
       page: "settings",
       name: "聚合替换数 / 标记数",
       expr: AGGREGATE,
-      want: /^n=\d+ m=\d+$/,
+      want: "只打印（不判定）",
       info: true,
       note: "n 按通道访问计、m 按元素计 ⇒ 同一元素多标记时 n > m 属正常，只打印",
     },
