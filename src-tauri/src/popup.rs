@@ -2,6 +2,7 @@ use tauri::Emitter;
 use tauri::Manager;
 
 use crate::state::{POPUP_POS, TRAY_POS};
+use crate::taskbar_orientation::{edge_of_rect, TaskbarEdge};
 use crate::webview;
 use crate::window_material;
 use crate::windows;
@@ -11,10 +12,12 @@ use crate::{standard_log, verbose_log};
 const POPUP_MIN_W: f64 = 300.0;
 /// 弹窗动态 clamp 下限（极低分屏下避免退化为不可用高度）
 const POPUP_MIN_H: f64 = 200.0;
-/// 弹窗距屏幕左右边缘的留白（逻辑像素＝物理 26×缩放因子，随缩放等比）
+/// 弹窗距工作区边缘的留白（逻辑像素＝物理 26×缩放因子，随缩放等比）
 const POPUP_EDGE_MARGIN: f64 = 26.0;
-/// 弹窗底边与任务栏上缘的固定间隙（13px 逻辑＝物理 13×缩放因子，随缩放等比）
+/// 弹窗贴任务栏一侧与任务栏内缘的固定间隙（13px 逻辑＝物理 13×缩放因子，随缩放等比）
 const POPUP_TASKBAR_GAP: f64 = 13.0;
+/// 滑动起点再往屏幕外多退的距离（逻辑像素）。
+const POPUP_SLIDE_OFFSCREEN: f64 = 10.0;
 
 /// cubic-bezier(0.62, 0, 0.32, 1) easing — same as win11React
 fn cubic_bezier(t: f64) -> f64 {
@@ -39,9 +42,27 @@ fn cubic_bezier(t: f64) -> f64 {
 struct Placement {
     target_x: f64,
     target_y: f64,
+    /// 滑动起点（屏幕坐标，位于任务栏所在边之外）
+    start_x: f64,
     start_y: f64,
     popup_w: f64,
     popup_h: f64,
+}
+
+/// 任务栏所在边：取主任务栏矩形与主屏尺寸判边，取不到矩形时回落底部
+/// （口径与 tooltip 一致，见 [`crate::taskbar_orientation::edge_of_rect`]）。
+fn taskbar_edge() -> TaskbarEdge {
+    #[cfg(target_os = "windows")]
+    {
+        edge_of_rect(
+            crate::taskbar_widget::taskbar_rect_tuple(),
+            crate::taskbar_widget::screen_size(),
+        )
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        TaskbarEdge::Bottom
+    }
 }
 
 /// 计算弹窗位置参数
@@ -49,53 +70,101 @@ fn compute_position(app: &tauri::AppHandle) -> Placement {
     // 托盘所在屏工作区（fallback 主屏）：见 windows::resolve_work_area
     let info = windows::resolve_work_area(app);
     let (pref_w, pref_h) = preferred_popup_size();
+    let tray = TRAY_POS
+        .get()
+        .map(|m| *crate::state::lock_unpoisoned(m))
+        .unwrap_or((
+            info.work_x + info.work_w / 2.0,
+            info.work_y + info.work_h / 2.0,
+        ));
     placement_from(
-        info.work_x,
-        info.work_y,
-        info.work_w,
-        info.work_h,
+        (info.work_x, info.work_y, info.work_w, info.work_h),
+        taskbar_edge(),
+        tray,
         pref_w,
         pref_h,
     )
 }
 
-/// 依据工作区（逻辑坐标）算出弹窗落点与实宽高（宽高均对称 clamp，防窄/低分屏溢出）
+/// 弹窗落点与滑动起点（逻辑坐标）。
+///
+/// ✓ 落点贴在任务栏**内侧**、离任务栏 `POPUP_TASKBAR_GAP`；滑动起点沿垂直于
+///   任务栏的方向退到**任务栏同侧屏幕外**，动画即「从任务栏位置向对面弹出」。
+/// ✗ 面板方向始终竖向：四边只改落点与滑动轴，不改宽高与内容布局。
 fn placement_from(
-    work_x: f64,
-    work_y: f64,
-    work_w: f64,
-    work_h: f64,
+    work: (f64, f64, f64, f64),
+    edge: TaskbarEdge,
+    tray: (f64, f64),
     pref_w: f64,
     pref_h: f64,
 ) -> Placement {
-    let tray_x = TRAY_POS
-        .get()
-        .map(|m| crate::state::lock_unpoisoned(m).0)
-        .unwrap_or(work_x + work_w / 2.0);
+    let (work_x, work_y, work_w, work_h) = work;
 
-    // 宽度按工作区动态 clamp：窄屏不越出左右，留 POPUP_EDGE_MARGIN 边距
+    // 宽高按工作区动态 clamp：窄/低分屏不越界，四周留 POPUP_EDGE_MARGIN
     let max_w = (work_w - POPUP_EDGE_MARGIN * 2.0).max(POPUP_MIN_W);
     let popup_w = pref_w.min(max_w).max(POPUP_MIN_W);
-
-    // 弹窗高度按工作区动态 clamp：低分屏不越出上缘，留 45px 上下余量
-    let max_h = (work_h - 45.0).max(POPUP_MIN_H);
+    let max_h = (work_h - POPUP_EDGE_MARGIN * 2.0).max(POPUP_MIN_H);
     let popup_h = pref_h.min(max_h).max(POPUP_MIN_H);
 
-    // 底边与任务栏上缘固定留 POPUP_TASKBAR_GAP 间隙（不再依赖托盘图标 y 精度）
-    let target_y = (work_y + work_h - popup_h - POPUP_TASKBAR_GAP).max(work_y + 8.0);
-
-    // 水平钳制到工作区：居中托盘但不得溢出左右（留 POPUP_EDGE_MARGIN 边距）
-    let min_x = work_x + POPUP_EDGE_MARGIN;
-    let max_x = (work_x + work_w - popup_w - POPUP_EDGE_MARGIN).max(min_x);
-    let target_x = (tray_x - popup_w / 2.0).clamp(min_x, max_x);
-
-    Placement {
-        target_x,
-        target_y,
-        start_y: work_y + work_h + 10.0,
-        popup_w,
-        popup_h,
+    let off = POPUP_SLIDE_OFFSCREEN;
+    let gap = POPUP_TASKBAR_GAP;
+    match edge {
+        TaskbarEdge::Bottom => {
+            let target_y = work_y + work_h - popup_h - gap;
+            let target_x = centered_in_axis(tray.0, popup_w, work_x, work_w);
+            Placement {
+                target_x,
+                target_y,
+                start_x: target_x,
+                start_y: work_y + work_h + off,
+                popup_w,
+                popup_h,
+            }
+        }
+        TaskbarEdge::Top => {
+            let target_y = work_y + gap;
+            let target_x = centered_in_axis(tray.0, popup_w, work_x, work_w);
+            Placement {
+                target_x,
+                target_y,
+                start_x: target_x,
+                start_y: work_y - popup_h - off,
+                popup_w,
+                popup_h,
+            }
+        }
+        TaskbarEdge::Left => {
+            let target_x = work_x + gap;
+            let target_y = centered_in_axis(tray.1, popup_h, work_y, work_h);
+            Placement {
+                target_x,
+                target_y,
+                start_x: work_x - popup_w - off,
+                start_y: target_y,
+                popup_w,
+                popup_h,
+            }
+        }
+        TaskbarEdge::Right => {
+            let target_x = work_x + work_w - popup_w - gap;
+            let target_y = centered_in_axis(tray.1, popup_h, work_y, work_h);
+            Placement {
+                target_x,
+                target_y,
+                start_x: work_x + work_w + off,
+                start_y: target_y,
+                popup_w,
+                popup_h,
+            }
+        }
     }
+}
+
+/// 交叉轴上以 `anchor` 居中，并钳制到 `[origin + 留白, origin + len - size - 留白]`。
+fn centered_in_axis(anchor: f64, size: f64, origin: f64, len: f64) -> f64 {
+    let min = origin + POPUP_EDGE_MARGIN;
+    let max = (origin + len - size - POPUP_EDGE_MARGIN).max(min);
+    (anchor - size / 2.0).clamp(min, max)
 }
 
 pub fn toggle(app: &tauri::AppHandle, tab: &str) {
@@ -109,12 +178,10 @@ pub fn toggle(app: &tauri::AppHandle, tab: &str) {
     if let Some(window) = app.get_webview_window("popup") {
         let visible = window.is_visible().unwrap_or(false);
         if visible {
-            close(&window, p.target_x, p.target_y, p.start_y);
+            close(&window, &p);
         } else {
             let _ = app.emit("switch-tab", tab);
-            show(
-                &window, p.target_x, p.start_y, p.target_y, p.popup_w, p.popup_h,
-            );
+            show(&window, &p);
         }
     } else {
         create(app, p.target_x, p.target_y, p.popup_w, p.popup_h, tab);
@@ -131,9 +198,7 @@ pub fn open_popup(app: &tauri::AppHandle, tab: &str) {
     if let Some(window) = app.get_webview_window("popup") {
         let _ = app.emit("switch-tab", tab);
         if !window.is_visible().unwrap_or(false) {
-            show(
-                &window, p.target_x, p.start_y, p.target_y, p.popup_w, p.popup_h,
-            );
+            show(&window, &p);
         }
     } else {
         create(app, p.target_x, p.target_y, p.popup_w, p.popup_h, tab);
@@ -159,22 +224,23 @@ fn spawn_animation(
     });
 }
 
-fn close(window: &tauri::WebviewWindow, target_x: f64, target_y: f64, start_y: f64) {
+fn close(window: &tauri::WebviewWindow, p: &Placement) {
     // 守卫在函数顶部取得：取不到说明已有动画在跑（且未超时），本次放弃
     let Some(guard) = crate::state::try_begin_animation() else {
         return;
     };
-    // 下滑全程保持低于任务栏（防御性重沉：若窗口曾被抬回波段顶则归位）
+    // 回滑全程保持低于任务栏（防御性重沉：若窗口曾被抬回波段顶则归位）
     if let Ok(hwnd) = window.hwnd() {
         windows::place_below_taskbar(hwnd.0 as isize);
     }
     let (cx, cy) = POPUP_POS
         .get()
         .map(|m| *crate::state::lock_unpoisoned(m))
-        .unwrap_or((target_x, target_y));
+        .unwrap_or((p.target_x, p.target_y));
+    let (sx, sy) = (p.start_x, p.start_y);
     let win = window.clone();
     spawn_animation(guard, move || {
-        animate_close(&win, cx, cy, start_y);
+        animate_close(&win, (cx, cy), (sx, sy));
     });
 }
 
@@ -185,19 +251,12 @@ pub fn close_popup(app: &tauri::AppHandle) {
     let p = compute_position(app);
     if let Some(window) = app.get_webview_window("popup") {
         if window.is_visible().unwrap_or(false) {
-            close(&window, p.target_x, p.target_y, p.start_y);
+            close(&window, &p);
         }
     }
 }
 
-fn show(
-    window: &tauri::WebviewWindow,
-    target_x: f64,
-    start_y: f64,
-    target_y: f64,
-    popup_w: f64,
-    popup_h: f64,
-) {
+fn show(window: &tauri::WebviewWindow, p: &Placement) {
     // 守卫在函数顶部取得（取不到说明已有动画在跑且未超时，放弃本次显示）
     let Some(guard) = crate::state::try_begin_animation() else {
         return;
@@ -210,13 +269,13 @@ fn show(
     webview::set_memory_usage_target(wv, false);
 
     // 按当前工作区动态尺寸调整窗口（换显示器/换分辨率/改档位后尺寸可能变化）
-    let _ = window.set_size(tauri::LogicalSize::new(popup_w, popup_h));
+    let _ = window.set_size(tauri::LogicalSize::new(p.popup_w, p.popup_h));
 
     // 先移到屏幕外，再置顶，最后显示：滑动全程位于其他窗口之上，
     // 避免非置顶状态下被前台窗口遮挡（表现为动画"丢失"或部分不可见）
     let _ = window.set_position(tauri::Position::Logical(tauri::LogicalPosition {
-        x: target_x,
-        y: start_y,
+        x: p.start_x,
+        y: p.start_y,
     }));
     let _ = window.set_always_on_top(true);
     let _ = window.show();
@@ -233,9 +292,10 @@ fn show(
         window_material::apply_window_material(hwnd.0 as isize, &material);
     }
     windows::spawn_frameless_healer(window.clone(), windows::FramelessProfile::Popup);
+    let (target, start) = ((p.target_x, p.target_y), (p.start_x, p.start_y));
     let win = window.clone();
     spawn_animation(guard, move || {
-        animate_open(&win, target_x, start_y, target_y);
+        animate_open(&win, target, start);
     });
 }
 
@@ -333,19 +393,19 @@ fn create(
     }
 }
 
-/// 通用滑动动画
+/// 通用滑动动画：`from` → `to` 两轴同时插值（四边只有一轴在动，另一轴按原值保持）
 fn animate_slide(
     window: &tauri::WebviewWindow,
-    x: f64,
-    from_y: f64,
-    to_y: f64,
+    from: (f64, f64),
+    to: (f64, f64),
     duration_ms: u64,
     frames: u64,
 ) {
     let step_ms = duration_ms / frames;
     for i in 0..=frames {
-        let t = i as f64 / frames as f64;
-        let y = from_y + (to_y - from_y) * cubic_bezier(t);
+        let t = cubic_bezier(i as f64 / frames as f64);
+        let x = from.0 + (to.0 - from.0) * t;
+        let y = from.1 + (to.1 - from.1) * t;
         if let Err(e) =
             window.set_position(tauri::Position::Logical(tauri::LogicalPosition { x, y }))
         {
@@ -370,10 +430,10 @@ fn preferred_popup_size() -> (f64, f64) {
     popup_size_dims(&size)
 }
 
-fn animate_open(window: &tauri::WebviewWindow, x: f64, start_y: f64, end_y: f64) {
-    animate_slide(window, x, start_y, end_y, 250, 20);
+fn animate_open(window: &tauri::WebviewWindow, target: (f64, f64), start: (f64, f64)) {
+    animate_slide(window, start, target, 250, 20);
     if let Some(pos) = POPUP_POS.get() {
-        *crate::state::lock_unpoisoned(pos) = (x, end_y);
+        *crate::state::lock_unpoisoned(pos) = target;
     }
     let _ = window.set_focus();
     // set_focus 的激活可能把窗口抬回波段顶，重新沉降到任务栏之下（静止态恒低于任务栏）
@@ -382,8 +442,8 @@ fn animate_open(window: &tauri::WebviewWindow, x: f64, start_y: f64, end_y: f64)
     }
 }
 
-fn animate_close(window: &tauri::WebviewWindow, x: f64, start_y: f64, end_y: f64) {
-    animate_slide(window, x, start_y, end_y, 200, 16);
+fn animate_close(window: &tauri::WebviewWindow, current: (f64, f64), offscreen: (f64, f64)) {
+    animate_slide(window, current, offscreen, 200, 16);
     let _ = window.hide();
     // popup 关闭后 Suspend WebView2 渲染进程：
     // - 释放 CPU/内存（渲染进程休眠）
@@ -393,4 +453,64 @@ fn animate_close(window: &tauri::WebviewWindow, x: f64, start_y: f64, end_y: f64
     //   （登记表见 `state.rs` 模块文档）。
     let wv: &tauri::Webview = window.as_ref();
     webview::suspend_webview(wv);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WORK: (f64, f64, f64, f64) = (0.0, 0.0, 1920.0, 1080.0);
+
+    #[test]
+    fn bottom_taskbar_slides_up_from_below() {
+        let p = placement_from(WORK, TaskbarEdge::Bottom, (1700.0, 1050.0), 360.0, 520.0);
+        assert_eq!((p.target_x, p.target_y), (1520.0, 547.0));
+        assert_eq!((p.start_x, p.start_y), (1520.0, 1090.0));
+    }
+
+    #[test]
+    fn top_taskbar_slides_down_from_above() {
+        let p = placement_from(WORK, TaskbarEdge::Top, (1700.0, 30.0), 360.0, 520.0);
+        assert_eq!((p.target_x, p.target_y), (1520.0, 13.0));
+        assert_eq!((p.start_x, p.start_y), (1520.0, -530.0));
+    }
+
+    #[test]
+    fn left_taskbar_slides_right_and_centers_on_tray() {
+        let p = placement_from(WORK, TaskbarEdge::Left, (20.0, 900.0), 360.0, 520.0);
+        assert_eq!((p.target_x, p.target_y), (13.0, 534.0));
+        assert_eq!((p.start_x, p.start_y), (-370.0, 534.0));
+    }
+
+    #[test]
+    fn right_taskbar_slides_left_and_centers_on_tray() {
+        let p = placement_from(WORK, TaskbarEdge::Right, (1900.0, 900.0), 360.0, 520.0);
+        assert_eq!((p.target_x, p.target_y), (1547.0, 534.0));
+        assert_eq!((p.start_x, p.start_y), (1930.0, 534.0));
+    }
+
+    #[test]
+    fn panel_stays_portrait_on_every_edge() {
+        for edge in [
+            TaskbarEdge::Bottom,
+            TaskbarEdge::Top,
+            TaskbarEdge::Left,
+            TaskbarEdge::Right,
+        ] {
+            let p = placement_from(WORK, edge, (960.0, 540.0), 360.0, 520.0);
+            assert_eq!((p.popup_w, p.popup_h), (360.0, 520.0), "边 {:?}", edge);
+            assert!(p.target_x >= 0.0, "边 {:?}", edge);
+            assert!(p.target_x + p.popup_w <= WORK.2, "边 {:?}", edge);
+            assert!(p.target_y >= 0.0, "边 {:?}", edge);
+            assert!(p.target_y + p.popup_h <= WORK.3, "边 {:?}", edge);
+        }
+    }
+
+    #[test]
+    fn tray_near_corner_is_clamped_into_work_area() {
+        let bottom = placement_from(WORK, TaskbarEdge::Bottom, (10.0, 1050.0), 360.0, 520.0);
+        assert_eq!(bottom.target_x, POPUP_EDGE_MARGIN);
+        let left = placement_from(WORK, TaskbarEdge::Left, (20.0, 10.0), 360.0, 520.0);
+        assert_eq!(left.target_y, POPUP_EDGE_MARGIN);
+    }
 }

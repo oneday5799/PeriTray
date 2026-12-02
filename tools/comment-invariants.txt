@@ -248,8 +248,11 @@ src-tauri/src/taskbar_layout.rs	const IDLE_INTERVAL_MS	✗	1
 src-tauri/src/taskbar_layout.rs	const MAX_ELEMENTS	✗	2
 src-tauri/src/taskbar_layout.rs	const RECT_MATCH_TOL_PX	✗	1
 src-tauri/src/taskbar_layout.rs	const TTL_MS	✗	1
-src-tauri/src/taskbar_layout.rs	fn auto_slot	✓	1
+src-tauri/src/taskbar_layout.rs	fn auto_slot	✓	2
 src-tauri/src/taskbar_layout.rs	fn auto_slot	✗	2
+src-tauri/src/taskbar_layout.rs	fn auto_slot_on_axis	✓	1
+src-tauri/src/taskbar_layout.rs	fn auto_slot_on_axis	✗	2
+src-tauri/src/taskbar_layout.rs	fn auto_slot_on_axis_projects_the_cache_by_orientation	✗	2
 src-tauri/src/taskbar_layout.rs	fn auto_slot_requires_a_reliable_fresh_probe	✗	3
 src-tauri/src/taskbar_layout.rs	fn collect_uia	✗	4
 src-tauri/src/taskbar_layout.rs	fn container_filter_reveals_the_real_gap_sample	✓	1
@@ -258,9 +261,11 @@ src-tauri/src/taskbar_layout.rs	fn event_hits	✓	1
 src-tauri/src/taskbar_layout.rs	fn event_hits	✗	1
 src-tauri/src/taskbar_layout.rs	fn find_free_interval	✓	2
 src-tauri/src/taskbar_layout.rs	fn find_free_interval	✗	2
+src-tauri/src/taskbar_layout.rs	fn find_free_interval_1d	✗	1
 src-tauri/src/taskbar_layout.rs	fn find_free_interval_from_right	✓	2
 src-tauri/src/taskbar_layout.rs	fn find_free_interval_from_right	✗	1
-src-tauri/src/taskbar_layout.rs	fn free_interval_from_right_takes_the_rightmost_gap	✗	2
+src-tauri/src/taskbar_layout.rs	fn free_interval_from_right_takes_the_rightmost_gap	✓	2
+src-tauri/src/taskbar_layout.rs	fn free_interval_from_right_takes_the_rightmost_gap	✗	1
 src-tauri/src/taskbar_layout.rs	fn free_interval_handles_degenerate_inputs	✓	1
 src-tauri/src/taskbar_layout.rs	fn free_interval_margin_lands_the_backdrop_at_the_native_icon_gap	✗	1
 src-tauri/src/taskbar_layout.rs	fn free_interval_merges_overlapping_occupied_blocks	✗	2
@@ -280,10 +285,14 @@ src-tauri/src/taskbar_layout.rs	fn probe_loop	✓	5
 src-tauri/src/taskbar_layout.rs	fn probe_loop	✗	4
 src-tauri/src/taskbar_layout.rs	fn probe_once	✓	1
 src-tauri/src/taskbar_layout.rs	fn probe_once	✗	1
+src-tauri/src/taskbar_layout.rs	fn projection_uses_main_axis_edges	✓	1
 src-tauri/src/taskbar_layout.rs	fn pump_messages	✓	1
 src-tauri/src/taskbar_layout.rs	fn pump_messages	✗	1
 src-tauri/src/taskbar_layout.rs	fn r	✓	1
 src-tauri/src/taskbar_layout.rs	fn verbose_log_counted	✗	1
+src-tauri/src/taskbar_layout.rs	fn vertical_projection_scans_the_y_axis	✓	1
+src-tauri/src/taskbar_layout.rs	fn vertical_projection_scans_the_y_axis	✗	1
+src-tauri/src/taskbar_layout.rs	fn vertical_right_preference_takes_the_bottom_gap	✓	1
 src-tauri/src/taskbar_layout.rs	fn wait_for_change_or_timeout	✓	3
 src-tauri/src/taskbar_layout.rs	fn wait_for_change_or_timeout	✗	1
 src-tauri/src/taskbar_layout.rs	fn watch_structure_changes	✓	1
@@ -326,6 +335,8 @@ src-tauri/src/taskbar_music.rs	fn start	✓	1
 src-tauri/src/taskbar_music.rs	fn subscribe	✓	1
 src-tauri/src/taskbar_music.rs	fn subscribe	✗	1
 src-tauri/src/taskbar_music.rs	fn worker_loop_survives_incoming_message	✓	1
+src-tauri/src/taskbar_orientation.rs	<file>	✓	2
+src-tauri/src/taskbar_orientation.rs	<file>	✗	2
 src-tauri/src/taskbar_tooltip.rs	<file>	✓	1
 src-tauri/src/taskbar_tooltip.rs	<file>	✗	5
 src-tauri/src/taskbar_tooltip.rs	const DELAY_MS	✓	1
@@ -372,7 +383,7 @@ src-tauri/src/taskbar_tooltip.rs	fn sync	✗	4
 src-tauri/src/taskbar_tooltip.rs	fn tip_hwnd_for_probe	✗	1
 src-tauri/src/taskbar_tooltip.rs	fn tip_px	✓	1
 src-tauri/src/taskbar_tooltip.rs	fn tip_rect_for	✗	2
-src-tauri/src/taskbar_tooltip.rs	fn vertical_taskbar_is_detected_by_aspect	✓	1
+src-tauri/src/taskbar_tooltip.rs	fn vertical_taskbar_is_classified_as_left	✓	1
 src-tauri/src/taskbar_tooltip.rs	fn visual_constants_match_base_css_tooltip	✓	2
 src-tauri/src/taskbar_tooltip.rs	fn visual_constants_match_base_css_tooltip	✗	1
 src-tauri/src/taskbar_tooltip.rs	fn wrap_lines	✗	1
@@ -468,9 +479,10 @@ src-tauri/src/taskbar_widget.rs	fn apply_wheel_volume	✓	1
 src-tauri/src/taskbar_widget.rs	fn apply_wheel_volume	✗	1
 src-tauri/src/taskbar_widget.rs	fn auto_gap	✓	3
 src-tauri/src/taskbar_widget.rs	fn auto_gap	✗	2
-src-tauri/src/taskbar_widget.rs	fn auto_gap_margin_follows_taskbar_dpi_not_content_dpi	✓	1
-src-tauri/src/taskbar_widget.rs	fn auto_gap_margin_follows_taskbar_dpi_not_content_dpi	✗	2
+src-tauri/src/taskbar_widget.rs	fn auto_gap_margin_follows_taskbar_dpi_not_content_dpi	✓	2
+src-tauri/src/taskbar_widget.rs	fn auto_gap_margin_follows_taskbar_dpi_not_content_dpi	✗	1
 src-tauri/src/taskbar_widget.rs	fn auto_gap_margin_px	✗	1
+src-tauri/src/taskbar_widget.rs	fn auto_gap_passes_main_axis_metrics_to_the_probe	✗	1
 src-tauri/src/taskbar_widget.rs	fn badge_geometry	✓	1
 src-tauri/src/taskbar_widget.rs	fn badge_geometry	✗	1
 src-tauri/src/taskbar_widget.rs	fn badge_geometry_centers_the_block_in_the_icon	✓	1
@@ -844,4 +856,4 @@ tools/strip-comment-narrative.mjs	<file>	✗	2
 tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✗	2
 
-# FLOOR	✗+✓ 总数下界	1329
+# FLOOR	✗+✓ 总数下界	1346

@@ -27,6 +27,7 @@ mod state;
 #[cfg(target_os = "windows")]
 mod taskbar_layout;
 mod taskbar_music;
+mod taskbar_orientation;
 #[cfg(target_os = "windows")]
 mod taskbar_tooltip;
 mod taskbar_widget;
@@ -890,6 +891,7 @@ fn main() {
             commands::get_pinned_taskbar_list,
             commands::toggle_taskbar_device_pin,
             commands::get_config,
+            commands::get_taskbar_orientation,
             commands::get_config_load_error,
             commands::get_shortcut_register_failed,
             commands::get_app_version,

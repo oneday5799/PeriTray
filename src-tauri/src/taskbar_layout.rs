@@ -1,7 +1,8 @@
 //! 任务栏「占用区探针」——供**自动**位置（`auto_left` / `auto_right`）使用。
 //!
-//! 加载序 N/N · 提供：`ensure_probe()` / `auto_slot()` / `find_free_interval()`
-//! 依赖：`crate::audio::ensure_com_initialized`（全仓 COM 初始化唯一入口）
+//! 加载序 N/N · 提供：`ensure_probe()` / `auto_slot_on_axis()` / `project_main_spans()`
+//! 依赖：`crate::audio::ensure_com_initialized`（全仓 COM 初始化唯一入口）、
+//!   `crate::taskbar_orientation`（朝向 ⇒ 主轴口径）
 //!
 //! ✓ **它问的是「控件自己的矩形」，不是「哪里看起来空」**——这是它与本仓
 //!   已退役的「避让」方案的**根本区别**（退役机理 → Wiki 15 §13）：
@@ -15,15 +16,16 @@
 //! ✗ **探针绝不在主线程跑**：UIA 是跨进程调用，提供方卡死时**不会自己返回**
 //!   ——`EchoMusic` 为此把探针放进独立 `.exe` 并加 2.5s 超时杀掉。本模块改用
 //!   「独立后台线程 + 结果缓存」达到同样的隔离效果：主线程只做一次纯内存读
-//!   （`auto_slot`），读不到就退回整条任务栏（= 今天的行为）。
+//!   （`auto_slot_on_axis`），读不到就退回整条任务栏（= 今天的行为）。
 //! ✗ **任何不确定都退回整条任务栏**，绝不猜：探针失败 / 超时 / 元素数为 0
-//!   / 枚举被截断（>512）⇒ `reliable = false` ⇒ `auto_slot` 返回 `None`。
+//!   / 枚举被截断（>512）⇒ `reliable = false` ⇒ `auto_slot_on_axis` 返回 `None`。
 //!   依据：UIA 返回 0 个元素**不能**证明任务栏是空的（提供方缺失同样返回 0）。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use crate::taskbar_orientation::Orientation;
 use windows::core::implement;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
@@ -83,6 +85,11 @@ struct Probe {
 
 static CACHE: Mutex<Option<Probe>> = Mutex::new(None);
 static STARTED: AtomicBool = AtomicBool::new(false);
+/// ✓ 换向时「作废探针线程本地历史」的手势标志：由 [`clear_cached_probe`] 置位、
+///   由 [`probe_loop`] 消费。
+/// ✓ 必须与 `CACHE` 成对失效：`CACHE` 是 `Send` 的结果快照，`tracked` 是带 COM
+///   元素的线程局部历史（清法不同，见 [`clear_cached_probe`]）。
+static RESET_TRACKED: AtomicBool = AtomicBool::new(false);
 /// 自动开着时的探针间隔（毫秒）。
 ///
 /// ⚠ 2s 与 `EchoMusic` 的轮询节奏同量级，且与本模块窗口的 2s 维护 tick 对齐
@@ -191,6 +198,34 @@ pub fn probe_started() -> bool {
     STARTED.load(Ordering::Acquire)
 }
 
+/// 作废占用区缓存（**只在任务栏朝向翻转时调用**）。
+///
+/// ✓ 判据：缓存里存的是**旧朝向那套布局**的屏幕矩形，而投影总按**当前**朝向取
+///   主轴（[`project_main_spans`]）⇒ 换向后这批矩形在另一条轴上被当成主轴，映出
+///   一条与真实图标无关的占用带（真实占用反倒没被覆盖），auto 档就可能压上图标、
+///   或落进早已不存在的空隙。
+/// ✓ 清空后到探针下一次采样之间 [`auto_slot_on_axis`] 读不到缓存 ⇒ 退回整条
+///   任务栏 + 居中（`fixed_center` 兜底，安全方向），不会压住开始按钮或托盘。
+/// ⚠ 只做两件事：清 `CACHE` + 置 `RESET_TRACKED`；不唤醒探针线程、不请求重绘。
+///   在 WinEvent 钩子线程上调用是「不会死锁」，**不是「不会等」**：本函数拿
+///   `CACHE` 时探针线程可能正持着它做 UIA `CurrentBoundingRectangle` 判活
+///   （见 [`probe_loop`] 的合并段），钩子线程就在这一次取锁上等那几次跨进程调用
+///   返回 —— 零嵌套排掉的是死锁，不是这段等待。
+/// ✓ `CACHE` 与探针线程本地历史 `tracked` **必须同一次作废**：只清 `CACHE` 时
+///   [`merge_observed`] 会把无 UIA 节点的三块经典子窗按 [`MERGE_FALLBACK_GRACE_MS`]
+///   并回**旧坐标**，换向后按新主轴投影成一条幻影占用带。
+/// ⚠ 已知残留竞态（**本函数不关它**）：换向信号若落在探针线程**采样途中**（本轮
+///   开头的消费点已过），那一次迭代仍会把旧 `tracked` 里无 UIA 节点的那几块并进
+///   结果，并以**新** `stamp` 发布 ⇒ 至多多出一个探针周期（~2s）的过度避让
+///   （组件让得更开，安全方向），下一轮采样即干净。关掉它得在 `CACHE` 持锁区内
+///   再查一次标志，本次不做。
+/// ⚠ `tracked` 带 COM 元素（非 `Send`）⇒ **只有探针线程能清它**；本函数只置标志，
+///   等它自己消费（见 [`probe_loop`]）。
+pub fn clear_cached_probe() {
+    *crate::state::lock_unpoisoned(&CACHE) = None;
+    RESET_TRACKED.store(true, Ordering::Release);
+}
+
 fn probe_loop() {
     // ✓ UIA 会话**跨探针复用**：`CoCreateInstance` + 构造 Or 条件（4 个属性条件）
     //   每次重做一遍是纯浪费 —— 它们与任务栏内容无关，只有 COM 失联才需要重建。
@@ -200,6 +235,12 @@ fn probe_loop() {
     // ✗ `tracked` 是**线程局部**的：它带 COM 元素（非 `Send`），不进 `CACHE`。
     let mut tracked: Vec<Entry> = Vec::new();
     loop {
+        // ✓ 换向信号在**每轮开头**消费：`tracked` 是线程局部且带 COM 元素，调用方
+        //   清不了它（只置 `RESET_TRACKED`），只能由本线程在采样/合并前清。
+        // ✗ 不得把这次清空挪进 `CACHE` 持锁区：两者无数据依赖，且持锁区禁重活。
+        if RESET_TRACKED.swap(false, Ordering::AcqRel) {
+            tracked.clear();
+        }
         let wanted = crate::config::with_config(|c| {
             matches!(c.taskbar_position.as_str(), "auto_left" | "auto_right")
         });
@@ -306,12 +347,15 @@ fn verbose_log_counted(
     }
 }
 
-/// 查找「自动」可用区的唯一入口。
+/// 查找「自动」可用区的入口（**横排口径**，仅单测可见）。
 ///
 /// 返回 `(可用区左端屏幕 x, 可用区宽)`；`None` = 调用方应退回整条任务栏。
 /// `prefer_right`：靠右档取**最右**的放得下的空隙（靠左档取最左，见
 /// [`find_free_interval`] 的判据）。
 /// ✗ 只做纯内存读：**主线程会调它**，任何跨进程调用都不许出现在这里。
+/// ⚠ 生产路径走 [`auto_slot_on_axis`]（按**真实朝向**取数：横排 = x 轴、竖排 = y 轴）；
+///   本函数只保留横排口径，供单测沿用旧调用形状。
+#[cfg(test)]
 pub fn auto_slot(
     bar_left: i32,
     bar_w: i32,
@@ -319,45 +363,41 @@ pub fn auto_slot(
     margin: i32,
     prefer_right: bool,
 ) -> Option<(i32, i32)> {
-    let guard = crate::state::lock_unpoisoned(&CACHE);
-    let p = guard.as_ref()?;
-    if !p.reliable || p.stamp.elapsed() > Duration::from_millis(TTL_MS) {
-        return None;
-    }
-    if prefer_right {
-        find_free_interval_from_right(bar_left, bar_w, &p.rects, want_w, margin)
-    } else {
-        find_free_interval(bar_left, bar_w, &p.rects, want_w, margin)
-    }
+    auto_slot_on_axis(
+        Orientation::Horizontal,
+        bar_left,
+        bar_w,
+        want_w,
+        margin,
+        prefer_right,
+    )
 }
 
-/// 在任务栏上找一个「放得下 `want_w` 的空隙」。**纯函数**，可单测。
-/// 本体实现**靠左档**（取最左）；靠右档走 [`find_free_interval_from_right`]（同一套扫描的镜像）。
+// ── 主轴空隙扫描（横排 / 竖排共用的唯一算法）────────────────────
+// ✓ 缓存里存的是**完整 `Rect`**（探针只懂屏幕坐标），投影只在这两个函数里发生：
+//   [`project_main_spans`] 取主轴区间、[`auto_slot_on_axis`] 定主轴范围。
+//   ✗ 调用点不得各自取 `r.left` / `r.top` —— 横竖两套取数一旦分散就会只改一半。
+
+/// 一维空隙扫描（与朝向无关的唯一算法本体）。
 ///
-/// ✓ 判据（与 `EchoMusic` 的 `findHorizontalSpace` 同源）：
-///   ① 每个占用矩形**向两侧各扩 `margin`** ⇒ 与邻居之间留出视觉间距；
-///   ② 扫掠合并重叠区间，收集空隙；
-///   ③ 取**最左**的、**放得下完整 `want_w`** 的那个。
-/// ✗ **不缩进窄空隙**（`EchoMusic` 那一版允许缩到 `minimumWidth`）：
-///   本仓曾因「53px 窄槽」把内容截断而被用户否掉（见 `draw_items` 的宽度注释）
-///   ⇒ 放不下就**不避让**，退回整条任务栏，由日志说明原因。
-/// ✗ 取最左而不是最宽：让落点**稳定**（任务栏上开关应用不会让它左右跳），
-///   也更可预测 —— 与 `EchoMusic` 的 `gaps.find(..)` 同款。
-pub fn find_free_interval(
-    bar_left: i32,
-    bar_w: i32,
-    occupied: &[Rect],
+/// ✓ 判据与 [`find_free_interval`] 逐条相同：占用区间两侧各扩 `margin`、
+///   取最左的、放得下完整 `want_w` 的那个；放不下就不避让。
+/// ✗ 不缩进窄空隙（53px 窄槽截断内容曾被用户否决）。
+pub fn find_free_interval_1d(
+    start: i32,
+    end: i32,
+    occupied: &[(i32, i32)],
     want_w: i32,
     margin: i32,
 ) -> Option<(i32, i32)> {
-    let start = bar_left + margin;
-    let end = bar_left + bar_w - margin;
+    let start = start + margin;
+    let end = end - margin;
     if end <= start || want_w <= 0 {
         return None;
     }
     let mut intervals: Vec<(i32, i32)> = occupied
         .iter()
-        .map(|r| ((r.left - margin).max(start), (r.right + margin).min(end)))
+        .map(|(a, b)| ((a - margin).max(start), (b + margin).min(end)))
         .filter(|(a, b)| b > a)
         .collect();
     intervals.sort_unstable();
@@ -374,6 +414,81 @@ pub fn find_free_interval(
     None
 }
 
+/// 一维镜像扫描：取最右的空隙。**镜像轴必须是区间中线**（`start + end`），
+/// ✗ 不得以 0 为轴（副屏任务栏整体为负，会映到框外）。
+pub fn find_free_interval_from_right_1d(
+    start: i32,
+    end: i32,
+    occupied: &[(i32, i32)],
+    want_w: i32,
+    margin: i32,
+) -> Option<(i32, i32)> {
+    let axis = start + end;
+    let mirrored: Vec<(i32, i32)> = occupied.iter().map(|(a, b)| (axis - b, axis - a)).collect();
+    let (g0, gw) = find_free_interval_1d(start, end, &mirrored, want_w, margin)?;
+    Some((axis - g0 - gw, gw))
+}
+
+/// 把占用矩形投影到主轴区间（纯函数，可单测）。
+pub fn project_main_spans(orient: Orientation, occupied: &[Rect]) -> Vec<(i32, i32)> {
+    occupied
+        .iter()
+        .map(|r| match orient {
+            Orientation::Horizontal => (r.left, r.right),
+            Orientation::Vertical => (r.top, r.bottom),
+        })
+        .collect()
+}
+
+/// 按朝向投影占用块后求空隙。**只读缓存**，主线程可调。
+pub fn auto_slot_on_axis(
+    orient: Orientation,
+    bar_main_start: i32,
+    bar_main_len: i32,
+    want_w: i32,
+    margin: i32,
+    prefer_right: bool,
+) -> Option<(i32, i32)> {
+    let guard = crate::state::lock_unpoisoned(&CACHE);
+    let p = guard.as_ref()?;
+    if !p.reliable || p.stamp.elapsed() > Duration::from_millis(TTL_MS) {
+        return None;
+    }
+    let spans = project_main_spans(orient, &p.rects);
+    let start = bar_main_start;
+    let end = bar_main_start + bar_main_len;
+    if prefer_right {
+        find_free_interval_from_right_1d(start, end, &spans, want_w, margin)
+    } else {
+        find_free_interval_1d(start, end, &spans, want_w, margin)
+    }
+}
+
+/// 在任务栏上找一个「放得下 `want_w` 的空隙」。**纯函数**，可单测。
+/// 本体实现**靠左档**（取最左）；靠右档走 [`find_free_interval_from_right`]（同一套扫描的镜像）。
+///
+/// ✓ 判据（与 `EchoMusic` 的 `findHorizontalSpace` 同源）：
+///   ① 每个占用矩形**向两侧各扩 `margin`** ⇒ 与邻居之间留出视觉间距；
+///   ② 扫掠合并重叠区间，收集空隙；
+///   ③ 取**最左**的、**放得下完整 `want_w`** 的那个。
+/// ✗ **不缩进窄空隙**（`EchoMusic` 那一版允许缩到 `minimumWidth`）：
+///   本仓曾因「53px 窄槽」把内容截断而被用户否掉（见 `draw_items` 的宽度注释）
+///   ⇒ 放不下就**不避让**，退回整条任务栏，由日志说明原因。
+/// ✗ 取最左而不是最宽：让落点**稳定**（任务栏上开关应用不会让它左右跳），
+///   也更可预测 —— 与 `EchoMusic` 的 `gaps.find(..)` 同款。
+/// ⚠ 仅单测可见：(左, 右) 投影的包装，算法本体是 [`find_free_interval_1d`]。
+#[cfg(test)]
+pub fn find_free_interval(
+    bar_left: i32,
+    bar_w: i32,
+    occupied: &[Rect],
+    want_w: i32,
+    margin: i32,
+) -> Option<(i32, i32)> {
+    let spans = project_main_spans(Orientation::Horizontal, occupied);
+    find_free_interval_1d(bar_left, bar_left + bar_w, &spans, want_w, margin)
+}
+
 /// 靠右档求空隙：取**最右**的、放得下 `want_w` 的那个。**纯函数**，可单测。
 ///
 /// ✓ 实现 = 同一套从左扫的 [`find_free_interval`] 在**镜像坐标系**里跑
@@ -386,6 +501,8 @@ pub fn find_free_interval(
 ///   宽度不变；真实左端 = `A − g0 − gw`（`g0`/`gw` 是镜像空隙的左端/宽）。
 /// ✗ 反射轴必须是任务栏中线、**不得以 0 为轴**：占用矩形是屏幕坐标，
 ///   副屏任务栏整体为负，以 0 为轴会把矩形映到任务栏框外（镜像后扫描必空）。
+/// ⚠ 仅单测可见：(左, 右) 投影的镜像包装，本体是 [`find_free_interval_from_right_1d`]。
+#[cfg(test)]
 pub fn find_free_interval_from_right(
     bar_left: i32,
     bar_w: i32,
@@ -393,17 +510,8 @@ pub fn find_free_interval_from_right(
     want_w: i32,
     margin: i32,
 ) -> Option<(i32, i32)> {
-    let axis = 2 * bar_left + bar_w;
-    let mirrored: Vec<Rect> = occupied
-        .iter()
-        .map(|r| Rect {
-            left: axis - r.right,
-            right: axis - r.left,
-            ..*r
-        })
-        .collect();
-    let (g0, gw) = find_free_interval(bar_left, bar_w, &mirrored, want_w, margin)?;
-    Some((axis - g0 - gw, gw))
+    let spans = project_main_spans(Orientation::Horizontal, occupied);
+    find_free_interval_from_right_1d(bar_left, bar_left + bar_w, &spans, want_w, margin)
 }
 
 // ── 探针本体 ──────────────────────────────────────────────
@@ -844,6 +952,9 @@ fn keep_innermost(rects: &mut Vec<Block>) {
 mod tests {
     use super::*;
 
+    /// 探针缓存是进程级单例 ⇒ 写缓存的用例必须互斥（并行测试会互踩内容）。
+    static CACHE_TEST_GUARD: Mutex<()> = Mutex::new(());
+
     fn r(left: i32, right: i32) -> Rect {
         Rect {
             left,
@@ -1114,6 +1225,110 @@ mod tests {
         );
     }
 
+    // ── 主轴投影（竖排任务栏）──────────────────────────────────
+    // ✓ 判别力：上面全部横排用例都只在 x 轴上取数（`top`/`bottom` 恒为 0/40），
+    //   扫描器仍写死 `left/right` 时下面这几条必然转红。
+
+    /// ✓ 竖排任务栏：占位挡在顶部 0..200 ⇒ 空隙从 `200 + margin` 起、直到底端。
+    ///
+    /// 返回口径与横排**逐字相同**（`(起点, 空隙全长)`），故宽度是 `1430 − 210`
+    /// —— ✗ 不是 `want_w`（横排的 `Some((208, 784))` 就是全长）。
+    #[test]
+    fn vertical_projection_scans_the_y_axis() {
+        use crate::taskbar_orientation::Orientation;
+        // 左侧任务栏：48 宽 × 1440 高，顶部有 0..200 的图标占位
+        let occupied = [Rect {
+            left: 0,
+            top: 0,
+            right: 48,
+            bottom: 200,
+        }];
+        let spans = project_main_spans(Orientation::Vertical, &occupied);
+        let got = find_free_interval_1d(0, 1440, &spans, 300, 10);
+        assert_eq!(got, Some((210, 1220)));
+    }
+
+    /// ✓ 竖排靠右档 = 同一套扫描的镜像：空隙在主轴**靠底端**时贴底端。
+    ///
+    /// 判别力：两个空隙都要能放下 300，靠左取 `210..590`、靠右取 `710..1430`
+    /// —— ✗ 若镜像轴写成 0（而非 `start + end`），负坐标副屏会映到框外。
+    #[test]
+    fn vertical_right_preference_takes_the_bottom_gap() {
+        use crate::taskbar_orientation::Orientation;
+        let occupied = [
+            Rect {
+                left: 0,
+                top: 0,
+                right: 48,
+                bottom: 200,
+            },
+            Rect {
+                left: 0,
+                top: 600,
+                right: 48,
+                bottom: 700,
+            },
+        ];
+        let spans = project_main_spans(Orientation::Vertical, &occupied);
+        assert_eq!(
+            find_free_interval_1d(0, 1440, &spans, 300, 10),
+            Some((210, 380)),
+            "对照：靠左档取最靠上的空隙"
+        );
+        assert_eq!(
+            find_free_interval_from_right_1d(0, 1440, &spans, 300, 10),
+            Some((710, 720)),
+            "靠右档必须取最靠下的空隙"
+        );
+    }
+
+    /// ✓ 投影按**朝向取主轴两边**：横排取 `left/right`、竖排取 `top/bottom`。
+    #[test]
+    fn projection_uses_main_axis_edges() {
+        use crate::taskbar_orientation::Orientation;
+        let occupied = [Rect {
+            left: 0,
+            top: 0,
+            right: 48,
+            bottom: 200,
+        }];
+        assert_eq!(
+            project_main_spans(Orientation::Horizontal, &occupied),
+            vec![(0, 48)]
+        );
+        assert_eq!(
+            project_main_spans(Orientation::Vertical, &occupied),
+            vec![(0, 200)]
+        );
+    }
+
+    /// ✓ `auto_slot_on_axis` 必须把**缓存里的完整 `Rect`** 按朝向投影后再扫
+    /// （生产路径唯一的取数口：探针缓存不区分横竖）。
+    ///
+    /// 判别力：同一份矩形，横排占住 x 轴 0..200、竖排只占 y 轴 0..40 ⇒
+    /// 两条断言给出不同起点；投影写死成横排时第二条转红。
+    #[test]
+    fn auto_slot_on_axis_projects_the_cache_by_orientation() {
+        use crate::taskbar_orientation::Orientation;
+        let _g = crate::state::lock_unpoisoned(&CACHE_TEST_GUARD);
+        *crate::state::lock_unpoisoned(&CACHE) = Some(Probe {
+            rects: vec![r(0, 200)],
+            reliable: true,
+            stamp: Instant::now(),
+        });
+        assert_eq!(
+            auto_slot_on_axis(Orientation::Horizontal, 0, 1000, 100, 8, false),
+            Some((208, 784)),
+            "横排：占住 x 0..200 ⇒ 空隙从 200+8 起"
+        );
+        assert_eq!(
+            auto_slot_on_axis(Orientation::Vertical, 0, 1000, 100, 8, false),
+            Some((48, 944)),
+            "竖排：同一矩形在 y 轴只占 0..40 ⇒ 空隙从 40+8 起"
+        );
+        *crate::state::lock_unpoisoned(&CACHE) = None;
+    }
+
     /// ✗ `reliable` 闸门：探针没数据 / 不可信 / 过期时**一律退回整条任务栏**。
     ///
     /// 判别力：`auto_slot` 是唯一入口，这三条任一成立都必须返回 `None`
@@ -1121,6 +1336,7 @@ mod tests {
     /// 「占用区为空 ⇒ 整条任务栏都算空隙」就会让窗口压住所有图标。
     #[test]
     fn auto_slot_requires_a_reliable_fresh_probe() {
+        let _g = crate::state::lock_unpoisoned(&CACHE_TEST_GUARD);
         // 清空缓存 ⇒ 无数据
         *crate::state::lock_unpoisoned(&CACHE) = None;
         assert_eq!(auto_slot(0, 1000, 100, 8, false), None, "无数据必须退回");
@@ -1275,5 +1491,33 @@ mod tests {
             |_| None,
         );
         assert_eq!(out.len(), 2, "相邻两块（实测宽 55px）不得被认成同一块");
+    }
+
+    /// ✓ 换向作废必须**同时**清 `CACHE` 与探针线程本地历史 `tracked`：前者由本处
+    ///   清空，后者只能置 `RESET_TRACKED` 让探针线程自己清。
+    ///
+    /// 判别力：删掉 `RESET_TRACKED` 的置位 ⇒ 第二条断言转红 —— 只清 `CACHE` 时
+    /// `merge_observed` 会按 `MERGE_FALLBACK_GRACE_MS` 把无 UIA 节点的三块经典
+    /// 子窗并回旧坐标（换向后投影成幻影占用带）。
+    #[test]
+    fn clear_cached_probe_also_requests_a_tracked_reset() {
+        let _g = crate::state::lock_unpoisoned(&CACHE_TEST_GUARD);
+        // ✗ 前后都复位：本用例不给别的用例留状态（静态标志全进程共享）
+        RESET_TRACKED.store(false, Ordering::Release);
+        *crate::state::lock_unpoisoned(&CACHE) = Some(Probe {
+            rects: vec![r(0, 200)],
+            reliable: true,
+            stamp: Instant::now(),
+        });
+        clear_cached_probe();
+        assert!(
+            crate::state::lock_unpoisoned(&CACHE).is_none(),
+            "换向后缓存必须为空"
+        );
+        assert!(
+            RESET_TRACKED.load(Ordering::Acquire),
+            "换向后必须请求复位探针线程的跟踪集"
+        );
+        RESET_TRACKED.store(false, Ordering::Release);
     }
 }

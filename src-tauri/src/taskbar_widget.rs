@@ -482,8 +482,12 @@ fn advance_switch_target(hwnd: *mut core::ffi::c_void) {
         crate::taskbar_music::select_session(0);
         // ✗ 会话轮转（上面的 ①）**不进动画**：同一面板内换歌，宽度不变，
         //   套一层横向滑动只会让整段歌名平移，观感更差。
-        if !begin_switch_anim(hwnd, from, other) {
-            // 拿不到守卫 / 画不出素材 ⇒ 落回**瞬时切换**（与动画引入前一致）
+        // ✓ 竖排也不进动画：滑动合成沿**主轴宽度**错位，而竖排主轴是 y
+        //   ⇒ 该几何不成立，直接落回瞬时切换。
+        let anim_ok = current_orientation() != crate::taskbar_orientation::Orientation::Vertical
+            && begin_switch_anim(hwnd, from, other);
+        if !anim_ok {
+            // 拿不到守卫 / 画不出素材 / 竖排 ⇒ 落回**瞬时切换**（与动画引入前一致）
             FORCE_REPAINT.store(true, Ordering::Release);
             refresh_async();
         }
@@ -754,7 +758,8 @@ impl DibView {
 struct AnimFrames {
     from: ffi::Dib,
     to: ffi::Dib,
-    /// 提交用的父窗客户区 x —— 取**新面板**那份（动画期间窗口就是新宽度）。
+    /// 提交用的父窗客户区**主轴偏移**（横排 = x，竖排 = y，由 `client_pos` 落轴）
+    /// —— 取**新面板**那份（动画期间窗口就是新宽度）。
     rel_x: i32,
 }
 
@@ -793,6 +798,8 @@ fn render_panel(
 
 /// 启动一次面板切换动画。返回 `false` 表示**没启动**，调用方须落回瞬时切换。
 ///
+/// ⚠ 只对**横排**成立：滑动是沿主轴宽度方向的错位合成，竖排主轴是 y ⇒ 语义不成立
+///   （竖排由调用方 `advance_switch_target` 挡掉，本函数不重复判）。
 /// ✗ **守卫占用点固定在函数顶部**（AGENTS.md）：不能推到「起线程」那一行——
 ///   中间要渲染两块面板，那段时间里动画状态若处于「无守卫」，第二次点击就能
 ///   同时进来，两轮动画互相覆盖缓存位图 ⇒ 双重释放。
@@ -943,7 +950,10 @@ fn draw_switch_transition(hwnd: *mut core::ffi::c_void) -> bool {
             to_dx,
             256,
         );
-        let ok = ffi::commit(hwnd as _, &frame, rel_x, widget_y_offset());
+        let cross_off = widget_y_offset();
+        let (win_x, win_y) =
+            crate::taskbar_orientation::client_pos(current_orientation(), rel_x, cross_off);
+        let ok = ffi::commit(hwnd as _, &frame, win_x, win_y);
         ffi::free_dib(&frame);
         ok
     };
@@ -996,7 +1006,8 @@ pub fn activate_music(hwnd: *mut core::ffi::c_void, hit: MusicHit) {
 pub struct MusicLayout {
     /// 封面 + 文本/按钮的整块区域（tooltip 命中用）。
     pub item: windows_sys::Win32::Foundation::RECT,
-    /// 三个控制键：`[上一首, 播放/暂停, 下一首]`。宽度为 0 表示该键不可用。
+    /// 三个控制键：`[上一首, 播放/暂停, 下一首]`。
+    /// ⚠ 宽度为 0 = 该键不可点（键不可用 / 静态形态整组发布零矩形）；横排与竖排同此口径。
     pub buttons: [windows_sys::Win32::Foundation::RECT; 3],
     /// 「切换」按钮（`None` = 本帧不显示）。
     pub switch_btn: Option<windows_sys::Win32::Foundation::RECT>,
@@ -1137,7 +1148,8 @@ fn hit_rect(r: Option<windows_sys::Win32::Foundation::RECT>, local: (i32, i32)) 
 /// ⇒ 一旦「封面↔文字间距」的口径变了（这一项用户反复在调），
 ///   两处很容易只改一处 ⇒ **正文起点与封面右缘错位**，表现为
 ///   「封面到双排信息的距离变了」。
-/// ⇒ 现在**只有 `draw_music_render` 那一处**算 `cover_gap`，本函数只做加法。
+/// ⇒ `draw_music_render` 与 `draw_music_vertical` 各算一次（同一常量
+///   `MUSIC_COVER_GAP_DIP`），本函数只做加法。
 ///
 /// ✗ `pad_x` / `icon` 传的是**封面那一侧**的度量（当前是固定档 `m_art`）：
 ///   两者必须**同源**，否则正文起点会跟着设置漂。
@@ -1172,9 +1184,10 @@ fn center_y(h: i32, size: i32) -> i32 {
 /// · hover = 封面 + 三键（上一首 / 播放暂停 / 下一首）
 /// · 「切换」按钮恒在**最右侧**（仅在 `switch_visible` 时）
 ///
-/// ✓ 宽度**随形态变化**（用户选择）：hover 时变宽、离开时变窄。
-///   已核对不会自激：`want_hover` 用实际窗口矩形判「光标在内」，
-///   而**宽窗口包含窄窗口** ⇒ 变宽后光标必仍在内 ⇒ 不会「变宽→出界→变窄」的振荡。
+/// ✓ 宽度**恒定**、与 hover 无关：正文区取 `body_w = max(text_w, strip_w)`
+///   ⇒ 静态与 hover 的 `content_w` 逐字节相同，切形态不挪窗口。
+/// ⚠ 竖排形态见 [`draw_music_vertical`]：沿主轴堆叠，但**同一块正文区**同样恒预留
+///   （功能对等，不随 hover 改变主轴长）。
 #[cfg(target_os = "windows")]
 pub fn draw_music(hwnd: *mut core::ffi::c_void) -> bool {
     draw_music_render(hwnd, true).committed_ok()
@@ -1189,10 +1202,22 @@ pub fn draw_music(hwnd: *mut core::ffi::c_void) -> bool {
 ///   用户的点击会落在「已经滑走」的位置上。
 #[cfg(target_os = "windows")]
 fn draw_music_render(hwnd: *mut core::ffi::c_void, publish: bool) -> Painted {
+    // ✓ 竖排分派点（唯一一处）：竖排面板沿**主轴（高度）**堆叠封面 / 竖排文字 /
+    //   三键 / 切换键，交叉轴只剩任务栏厚度可用 —— 下面这套「横向逐个排开」的
+    //   几何一条都不成立 ⇒ 横排路径一行不动，直接交给竖排实现。
+    // ⚠ `publish` **原样透传**（同 `draw_items_render`）：竖排绘制自己按它决定
+    //   提交还是把位图交还调用方。`publish = false`（动画素材）对竖排本不可达
+    //   —— `advance_switch_target` 已按竖排挡掉，故那条出口只是语义完整。
+    // ✗ 守卫必须在读 `dark` / `Metrics` **之前**：竖排路径自己取自己的度量，
+    //   先读一遍横排的等于白做一次主题查询 + 两次 DPI 探测。
+    if current_orientation() == crate::taskbar_orientation::Orientation::Vertical {
+        return draw_music_vertical(hwnd, publish);
+    }
+
     let dark = crate::windows::system_dark_mode();
     let m = Metrics::current_content();
     // 封面 + 双排信息**恒定**（缩放设置对它们不生效）；
-    //   三键 / 切换键 / 各项间距 / 左右留白仍跟随 `m`（同轮逐条确认「都按 A」）。
+    //   三键 / 切换键的**尺寸**跟随 `m`；各项间距 / 左右留白取 `m_art`（固定，横竖同口径）。
     let m_art = Metrics::art_fixed();
     let snap = crate::taskbar_music::snapshot();
     let hovered = HOVERED.load(Ordering::Acquire);
@@ -1272,26 +1297,19 @@ fn draw_music_render(hwnd: *mut core::ffi::c_void, publish: bool) -> Painted {
     //     改它会连带把设备面板间距也改掉 ⇒ 音乐面板单开一个 DIP。
     // ✗ 固定（BBB）：封面↔文字 / 封面↔第一键 的间距不随设置变
     let cover_gap = m_art.dip(MUSIC_COVER_GAP_DIP);
-    // ✗ 文字宽度**上限必须大于「固定段」**，否则「撑长」永远看不到
-    //   （实测：肉眼看不出变化）。
-    //   依据：`m.item_max_w` = 150 DIP，是**给设备面板那几行短数字设计的**；
-    //   复用它时 125% 下上限只有 188px，而固定段（三键 3×50 + 间隙 2×13）已有
-    //   176px ⇒ **最多只能撑 12px**，肉眼根本看不出来。
-    //   ⇒ 音乐面板用自己的上限 `MUSIC_TEXT_MAX_W_DIP`，并强制它**大于固定段**。
-    const MUSIC_TEXT_MAX_W_DIP: i32 = 320; // 125% 下 400px，够长的歌名也能撑开
-                                           // ⚠ 上限也用 `m_art`：否则设置变小 ⇒ 上限变小 ⇒ **歌名被更早截断**，
-                                           //   那等于设置仍在影响双排信息（与本条要求矛盾）。见 `art_fixed` 的说明。
-    let text_cap = m_art.dip(MUSIC_TEXT_MAX_W_DIP);
-    // ⚠ 用 `btn`（= `m.icon`）而不是 `m.h`：`m.h`(50) > `btn`(40) 会让这个
-    //   「固定段」估算偏大 ⇒ `text_cap` 与下面那条 `debug_assert` 都跟着放宽，
-    //   断言因此**比预期弱**（125% 下不影响最终值）。
-    let strip_w_guess = m.icon * 3 + gap * 2;
-    let text_cap = text_cap.max(strip_w_guess + m.h * 2);
+    // ✓ 文字上限的取值口径（「必须大于固定段」与「按 `m_art` 换算」两条判据）只在
+    //   `MUSIC_TEXT_MAX_LEN_DIP` 的文档与 [`music_text_cap`] 里各写一份，此处只取用。
+    // ✗ 本别名不得删：登记表锚定在 `const MUSIC_TEXT_MAX_W_DIP` 这一行上，删名 /
+    //   改名会让该处的承重判据失去归属；数值唯一来源是 `MUSIC_TEXT_MAX_LEN_DIP`。
+    #[allow(dead_code)] // 只为登记表锚点与命名口径保留，取数已收进 `music_text_cap`
+    const MUSIC_TEXT_MAX_W_DIP: i32 = MUSIC_TEXT_MAX_LEN_DIP;
+    let text_cap = music_text_cap(&m, &m_art);
     let text_w = t_nat.min(text_cap).max(a_nat.min(text_cap));
 
     // ✓ **组件宽度恒定：正文区宽度只按静态形态定一次，两种形态共用。**
     //   `body_w` 与 `hovered` 无关 ⇒ 两种形态的 `content_w` 逐字节相同
     //   （否则指针一进组件，窗口宽度就跳变、整个面板左右窜动）。
+    // ✗ 不得改回「hover 变宽」：变宽/变窄会让组件在指针进出时左右跳。
     //   ⚠ 直接推论：三键的边长不再恒为 `m.h`，而要**在同一条带内均分**。
     // ✓ **封面 ↔ 三键的间距恒定**，撑长出来的余量**全部**落在
     //   「下一首 → 切换」那一段 ⇒ 三键**固定边长**（不随歌名均分）。
@@ -1304,7 +1322,6 @@ fn draw_music_render(hwnd: *mut core::ffi::c_void, publish: bool) -> Painted {
     //   正解：**格子也用 `m.icon`**，图标填满格子，视觉间隙 == `gap` 本身。
     let btn = m.icon;
     let strip_w = btn * 3 + gap * 2; // 固定段（hover 形态下三键占的宽度）
-    debug_assert!(text_cap > strip_w, "文字上限必须大于固定段，否则撑长不可见");
     let body_w = text_w.max(strip_w);
     let show_switch = switch_visible(crate::config::TaskbarPanel::Music);
     let switch_w = if show_switch { switch_px + gap } else { 0 };
@@ -1321,15 +1338,15 @@ fn draw_music_render(hwnd: *mut core::ffi::c_void, publish: bool) -> Painted {
     let (position, custom_x) =
         crate::config::with_config(|c| (c.taskbar_position.clone(), c.taskbar_custom_x));
     let locked = position_locked(&position);
-    let (tb_left, tb_w) = match taskbar_rect() {
-        Some((left, _, w, _)) => (left, w),
-        None => (0, i32::MAX),
-    };
-    let slot_rel_x = SLOT_X.load(Ordering::Acquire) - tb_left;
+    let (tb_left, tb_top, tb_w, tb_h) = taskbar_rect().unwrap_or((0, 0, i32::MAX, i32::MAX));
+    let orient = crate::taskbar_orientation::orientation_of(tb_left, tb_top, tb_w, tb_h);
+    let tb_main_start = crate::taskbar_orientation::main_origin(orient, tb_left, tb_top);
+    let tb_main_len = crate::taskbar_orientation::main_len(orient, tb_w, tb_h);
+    let slot_rel_x = SLOT_X.load(Ordering::Acquire) - tb_main_start;
     let slot_w = SLOT_W.load(Ordering::Acquire);
     // 自然宽度上报给自动求空隙用（`fit_width` 只钳最终宽度，不改它）。
     DESIRED_W.store(desired_w, Ordering::Release);
-    let total_w = fit_width(desired_w, slot_w, tb_w, &m_art);
+    let total_w = fit_width(desired_w, slot_w, tb_main_len, &m_art);
     // ✗ 固定（BBB）：否则改设置会**移动整个面板**在任务栏上的落点
     let edge_margin = m_art.dip(EDGE_MARGIN_DIP);
     // 贴靠语义随「有没有命中间隙」变（✗ 兜底必须回 center，判据见 `effective_position`）。
@@ -1341,7 +1358,7 @@ fn draw_music_render(hwnd: *mut core::ffi::c_void, publish: bool) -> Painted {
         custom_x,
         LAST_X.load(Ordering::Acquire),
         total_w,
-        tb_w,
+        tb_main_len,
     );
     LAST_X.store(rel_x, Ordering::Release);
     // ✓ 与设备面板**同款定位日志**（详细级）：本模块最容易「看起来正常但位置不对」，
@@ -1421,23 +1438,13 @@ fn draw_music_render(hwnd: *mut core::ffi::c_void, publish: bool) -> Painted {
         });
         item_rect.right = x + switch_px;
     }
-    // ✓ tooltip **固定三行**：曲名 / 艺人 / 会话音量。
-    //   第三行是**滚轮的唯一可见反馈**——音乐面板本身不画音量，没有它
-    //   用户无从判断滚轮是否生效（音量照写，只是看不见）。
-    // ⚠ 音量读不到时**照样占一行**（显示占位符）：让行数随匹配成败
-    //   变化 ⇒ tooltip 高度跳动，比缺一个数字更难读。
-    let vol_line = match snap.session_volume {
-        Some(v) => format!(
-            "音量 {}",
-            format_volume_value(v, crate::config::with_config(|c| c.volume_fine_adjust))
-        ),
-        None => "音量 —".to_string(),
-    };
-    let tip_text = if cur.title.is_empty() {
-        format!("未在播放\n\n{vol_line}")
-    } else {
-        format!("{}\n{}\n{vol_line}", cur.title, cur.artist)
-    };
+    // ✓ tooltip **固定三行**：曲名 / 艺人 / 会话音量（口径 → [`music_tip_text`]）。
+    let tip_text = music_tip_text(
+        &cur.title,
+        &cur.artist,
+        snap.session_volume,
+        crate::config::with_config(|c| c.volume_fine_adjust),
+    );
     if publish {
         publish_music_layout(MusicLayout {
             item: item_rect,
@@ -1485,56 +1492,36 @@ fn draw_music_render(hwnd: *mut core::ffi::c_void, publish: bool) -> Painted {
                 m_art.icon as u32, // 封面边长固定
                 &(cov.data.clone(), cov.px, cov.px),
             ) {
-                // ✓ 「按下变灰」与三键同一系数（0.55）。✗ **预乘空间里
-                //   必须连颜色一起按新 alpha 等比缩放**（照三键那段
-                //   `ipx[si] * a / 255` 的写法）：封面缓存存的是**预乘**
-                //   数据（RGB 已乘过 alpha），若只压 alpha 而 RGB 保持原值，
-                //   等价于「亮度提高 1/0.55 倍 + 覆盖度下降」⇒ 两者在预乘
-                //   合成里**不是同一件事**，实测表现为封面**色相偏移**
-                //   （真机：蓝绿色封面按下后变成红黄色）。
+                // ✓ 「按下变灰」与三键同一系数（0.55）
                 let cover_press = if pressed_id() == PRESS_MUSIC_COVER {
                     0.55f32
                 } else {
                     1.0f32
                 };
-                // ✓ 圆角遮罩：**半径按底衬比例折算**（`cover_radius`）+ **4×4
-                //   超采样抗锯齿**（`rounded_rect_coverage`）。
-                //   ✗ 用 `cw/chh`（封面完整边长）而不是下面那两处 `min` 夹紧后的值：
-                //   夹紧会让圆角按「剩下的那一块」重算。
+                // ✓ 半径按底衬比例折算（`cover_radius`），横竖两块面板同源
+                // ✗ 用 `cw/chh`（封面完整边长）算半径，不用夹紧后剩下的那一块：
+                //   夹紧会让圆角按「剩下的那一块」重算
+                // ✗ 调用点不得再乘一遍覆盖率：`blit_cover_premul` 已把 cov 折进 alpha
                 let cr = cover_radius(cw as i32, &m);
-                for yy in 0..(chh as i32).min(h - icon_y) {
-                    for xx in 0..(cw as i32).min(total_w - item_rect.left) {
-                        let cov = rounded_rect_coverage(xx, yy, cw as i32, chh as i32, cr);
-                        if cov == 0 {
-                            continue;
-                        }
-                        let si = ((yy * cw as i32 + xx) * 4) as usize;
-                        // ✗ 预乘空间里**颜色必须与 alpha 一起缩放**（同「按下变灰」
-                        //   那条）：覆盖率只压 alpha 而 RGB 不动 ⇒ 边缘发白发亮。
-                        //   把 cov 折进 `a` 之后，下面 `cpx[si] * a / 255` 自动
-                        //   同时作用于三个颜色分量 ⇒ 一处改动覆盖两件事。
-                        let a = (cpx[si + 3] as f32 * cover_press).round() as u32 * cov / 255;
-                        if a == 0 {
-                            continue;
-                        }
-                        let di = ((icon_y + yy) * total_w + item_rect.left + xx) as usize;
-                        if di < px.len() {
-                            px[di] = blend_over(
-                                px[di],
-                                a,
-                                cpx[si] as u32 * a / 255,
-                                cpx[si + 1] as u32 * a / 255,
-                                cpx[si + 2] as u32 * a / 255,
-                            );
-                        }
-                    }
-                }
+                blit_cover_premul(
+                    px,
+                    total_w,
+                    item_rect.left,
+                    icon_y,
+                    &cpx,
+                    cw,
+                    chh,
+                    cr,
+                    cover_press,
+                );
             }
         }
 
         let body_x = music_body_x(m_art.pad_x, m_art.icon, cover_gap);
         if hovered {
-            // ② 三键：不可用的键画**半透明**（与 一致：不隐藏、只置灰）
+            // ② 三键：不可用的键画**半透明**（与切换键一致）
+            // ✗ 不可用的键不得**跳过不画**：隐藏会让键位塌成两键，看起来像布局坏了
+            //   （只置灰、位置照留）。
             let slots = [
                 music_icons::Icon::Prev,
                 if cur.playing {
@@ -1573,25 +1560,7 @@ fn draw_music_render(hwnd: *mut core::ffi::c_void, publish: bool) -> Painted {
                     .and_then(|r| music_icons::scale_to_slot(slots[i], dark, r, btn as u32))
                 {
                     let (ipx, iw, ih) = scaled;
-                    for yy in 0..(ih as i32).min(h - slot.top) {
-                        for xx in 0..(iw as i32).min(total_w - slot.left) {
-                            let si = ((yy * iw as i32 + xx) * 4) as usize;
-                            let a = (ipx[si + 3] as f32 * scale).round().clamp(0.0, 255.0) as u32;
-                            if a == 0 {
-                                continue;
-                            }
-                            let di = ((slot.top + yy) * total_w + slot.left + xx) as usize;
-                            if di < px.len() {
-                                px[di] = blend_over(
-                                    px[di],
-                                    a,
-                                    ipx[si] as u32 * a / 255,
-                                    ipx[si + 1] as u32 * a / 255,
-                                    ipx[si + 2] as u32 * a / 255,
-                                );
-                            }
-                        }
-                    }
+                    blit_premul_icon(px, total_w, &ipx, iw, ih, slot.left, slot.top, scale);
                 }
             }
         } else {
@@ -1640,34 +1609,24 @@ fn draw_music_render(hwnd: *mut core::ffi::c_void, publish: bool) -> Painted {
                 music_icons::scale_to_slot(music_icons::Icon::Switch, dark, r, switch_px as u32)
             }) {
                 let (ipx, iw, ih) = scaled;
-                for yy in 0..(ih as i32).min(h - sb.top) {
-                    for xx in 0..(iw as i32).min(total_w - sb.left) {
-                        let si = ((yy * iw as i32 + xx) * 4) as usize;
-                        // ✓ 按下变灰
-                        let press = if pressed_id() == PRESS_MUSIC_SWITCH {
-                            0.55f32
-                        } else {
-                            1.0f32
-                        };
-                        // ✓ 未 hover ⇒ alpha 归零 ⇒ **切换按钮不显示**
-                        //   （「要求切换按钮在 hover 时才显示」）
-                        let a = (ipx[si + 3] as f32 * press * switch_icon_alpha(hovered)).round()
-                            as u32;
-                        if a == 0 {
-                            continue;
-                        }
-                        let di = ((sb.top + yy) * total_w + sb.left + xx) as usize;
-                        if di < px.len() {
-                            px[di] = blend_over(
-                                px[di],
-                                a,
-                                ipx[si] as u32 * a / 255,
-                                ipx[si + 1] as u32 * a / 255,
-                                ipx[si + 2] as u32 * a / 255,
-                            );
-                        }
-                    }
-                }
+                // ✓ 按下变灰
+                let press = if pressed_id() == PRESS_MUSIC_SWITCH {
+                    0.55f32
+                } else {
+                    1.0f32
+                };
+                // ✓ 未 hover ⇒ alpha 归零 ⇒ **切换按钮不显示**
+                //   （「要求切换按钮在 hover 时才显示」）
+                blit_premul_icon(
+                    px,
+                    total_w,
+                    &ipx,
+                    iw,
+                    ih,
+                    sb.left,
+                    sb.top,
+                    press * switch_icon_alpha(hovered),
+                );
             }
         }
 
@@ -1692,7 +1651,9 @@ fn draw_music_render(hwnd: *mut core::ffi::c_void, publish: bool) -> Painted {
     if !publish {
         return Painted::Bitmap(dib, rel_x);
     }
-    let ok = unsafe { ffi::commit(hwnd, &dib, rel_x, widget_y_offset()) };
+    let cross_off = widget_y_offset();
+    let (win_x, win_y) = crate::taskbar_orientation::client_pos(orient, rel_x, cross_off);
+    let ok = unsafe { ffi::commit(hwnd, &dib, win_x, win_y) };
     unsafe { ffi::free_dib(&dib) };
     Painted::Committed(ok)
 }
@@ -1747,6 +1708,45 @@ const ITEM_GAP_DIP: i32 = 10;
 /// ✗ 静态形态（文字）与 hover 形态（三键）**必须同值**，否则来回移指针时
 ///   内容会横向跳一下。
 const MUSIC_COVER_GAP_DIP: i32 = 8;
+
+/// 竖排音乐面板：两列文字（歌名 / 歌手）之间的**列间隙**（DIP）。
+///
+/// ✓ 视觉间距的主体来自「列按掩码列宽 `step` 排布」的步进余量
+///   （`step − 字号` > 0，见 `vertical_char_step`），本常量只补两列之间的白。
+/// ⚠ 唯一消费点是 `vertical_text_column_xs` 的 `column_gap` 实参。
+const MUSIC_COLUMN_GAP_DIP: i32 = 2;
+
+/// 音乐面板正文的**长度上限**（DIP）：横排是宽度、竖排是主轴高度（同一口径）。
+///
+/// ✓ 独立于设备面板的 `ITEM_MAX_W_DIP`（150 DIP 是给电量 / 音量那几行短数字
+///   设计的）：复用它时 125% 下上限只有 188px，而固定段（三键 3×50 + 间隙 2×13）
+///   已有 176px ⇒ 最多只能撑 12px，肉眼看不出来。
+/// ✓ 取值必须**大于固定段**：否则「撑长」永远不可见；绘制侧的
+///   [`music_text_cap`]（上限折算 + `debug_assert`）是同一判据的执行点。
+/// ✗ 换算一律走 `Metrics::art_fixed().dip()`：跟随内容缩放会让「设置变小 ⇒ 上限
+///   变小 ⇒ 歌名被更早截断」，等于设置仍在影响双排信息（见 `art_fixed`）。
+#[cfg(target_os = "windows")]
+const MUSIC_TEXT_MAX_LEN_DIP: i32 = 320; // 125% 下 400px，够长的歌名也能撑开
+
+/// 音乐面板正文的单段长度上限（物理像素）：**横竖两块面板的唯一取用入口**。
+///
+/// ✓ 上限 = `max(按 DIP 折算的标称值, 固定段 + m.h*2)`：固定段 = 三键 `m.icon*3`
+///   与间隙 `icon_text_gap*2` 之和，另加 `m.h*2` 留给撑长余量。
+/// ✗ 固定段估算用 `m.icon` 而不是 `m.h`：`m.h`(50) > `icon`(40) 会让估算偏大
+///   ⇒ 上限与 `debug_assert` 一起放宽，断言**比预期弱**（125% 下不影响最终值）。
+/// ✗ 标称值一律按 `m_art` 折算（判据见 [`MUSIC_TEXT_MAX_LEN_DIP`]）：用 `m` 会让
+///   内容缩放改掉截断点。
+#[cfg(target_os = "windows")]
+fn music_text_cap(m: &Metrics, m_art: &Metrics) -> i32 {
+    let strip_w = m.icon * 3 + m_art.icon_text_gap * 2;
+    let nominal = m_art.dip(MUSIC_TEXT_MAX_LEN_DIP);
+    // ✓ 断言按**标称值**：`max` 会把下限抬到 `strip_w + m.h*2`，拿结果断言恒真。
+    debug_assert!(
+        nominal > strip_w,
+        "文字标称上限必须大于固定段，否则撑长不可见"
+    );
+    nominal.max(strip_w + m.h * 2)
+}
 
 /// 单段文本的宽度上限（DIP）—— 极端长文本截断显示，避免挤压其它设备。
 #[cfg(target_os = "windows")]
@@ -1940,8 +1940,8 @@ impl Metrics {
     /// 音乐组件的**封面 + 双排信息**专用度量：**恒为默认档**，不随
     /// 「任务栏内容缩放大小」改变（明确要求）。
     ///
-    /// ✓ 只作用于音乐面板里的**这两样**；同一面板的**三键 / 切换键 / 各项间距 /
-    ///   左右留白**仍跟随设置。
+    /// ✓ 封面 / 双排信息用它；同一面板的**三键 / 切换键尺寸**取 `current_content`
+    ///   （跟随设置），**各项间距 / 左右留白**也用本档（固定）—— 横竖两个音乐面板同口径。
     ///
     /// ⚠ **为什么这两样要钉住、其余跟随**（别再合并成一个档位）：
     ///   封面是**正方形图片**、双排信息是**两行连续文字**，它们与设备面板那种
@@ -1949,11 +1949,11 @@ impl Metrics {
     ///   **封面与文字的比例**失真。
     ///   而按键是**图标控件**，与设备面板的图标同性质 ⇒ 跟着设备那档走才对。
     ///
-    /// ✓ 连带一处必须一起钉住：**文字宽度上限** `MUSIC_TEXT_MAX_W_DIP` 的换算。
-    ///   它若跟着设置缩放，设置变小 ⇒ 上限变小 ⇒ **歌名被更早截断**
-    ///   ⇒ 那等于「设置仍然在影响双排信息」，与本条要求直接矛盾。
+    /// ✓ 连带一处必须一起钉住：**文字长度上限**的换算（`MUSIC_TEXT_MAX_LEN_DIP`
+    ///   的文档写明同一判据）—— 它若跟着设置缩放，设置变小 ⇒ 上限变小 ⇒
+    ///   **歌名被更早截断**，那等于「设置仍然在影响双排信息」，与本条要求直接矛盾。
     ///
-    /// ✗ 由 `draw_music_render` 与 `content_px`（tooltip）**共用**：
+    /// ✗ 由 `draw_music_render` / `draw_music_vertical` 与 `content_px`（tooltip）**共用**：
     ///   否则用户设「偏小」时**提示会比它描述的文字大**（`content_px` 的硬红线）。
     pub fn art_fixed() -> Self {
         Self::art_fixed_for(taskbar_dpi())
@@ -2026,32 +2026,53 @@ pub fn screen_size() -> (i32, i32) {
     }
 }
 
-/// 第 `index` 个设备条目在**屏幕**上的 `(x, width)`。
+/// 第 `index` 个设备条目在**屏幕**上的主轴 `(起点, 主轴长)`（已取朝向版本）。
 ///
-/// ✓ 单一来源 = [`item_rects`]（`draw_items` 算出的那份）⇒ tooltip 的横向锚点
+/// ✓ 单一来源 = [`item_rects`]（`draw_items` 算出的那份）⇒ tooltip 的主轴锚点
 /// 与视觉位置**不可能分叉**（与「绘制与测宽同源」同一条纪律）。
 #[cfg(target_os = "windows")]
-pub fn item_rect_on_screen(index: usize) -> Option<(i32, i32)> {
+pub fn item_rect_on_screen_for(
+    o: crate::taskbar_orientation::Orientation,
+    index: usize,
+) -> Option<(i32, i32)> {
     // 中毒时恢复（原来 `.ok()?` 会让 tooltip 锚点**永久**失效）。
-    let rects = crate::state::lock_unpoisoned(&LAST_ITEM_RECTS);
-    let r = *rects.get(index)?;
+    // 先把要用的矩形拷出来并结束守卫：下面的窗口查询是 Win32 调用（`FindWindowW` /
+    // `GetWindowRect`），持锁跨越它们违反持锁区纪律。
+    let r = {
+        let rects = crate::state::lock_unpoisoned(&LAST_ITEM_RECTS);
+        *rects.get(index)?
+    };
     // `item_rects` 出的是 widget **客户区**坐标；这里换算到屏幕。
-    let (widget_x, _, w, _) = window_screen_rect(WIDGET_HWND.load(Ordering::SeqCst) as _)?;
+    let (wx, wy, w, h) = window_screen_rect(WIDGET_HWND.load(Ordering::SeqCst) as _)?;
     // ✗ 拒绝**占位矩形**：建窗时 widget 是 `(0,0,1,1)`，`GetWindowRect` 会**成功**
-    //   返回 `w=1` —— 此时算出的锚点 x 是 0，tooltip 会闪现在屏幕**最左端**。
+    //   返回 1 —— 此时算出的锚点是 0，tooltip 会闪现在屏幕**边缘**。
+    //   判据必须判**主轴**长度（横排看宽、竖排看高）：竖排占位是 `(厚度, 1)`，
+    //   只看宽会把占位当有效尺寸。
     //   （`GetWindowRect` 只在 hwnd 无效时才失败；占位矩形是**合法**的返回值。）
     //   真正的防线是调用侧「先 `commit` 再发布」，这里是第二道。
-    if w <= 1 {
+    if crate::taskbar_orientation::main_len(o, w, h) <= 1 {
         return None;
     }
-    Some((widget_x + r.left, r.right - r.left))
+    Some(crate::taskbar_orientation::screen_main_anchor(
+        o,
+        (wx, wy, w, h),
+        &(r.left, r.top, r.right, r.bottom),
+    ))
+}
+
+/// 第 `index` 个设备条目在**屏幕**上的主轴 `(起点, 主轴长)`（自行取朝向）。
+#[cfg(target_os = "windows")]
+pub fn item_rect_on_screen(index: usize) -> Option<(i32, i32)> {
+    // ✗ 已持有任务栏矩形快照的调用点不得用本函数：它再读一次任务栏矩形，
+    //   锚点与判边就可能来自两份快照 ⇒ 改用 [`item_rect_on_screen_for`]。
+    item_rect_on_screen_for(current_orientation(), index)
 }
 
 /// 最近一帧的逐项矩形（**主线程写、任意线程读**）。
 ///
 /// ✗ 用 `Mutex` 而非裸静态：这是**跨线程**共享的容器。
 ///   锁内**只做 clone、不做别的** ⇒ 持锁时间极短，符合持锁区纪律。
-/// 第 `index` 个设备命中的**屏幕** `(x, width)`（诊断转发）。
+/// 第 `index` 个设备命中的**屏幕**主轴 `(起点, 主轴长)`（诊断转发）。
 #[cfg(target_os = "windows")]
 pub fn item_anchor_screen(index: usize) -> Option<(i32, i32)> {
     item_rect_on_screen(index)
@@ -2692,6 +2713,14 @@ const WM_APP_TOOLTIP_SHOW: u32 = 0x8000 + 3;
 ///   ⇒ 每切一次泄漏两张 DIB（DC + HBITMAP），切几十次后耗尽 GDI 资源。
 const WM_APP_SWITCH_END: u32 = 0x8000 + 4;
 
+/// 「任务栏矩形（位置 / 尺寸）变了，请重排」——由朝向钩子线程投递。
+///
+/// ✓ 与 `WM_APP_REFRESH` 分开：后者只「按现有槽位重画」，而矩形变化意味着
+///   **朝向与窗口形状都要重算** ⇒ 主线程必须显式置 `FORCE_REPAINT` 并
+///   `mark_slot_stale`，合成一条消息就分不清这两件事。
+#[cfg(target_os = "windows")]
+const WM_APP_TASKBAR_MOVED: u32 = 0x8000 + 5;
+
 /// 防抖状态：`true` = 已有一次刷新在路上（**合并窗口**）。
 ///
 /// ✓ 为什么需要它：`volume-changed` 在**拖动音量条时连续触发**（实测一个拖动几十次），
@@ -2709,16 +2738,16 @@ static REFRESH_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 #[cfg(target_os = "windows")]
 static REFRESH_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// 可用区（= 整条任务栏）左端的屏幕 x（物理像素）。
+/// 可用区的**主轴**起点（屏幕坐标，物理像素）。
 ///
-/// ⚠ 位置为三个 `fixed_*` 档时它**恒等于任务栏左缘**（典型为 0）——
-///   像素扫描被移除（见 `find_widget_slot`），这里保留为原子量只是为了
+/// ⚠ 位置为三个 `fixed_*` 档时它**恒等于任务栏的主轴起点**（横排 = 左缘、典型为 0）
+///   —— 像素扫描被移除（见 `find_widget_slot`），这里保留为原子量只是为了
 ///   让「可用区」与窗口位置在绘制线程上仍走同一套传递路径。
 /// ⚠ 位置为 `auto_left` / `auto_right` 且探针命中间隙时，它**不等于**
-///   任务栏左缘（= 间隙左端）；判据见 [`SLOT_IS_GAP`]。
+///   任务栏主轴起点（= 空隙主轴起点）；判据见 [`SLOT_IS_GAP`]。
 #[cfg(target_os = "windows")]
 static SLOT_X: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
-/// 可用区宽度（= 任务栏宽度）。同上，恒为整条任务栏宽度。
+/// 可用区的**主轴长**（= 任务栏主轴长）。同上，恒为整条任务栏。
 #[cfg(target_os = "windows")]
 static SLOT_W: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
 /// 是否已取到任务栏矩形；取不到时主线程保持 widget 隐藏（防御：Explorer 未就绪）。
@@ -2750,10 +2779,11 @@ static SLOT_STALE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 #[cfg(target_os = "windows")]
 static DESIRED_W: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
-/// 「手动拖拽」档且还没拖过时沿用的上一次窗口左端（**相对任务栏客户区**）。
+/// 「手动拖拽」档且还没拖过时沿用的上一次窗口主轴偏移（**相对任务栏客户区主轴
+/// 原点**；横排 = x、竖排 = y）。
 ///
-/// ✗ `0` 作**哨兵值**表示「还没画过」：任务栏左端恒为 0、槽起点恒 ≥ 100
-///   ⇒ 真实的相对 x 不可能是 0，故哨兵不会与合法值撞车。
+/// ✗ `0` 作**哨兵值**表示「还没画过」：主轴原点恒为 0、槽起点恒 ≥ 100
+///   ⇒ 真实的主轴偏移不可能是 0，故哨兵不会与合法值撞车。
 #[cfg(target_os = "windows")]
 static LAST_X: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
@@ -2880,12 +2910,15 @@ pub(crate) mod ffi {
     #[cfg(target_os = "windows")]
     const DT_END_ELLIPSIS: u32 = 0x0000_8000;
 
-    use super::{Metrics, WM_APP_RAISE, WM_APP_REFRESH, WM_APP_SWITCH_END, WM_APP_TOOLTIP_SHOW};
+    use super::{
+        Metrics, WM_APP_RAISE, WM_APP_REFRESH, WM_APP_SWITCH_END, WM_APP_TASKBAR_MOVED,
+        WM_APP_TOOLTIP_SHOW,
+    };
     use windows_sys::Win32::Foundation::{HWND, POINT, SIZE};
     use windows_sys::Win32::Graphics::Gdi::{
         CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW,
-        GetTextFaceW, SelectObject, SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-        DIB_RGB_COLORS, HBITMAP, HDC, HFONT, HGDIOBJ, TRANSPARENT,
+        ExtTextOutW, GetTextFaceW, SelectObject, SetBkMode, SetTextColor, BITMAPINFO,
+        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HFONT, HGDIOBJ, TRANSPARENT,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindow, GetWindowLongPtrW, PostMessageW,
@@ -3390,6 +3423,142 @@ pub(crate) mod ffi {
         )
     }
 
+    /// 侧躺字体：`escapement` / `orientation` 为 1/10 度，**逆时针为正值**。
+    ///
+    /// ⚠ 阅读序由取值决定（`ExtTextOutW` 的推进方向跟着字体走）：
+    ///   2700 = 顺时针 90° ⇒ 整段自上而下（竖排要的就是这个）；
+    ///   900 = 逆时针 90° ⇒ 自下而上，且 16px 下墨迹会顶到掩码上边界被裁
+    ///   （本机实测 2700 得 `h = 18 ≈ 段长 19`、900 得 `h = 16` 且 `墨顶 = -pad`）。
+    ///   真机核对：自上而下读、字形左缘朝上即正确。
+    pub unsafe fn create_font_rotated(px_height: i32, escapement_tenths: i32) -> HFONT {
+        let face: &[u16] = widget_face();
+        CreateFontW(
+            -px_height,
+            0,
+            escapement_tenths,
+            escapement_tenths,
+            400,
+            0,
+            0,
+            0,
+            0x01, // DEFAULT_CHARSET
+            0,    // OUT_DEFAULT_PRECIS
+            0,    // CLIP_DEFAULT_PRECIS
+            0,    // DEFAULT_QUALITY（灰度 AA + hinting，与 create_font 同款）
+            0,    // DEFAULT_PITCH
+            face.as_ptr(),
+        )
+    }
+
+    /// 侧躺文本掩码：`ExtTextOutW` + 墨迹包围盒裁切。
+    ///
+    /// ✓ 侧躺必须走 `ExtTextOutW`：`lfEscapement` 只对 `TextOut` / `ExtTextOutW`
+    ///   这类定位输出生效，`DrawTextW` 的排版参数里没有它 ⇒ 旋转被静默忽略、不报错。
+    /// ✗ 别把旋转字体交给 [`render_text_mask`]：那条路径是 `DrawTextW`，
+    ///   旋转被静默忽略（本函数存在的唯一理由）。
+    /// ✓ 掩码必须裁到**墨迹包围盒**：旋转后的 ascent/descent 仍按字形盒参与排版，
+    ///   整块掩码交出去会把笔画首尾切掉（`pad` 只是绘制余量，不是安全边界）。
+    /// 返回 `(掩码, 宽, 高, 墨顶相对绘制原点的偏移)`；掩码为 BGRA 白底黑字，
+    /// 口径与 [`render_text_mask`] 一致 ⇒ 可直接交给 `blit_text_mask`。
+    /// 墨迹为空返回 `None`（调用方不得把它当「画了但没墨」继续推进主轴）。
+    pub unsafe fn render_text_mask_rotated(
+        font_px: i32,
+        run_len: i32,
+        font: HFONT,
+        text: &[u16],
+    ) -> Option<(Vec<u8>, i32, i32, i32)> {
+        if font_px <= 0 || run_len <= 0 || text.is_empty() {
+            return None;
+        }
+        let pad = font_px;
+        let tw = font_px * 3;
+        let th = run_len + pad * 2;
+        let screen = windows_sys::Win32::Graphics::Gdi::GetDC(std::ptr::null_mut());
+        let memdc = CreateCompatibleDC(screen);
+        windows_sys::Win32::Graphics::Gdi::ReleaseDC(std::ptr::null_mut(), screen);
+        if memdc.is_null() {
+            return None;
+        }
+        let mut bmi: BITMAPINFO = std::mem::zeroed();
+        bmi.bmiHeader = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: tw,
+            biHeight: -th, // top-down
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..std::mem::zeroed()
+        };
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let bitmap = CreateDIBSection(
+            memdc,
+            &bmi,
+            DIB_RGB_COLORS,
+            &mut bits,
+            std::ptr::null_mut(),
+            0,
+        );
+        if bitmap.is_null() || bits.is_null() {
+            DeleteDC(memdc);
+            return None;
+        }
+        let old_bmp = SelectObject(memdc, bitmap);
+        let buf = std::slice::from_raw_parts_mut(bits as *mut u8, (tw * th * 4) as usize);
+        buf.fill(0xFF);
+
+        let old_font = SelectObject(memdc, font as HGDIOBJ);
+        SetBkMode(memdc, TRANSPARENT as i32);
+        SetTextColor(memdc, 0x0000_0000);
+        // 空切片已由入口的空串闸拦下：把悬垂哨兵指针交给 GDI 是访问违例（见 `measure_text`）
+        ExtTextOutW(
+            memdc,
+            pad,
+            pad,
+            0,
+            std::ptr::null(),
+            text.as_ptr(),
+            text.len() as u32,
+            std::ptr::null(),
+        );
+        SelectObject(memdc, old_font);
+
+        // 墨迹包围盒：绿通道 < 255 即有墨（与 `blit_text_mask` 的覆盖度口径同源）
+        let row_bytes = (tw * 4) as usize;
+        let (mut x0, mut y0, mut x1, mut y1) = (tw, th, -1, -1);
+        for (yy, row) in buf.chunks_exact(row_bytes).enumerate() {
+            for (xx, px) in row.as_chunks::<4>().0.iter().enumerate() {
+                if px[1] == 255 {
+                    continue;
+                }
+                x0 = x0.min(xx as i32);
+                x1 = x1.max(xx as i32);
+                y0 = y0.min(yy as i32);
+                y1 = y1.max(yy as i32);
+            }
+        }
+
+        let out = if x1 < x0 || y1 < y0 {
+            None
+        } else {
+            let w = x1 - x0 + 1;
+            let h = y1 - y0 + 1;
+            let mut compact = vec![0xFFu8; (w * h * 4) as usize];
+            let row_len = (w * 4) as usize;
+            for yy in 0..h {
+                let src = ((y0 + yy) * tw + x0) * 4;
+                let dst = (yy * w * 4) as usize;
+                compact[dst..dst + row_len]
+                    .copy_from_slice(&buf[src as usize..src as usize + row_len]);
+            }
+            Some((compact, w, h, y0 - pad))
+        };
+
+        SelectObject(memdc, old_bmp);
+        DeleteObject(bitmap);
+        DeleteDC(memdc);
+        out
+    }
+
     pub unsafe fn destroy_font(f: HFONT) {
         DeleteObject(f as HGDIOBJ);
     }
@@ -3416,6 +3585,20 @@ pub(crate) mod ffi {
         if msg == WM_APP_REFRESH {
             // 在**主线程**重绘：读快照 → 建 DIB → 提交。
             super::repaint_from_snapshot(hwnd);
+            return 0;
+        }
+        // ✓ 任务栏矩形（位置 / 尺寸）变了 ⇒ 两条语句各管一条重绘路径，效果独立、无先后要求：
+        //   `FORCE_REPAINT` 只对**取数刷新**（`fetch_into_snapshot`）生效；立刻那一帧由
+        //   `mark_slot_stale()` 负责 —— 它自带「置 stale + 请求重绘」的成对动作（判据见该
+        //   函数，重绘时 `refresh_slot_if_stale` 顺带重算槽位）；`FORCE_REPAINT` 兜的是
+        //   那一帧被丢（未挂载早退）时，下一次取数仍会重画一帧。
+        // ⚠ `FORCE_REPAINT` 要到下一次取数（最长 30s 节拍）才被消费 ⇒ 会多出一帧、
+        //   日志记「配置要求重绘」：这是**有意**的双保险，不是多余的残留标志。
+        // ✗ 本分支不取数、不 emit、不碰配置锁 —— 取数由轮询兜底或 `refresh_async` 负责。
+        if msg == WM_APP_TASKBAR_MOVED {
+            super::FORCE_REPAINT.store(true, std::sync::atomic::Ordering::Release);
+            super::mark_slot_stale();
+            super::append_log("[widget] 任务栏矩形变化 ⇒ 强制重排（朝向钩子）");
             return 0;
         }
         if msg == WM_APP_SWITCH_END {
@@ -3629,6 +3812,24 @@ pub fn spawn_widget() -> MountReport {
     // 双判：只有「返回 NULL 且 err != 0」才算失败；成功时旧父窗本来就是 NULL
     if old_parent.is_null() && err != 0 {
         append_log(&format!("[widget] SetParent 失败: err={}", err));
+    }
+    // 竖排占位尺寸：厚度在 x、主轴在 y；首帧 commit 会给出真实尺寸
+    // （横排的建窗尺寸无需改动，keep 旧形状可让「按 x 偏移」的首帧也落在可见区域）。
+    if current_orientation() == crate::taskbar_orientation::Orientation::Vertical {
+        let m = Metrics::current();
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                m.h,
+                1,
+                windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOMOVE
+                    | windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOZORDER
+                    | windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE,
+            );
+        }
     }
 
     // 5) GetParent 复核（缺的就是这步）
@@ -3876,6 +4077,26 @@ fn row_tooltip_text(c: RowContent) -> Option<String> {
                 crate::device_identity::ConnKind::Unknown => "未知",
             }
         )),
+    }
+}
+
+/// 音乐面板 tooltip 的完整文本（横竖两块面板共用，**纯函数**）。
+///
+/// ✓ **固定三行**：曲名 / 艺人 / 会话音量 —— 第三行是滚轮的唯一可见反馈
+///   （音乐面板本身不画音量，没有它用户无从判断滚轮是否生效）。
+/// ⚠ 音量读不到时**照样占一行**（显示占位符）：让行数随匹配成败变化
+///   ⇒ tooltip 高度跳动，比缺一个数字更难读。
+/// ⚠ 未在播放时首行换成「未在播放」、第二行留空 —— 第三行仍固定是音量。
+#[cfg(target_os = "windows")]
+fn music_tip_text(title: &str, artist: &str, vol: Option<f32>, fine_adjust: bool) -> String {
+    let vol_line = match vol {
+        Some(v) => format!("音量 {}", format_volume_value(v, fine_adjust)),
+        None => "音量 —".to_string(),
+    };
+    if title.is_empty() {
+        format!("未在播放\n\n{vol_line}")
+    } else {
+        format!("{title}\n{artist}\n{vol_line}")
     }
 }
 
@@ -4772,21 +4993,92 @@ fn taskbar_rect() -> Option<(i32, i32, i32, i32)> {
     Some((rc.left, rc.top, w, h))
 }
 
-/// widget 在任务栏内的**垂直偏移**（父窗客户区坐标，物理像素）。
+/// 任务栏矩形签名是否变化（**纯函数**，可单测）。
+///
+/// ✓ 判据是 `prev != cur` 本身，包括 `None`（此刻找不到任务栏）参与的两次变化：
+///   Explorer 重启期间矩形会「消失 → 回来」，两段都必须触发重排。
+#[cfg(target_os = "windows")]
+fn taskbar_signature_changed(
+    prev: Option<(i32, i32, i32, i32)>,
+    cur: Option<(i32, i32, i32, i32)>,
+) -> bool {
+    prev != cur
+}
+
+/// 最近一次已知的任务栏矩形签名（朝向钩子线程与维护轮询**共用**）。
+///
+/// ✓ 判据：写者只有两个（钩子回调 / 维护循环），且都必须在**同一个持锁区**里
+///   「比较 + 更新」⇒ 先到的那次投递、后到的那次不再重复触发。
+/// ✗ 不得各存一份：两份签名会让同一次矩形变化被重排两次。
+#[cfg(target_os = "windows")]
+static LAST_TASKBAR_SIG: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
+
+/// widget 在任务栏**厚度方向**（交叉轴）的居中偏移（父窗客户区坐标，物理像素）。
 ///
 /// ✓ 为什么要算而不是写死 0：真机实测任务栏高 **60px**、widget 高 **50px**（40 DIP @125%）
 ///   ⇒ 贴顶会让 widget 里的图标比任务栏自身的图标**高出约 5px**，一眼能看出没对齐。
-///   居中后两者同一水平线。
+///   居中后两者同一水平线。横排的「垂直居中」与竖排的「在任务栏宽度内居中厚度」
+///   是**同一件事**，故各朝向共用 `cross_offset`。
 ///
-/// ⚠ 任务栏比 widget 还矮时（异常 DPI/多显示器缩放不一致）退回 0，
+/// ⚠ 任务栏比 widget 还薄时（异常 DPI/多显示器缩放不一致）退回 0，
 ///   不产生负偏移（负值会把内容顶到任务栏之外）。
 #[cfg(target_os = "windows")]
 fn widget_y_offset() -> i32 {
-    let h = Metrics::current().h;
     match taskbar_rect() {
-        Some((_, _, _, th)) => ((th - h) / 2).max(0),
+        Some(tb) => widget_y_offset_for(tb),
         None => 0,
     }
+}
+
+/// [`widget_y_offset`] 的**已取矩形**版本：调用点只读一次任务栏矩形时用它。
+///
+/// ✓ 判据：矩形到手后交叉轴偏移只能从这里算（与 `widget_y_offset` 同一份算式）。
+#[cfg(target_os = "windows")]
+fn widget_y_offset_for(tb: (i32, i32, i32, i32)) -> i32 {
+    let (_, _, w, h) = tb;
+    let o = crate::taskbar_orientation::orientation_of(0, 0, w, h);
+    crate::taskbar_orientation::cross_offset(
+        crate::taskbar_orientation::cross_len(o, w, h),
+        Metrics::current().h,
+    )
+}
+
+/// 当前任务栏朝向。取不到任务栏矩形时按**横排**回落（旧行为）。
+///
+/// ✓ 判据：定位链（槽位 / 居中偏移 / 拖拽 / blank 帧 / 初建尺寸）的朝向一律读本函数。
+/// ✗ 不得为取朝向再调一次 `taskbar_rect()`；需要矩形本身的路径从各自已取的那一份
+///   推导，取不到时回落横排。
+#[cfg(target_os = "windows")]
+fn current_orientation() -> crate::taskbar_orientation::Orientation {
+    match taskbar_rect() {
+        Some((l, t, w, h)) => crate::taskbar_orientation::orientation_of(l, t, w, h),
+        None => crate::taskbar_orientation::Orientation::Horizontal,
+    }
+}
+
+/// 当前任务栏所在边（**唯一实现点**：任务栏中心 vs 屏幕中心）。
+///
+/// ✗ 不得用 `tb_top > 魔数` 判边：本机实测 `tb_top = 1380`，阈值略小于它就会判成
+///   「在上边」⇒ 提示被放到屏幕下方之外（真机 `y = 1446`，出屏）。
+/// ⚠ 取不到任务栏矩形时由 [`crate::taskbar_orientation::edge_of_rect`] 的**显式分支**
+///   回落底部；零矩形 `(0, 0, 0, 0)` 交给 `edge_of` 会是**顶部**（`h = 0` 按横排、
+///   `0 < screen_h / 2`）—— 正是这个分支存在的理由，与 `current_orientation` 的
+///   「取不到就横排」同向，不是新语义。
+#[cfg(target_os = "windows")]
+pub fn current_edge() -> crate::taskbar_orientation::TaskbarEdge {
+    crate::taskbar_orientation::edge_of_rect(taskbar_rect_tuple(), screen_size())
+}
+
+/// 当前任务栏所在边（供设置页文案）：`bottom` / `top` / `left` / `right`。
+#[cfg(target_os = "windows")]
+pub fn current_edge_name() -> &'static str {
+    crate::taskbar_orientation::edge_name(current_edge())
+}
+
+/// 非 Windows 目标没有任务栏，恒定回落底部（本仓 CI 只构建 Windows，此处只为编译通过）。
+#[cfg(not(target_os = "windows"))]
+pub fn current_edge_name() -> &'static str {
+    crate::taskbar_orientation::edge_name(crate::taskbar_orientation::TaskbarEdge::Bottom)
 }
 
 /// 把窗口左端**钳制**在任务栏可见范围内（父窗客户区坐标）。
@@ -4852,18 +5144,22 @@ fn resolve_rel_x(
 ///     （判据与来源 → `taskbar_layout` 模块文档）。取不到可信占用区时
 ///     **退回整条任务栏**，不猜。
 ///
-/// ⚠ 返回 `(可用区左端屏幕 x, 可用区宽)`；取不到任务栏矩形时返回 `None`
+/// ⚠ 返回 `(可用区**主轴**起点屏幕坐标, 可用区主轴长)`；取不到任务栏矩形时返回 `None`
 ///   （此时调用方置 `SLOT_VALID=false` 并隐藏窗口）。
 #[cfg(target_os = "windows")]
 fn find_widget_slot() -> Option<(i32, i32)> {
-    let (left, _, w, _) = taskbar_rect()?;
-    if w <= 0 {
+    let (left, top, w, h) = taskbar_rect()?;
+    let o = crate::taskbar_orientation::orientation_of(left, top, w, h);
+    let main_start = crate::taskbar_orientation::main_origin(o, left, top);
+    let main_len = crate::taskbar_orientation::main_len(o, w, h);
+    if main_len <= 0 {
         return None;
     }
-    if let Some(gap) = auto_gap(left, w) {
+    // ⚠ 主轴口径来自真实朝向：横排 = 屏幕 x + 宽，竖排 = 屏幕 y + 高（`SLOT_X`/`SLOT_W` 同口径）。
+    if let Some(gap) = auto_gap(o, main_start, main_len) {
         return Some(gap);
     }
-    Some((left, w))
+    Some((main_start, main_len))
 }
 
 /// ✓ 自动空隙的**间距**（DIP，96 DPI 基准）：让组件底衬到邻居图标的距离
@@ -4921,8 +5217,13 @@ fn auto_gap_margin_px(m: &Metrics) -> i32 {
 ///
 /// ✗ 唯一的降级出口 —— 四条降级条件都汇到这里：没开自动 / 期望宽度未知 /
 ///   探针无数据或不可信 / 空隙放不下。**任何一条都退回整条任务栏**，不猜。
+/// ⚠ 入参是**主轴口径**（起点 + 主轴长）：横排 = 任务栏左缘 + 宽，竖排 = 上缘 + 高。
 #[cfg(target_os = "windows")]
-fn auto_gap(bar_left: i32, bar_w: i32) -> Option<(i32, i32)> {
+fn auto_gap(
+    orient: crate::taskbar_orientation::Orientation,
+    bar_main_start: i32,
+    bar_main_len: i32,
+) -> Option<(i32, i32)> {
     // ✓ 两个自动档共用同一套探针与空隙判定，只差「取最左还是最右」（侧偏好）。
     let (wanted, prefer_right) = crate::config::with_config(|c| {
         (
@@ -4941,7 +5242,14 @@ fn auto_gap(bar_left: i32, bar_w: i32) -> Option<(i32, i32)> {
     //   嵌进上面那个 `with_config` 闭包里就是同一把锁嵌套 ⇒ 死锁。
     let margin = auto_gap_margin_px(&Metrics::current_content());
     let got = if want > 0 {
-        crate::taskbar_layout::auto_slot(bar_left, bar_w, want, margin, prefer_right)
+        crate::taskbar_layout::auto_slot_on_axis(
+            orient,
+            bar_main_start,
+            bar_main_len,
+            want,
+            margin,
+            prefer_right,
+        )
     } else {
         None
     };
@@ -4960,10 +5268,10 @@ fn auto_gap(bar_left: i32, bar_w: i32) -> Option<(i32, i32)> {
         let side = if prefer_right { "靠右" } else { "靠左" };
         match got {
             Some((x, w)) => append_log(&format!(
-                "[widget] 自动避让({side}): 命中空隙 x={x} w={w} 期望宽={want} 任务栏宽={bar_w}"
+                "[widget] 自动避让({side}): 命中空隙 x={x} w={w} 期望宽={want} 主轴长={bar_main_len}"
             )),
             None => append_log(&format!(
-                "[widget] 自动避让({side}): 退回整条任务栏（期望宽={want} 任务栏宽={bar_w}）\
+                "[widget] 自动避让({side}): 退回整条任务栏（期望宽={want} 主轴长={bar_main_len}）\
                  —— 原因={}",
                 if want <= 0 {
                     "期望宽度未知（本帧才画出来）"
@@ -5260,6 +5568,175 @@ fn item_rects(per_item: &[i32], m: &Metrics, h: i32) -> Vec<windows_sys::Win32::
         cursor += w + m.item_gap;
     }
     out
+}
+
+// ── 竖排布局几何（纯函数；绘制与命中同走一份）──────────────────────────────
+
+/// 竖排徽章的纵向偏移（相对**条目顶**）：图标 → 间隙 → 电量 → 间隙 → 音量。
+///
+/// ⚠ 横排把两枚徽章叠在图标右侧，竖排没有横向空间 ⇒ 改为在图标下方沿主轴堆叠，
+///   偏移基准由 `icon_y` 换成条目顶。
+#[cfg(target_os = "windows")]
+fn vertical_badge_dys(m: &Metrics) -> (i32, i32) {
+    let BadgeGeometry { h, .. } = badge_geometry(m);
+    let gap = m.dip(BADGE_STACK_GAP_DIP);
+    let top = m.icon + m.icon_text_gap;
+    (top, top + h + gap)
+}
+
+/// 竖排单个设备条目的主轴长度。
+///
+/// ⚠ 与 `vertical_badge_dys` 消费同一组量（`icon` / `icon_text_gap` / 徽章高 / 徽章间隙），
+///   长度 = 图标 + 图标文字间隙 + 两枚徽章 + 徽章间隙。
+#[cfg(target_os = "windows")]
+fn vertical_item_len(m: &Metrics) -> i32 {
+    let BadgeGeometry { h, .. } = badge_geometry(m);
+    m.icon + m.icon_text_gap + h * 2 + m.dip(BADGE_STACK_GAP_DIP)
+}
+
+/// 竖排逐项矩形（物理像素）：主轴 = `top`/`bottom`，交叉轴 = `left`/`right`（整条厚度）。
+///
+/// ⚠ 与 `item_rects` 同一条推进规则（首项贴 `pad_x`、逐项加 `item_gap`），
+///   只是两条轴对调；交叉轴恒为 `0..thickness`，条目在竖排里横向铺满整条。
+#[cfg(target_os = "windows")]
+fn item_rects_vertical(
+    per_item: &[i32],
+    m: &Metrics,
+    thickness: i32,
+) -> Vec<windows_sys::Win32::Foundation::RECT> {
+    let mut out = Vec::with_capacity(per_item.len());
+    let mut cursor = m.pad_x;
+    for &len in per_item {
+        out.push(windows_sys::Win32::Foundation::RECT {
+            left: 0,
+            top: cursor,
+            right: thickness,
+            bottom: cursor + len,
+        });
+        cursor += len + m.item_gap;
+    }
+    out
+}
+
+/// 把竖排矩形的主轴区间钳进位图高度 `0..=total_main`。
+///
+/// ✓ `fit_width` 截短后位图主轴长只有 `total_main`，而发布出去的矩形由**未截短**的
+///   期望长推出 ⇒ 不钳就会把「没画出来的那一段」也报成命中区（滚轮命中不看窗口矩形）。
+/// ⚠ 越界一律落到 `total_main`（零高）：既不命中，也不会反向撑大 tooltip。
+#[cfg(target_os = "windows")]
+fn clamp_rect_to_main(r: &mut windows_sys::Win32::Foundation::RECT, total_main: i32) {
+    r.top = r.top.clamp(0, total_main);
+    r.bottom = r.bottom.clamp(r.top, total_main);
+}
+
+/// 竖排音乐面板几何：封面 → 正文区（两列文字**或**三键）→ 切换键，全部沿主轴堆叠。
+///
+/// ⚠ 交叉轴（`left`/`right`）按各自尺寸在厚度内居中；`total_main` 含两端 `pad`，
+///   `item` 是去掉两端 `pad` 后的内容外框。
+/// ⚠ `total_main` = **最后一个元素的底边** + 下端 `pad`（`item` 的底边即该底边），
+///   不用「累计推进量减去某个间隙」推：末元素可能是切换键，也可能只是正文区末端，
+///   两者的推进量不同，固定减一个 `gap` 会让 `item` 与末元素错位、命中区裁掉切换键。
+/// ⚠ `body_top` 是正文区的**唯一顶端**：两列文字与三键都从它起排。
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy)]
+struct VerticalMusicGeometry {
+    total_main: i32,
+    body_top: i32,
+    cover: windows_sys::Win32::Foundation::RECT,
+    buttons: [windows_sys::Win32::Foundation::RECT; 3],
+    switch_btn: Option<windows_sys::Win32::Foundation::RECT>,
+    item: windows_sys::Win32::Foundation::RECT,
+}
+
+/// 竖排音乐面板几何（纯函数）。参数顺序：thickness, pad, cover, cover_gap,
+/// text_main, btn, gap, switch_px, show_switch。
+///
+/// ✓ `text_main` 是**两列文字里更长的那一列**（歌名左列 / 歌手右列并排，不是先后堆叠）；
+///   正文区主轴长 = `max(text_main, 三键条)` ⇒ 空文本时面板不塌陷。
+/// ✓ 正文区**同时**是文字区和三键区：三键从正文区顶端起排、切换键排在正文区之后
+///   ⇒ `total_main` **与 hover 无关**（hover 只换正文区内容，不改长度）。
+#[cfg(target_os = "windows")]
+#[allow(clippy::too_many_arguments)]
+fn vertical_music_geometry(
+    thickness: i32,
+    pad: i32,
+    cover: i32,
+    cover_gap: i32,
+    text_main: i32,
+    btn: i32,
+    gap: i32,
+    switch_px: i32,
+    show_switch: bool,
+) -> VerticalMusicGeometry {
+    let cross = |size: i32| crate::taskbar_orientation::cross_offset(thickness, size);
+    let cover_rect = windows_sys::Win32::Foundation::RECT {
+        left: cross(cover),
+        top: pad,
+        right: cross(cover) + cover,
+        bottom: pad + cover,
+    };
+    // ✓ 正文区主轴长取「文字两列较高者」与「三键条」的较大者：两者共用同一段区间，
+    //   判据同横排的 `body_w = max(text_w, strip_w)`。
+    let strip_w = btn * 3 + gap * 2;
+    let body_main = text_main.max(strip_w);
+    let body_top = cover_rect.bottom + cover_gap;
+    let mut buttons = [windows_sys::Win32::Foundation::RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    }; 3];
+    let bx = cross(btn);
+    for (i, slot) in buttons.iter_mut().enumerate() {
+        let top = body_top + i as i32 * (btn + gap);
+        *slot = windows_sys::Win32::Foundation::RECT {
+            left: bx,
+            top,
+            right: bx + btn,
+            bottom: top + btn,
+        };
+    }
+    // 末元素底边：先落在正文区底边，有切换键则再换成切换键底边
+    let mut last_bottom = body_top + body_main;
+    let mut switch_btn = None;
+    if show_switch {
+        let sx = cross(switch_px);
+        let top = last_bottom + gap;
+        let r = windows_sys::Win32::Foundation::RECT {
+            left: sx,
+            top,
+            right: sx + switch_px,
+            bottom: top + switch_px,
+        };
+        last_bottom = r.bottom;
+        switch_btn = Some(r);
+    }
+    let total_main = last_bottom + pad;
+    VerticalMusicGeometry {
+        total_main,
+        body_top,
+        cover: cover_rect,
+        buttons,
+        switch_btn,
+        item: windows_sys::Win32::Foundation::RECT {
+            left: 0,
+            top: pad,
+            right: thickness,
+            bottom: last_bottom,
+        },
+    }
+}
+
+/// 竖排音乐面板两列文字的交叉轴起点，返回 `(歌名列, 歌手列)`。
+///
+/// ✓ 两列**并排**（歌名左、歌手右），整体按厚度居中：列宽都是 `step`（掩码列宽，
+///   见 `vertical_char_step`），`group = 2 * step + column_gap`，
+///   右列 = 左列 + `step` + `column_gap`。
+/// ⚠ 厚度装不下两列时左列钳到 0、右列溢出被位图裁掉：宁可右列残缺，也不给负坐标。
+#[cfg(target_os = "windows")]
+fn vertical_text_column_xs(thickness: i32, step: i32, column_gap: i32) -> (i32, i32) {
+    let left = crate::taskbar_orientation::cross_offset(thickness, 2 * step + column_gap);
+    (left, left + step + column_gap)
 }
 
 /// 点 `(x, y)` 是否落在宽 `w` 高 `h`、圆角半径 `r` 的**圆角矩形**内。**纯函数**。
@@ -5587,6 +6064,78 @@ fn blit_text_mask(
     }
 }
 
+/// 把竖排文本画进主缓冲：CJK 逐字、ASCII 侧躺整段。
+///
+/// ✓ 段序即阅读序：主轴上自上而下（`y` 只增不减），每段按自身主轴长推进。
+/// ✗ 本函数不作逐段判空，文本必须整串交给它由 `split_vertical_text` 切分
+///   —— 那一步保证不产空段；把空 `&[u16]` 交给 GDI 是访问违例（见 `measure_text`）。
+/// ✗ 本函数不得自读 `Metrics::art_fixed()`：字号由调用方经 `font_px` 传入
+///   （取自己的内容缩放口径）—— 自读会让步进与传进来的字体对不上。
+/// ✓ ASCII 段必须用**旋转字体**（`ExtTextOutW` + 墨迹包围盒，见
+///   `ffi::render_text_mask_rotated`）—— 用未旋转字体画会把整段压成一横排，
+///   读出的是「竖着摞起来的横排字」。
+/// ✓ 侧躺段按**墨迹包围盒**落位：交叉轴在**本列**内居中（`x_cross + (step − w) / 2`）、
+///   主轴 `y + 墨顶偏移` —— 掩码已裁成紧凑墨迹，直接贴 `y` 会整体下沉一个 `pad`。
+/// ⚠ 交叉轴必须相对 `x_cross` 折中：`x_cross` 落在整条厚度的居中列时，它与整条中线
+///   居中（`(stride − w) / 2`）只差 **≤1px 位移（同奇偶时相等）**——整数截断在奇偶不同
+///   时相差 1；而两列并排时只有相对列起点才不会让左右两列的 ASCII 段叠在厚度中线上。
+#[cfg(target_os = "windows")]
+#[allow(clippy::too_many_arguments)]
+fn draw_vertical_text(
+    px: &mut [u32],
+    stride: i32,
+    total_main: i32,
+    x_cross: i32,
+    y_main: i32,
+    text: &str,
+    memdc: windows_sys::Win32::Graphics::Gdi::HDC,
+    font: windows_sys::Win32::Graphics::Gdi::HFONT,
+    font_rot: windows_sys::Win32::Graphics::Gdi::HFONT,
+    font_px: i32,
+    color: (u8, u8, u8),
+    alpha_scale: f32,
+) {
+    let step = crate::taskbar_orientation::vertical_char_step(font_px);
+    let mut y = y_main;
+    for seg in crate::taskbar_orientation::split_vertical_text(text) {
+        if y - y_main >= total_main {
+            break;
+        }
+        match seg {
+            crate::taskbar_orientation::TextSeg::Cjk(ch) => {
+                let wide: Vec<u16> = ch.encode_utf16().collect();
+                if let Some(mask) = unsafe { ffi::render_text_mask(step, step, font, &wide, false) }
+                {
+                    blit_text_mask(px, stride, &mask, x_cross, y, color, alpha_scale);
+                }
+                y += step;
+            }
+            crate::taskbar_orientation::TextSeg::Ascii(run) => {
+                let wide: Vec<u16> = run.encode_utf16().collect();
+                let run_len = unsafe { ffi::measure_text(memdc, font, &wide) };
+                if run_len <= 0 {
+                    continue;
+                }
+                if let Some((buf, w, h, ink_top)) =
+                    unsafe { ffi::render_text_mask_rotated(font_px, run_len, font_rot, &wide) }
+                {
+                    let dst_x = x_cross + (step - w) / 2;
+                    blit_text_mask(
+                        px,
+                        stride,
+                        &(buf, w, h),
+                        dst_x,
+                        y + ink_top,
+                        color,
+                        alpha_scale,
+                    );
+                }
+                y += run_len;
+            }
+        }
+    }
+}
+
 /// ✓ 环带 alpha 的**幂次压缩**指数（γ=1.6）。判据：sRGB 空间直混会把部分覆盖
 ///   画得过墨 —— 45° 角带上相邻像素 66%~83% 连成约 2px 的实心带，视觉比直边的
 ///   1px 实心粗一圈（真机截图实测「圆角比四条边粗」）。
@@ -5702,7 +6251,7 @@ fn window_screen_rect(hwnd: *mut core::ffi::c_void) -> Option<(i32, i32, i32, i3
     Some((rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top))
 }
 
-/// 读窗口当前的**父窗客户区**左端 x（物理像素）—— 即 `SetWindowPos` / `ULW` 用的那个坐标系。
+/// 读窗口当前的**父窗客户区主轴坐标**（物理像素）—— 即 `SetWindowPos` / `ULW` 用的那个坐标系。
 ///
 /// ✓ 为什么不写成 `GetWindowRect().left - 任务栏屏幕左端`：那样只在
 ///   「父窗客户区原点 == 父窗窗口左上角」时等价。本机 `Shell_TrayWnd` 实测确实相等
@@ -5713,23 +6262,30 @@ fn window_screen_rect(hwnd: *mut core::ffi::c_void) -> Option<(i32, i32, i32, i3
 ///   窗口会在第一次 `WM_MOUSEMOVE` 时**跳一段固定偏移**（差值正好是客户区原点偏移）。
 #[cfg(target_os = "windows")]
 fn window_parent_x(hwnd: *mut core::ffi::c_void) -> Option<i32> {
-    let (screen_left, _, _, _) = window_screen_rect(hwnd)?;
+    let (screen_left, screen_top, _, _) = window_screen_rect(hwnd)?;
     let parent = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetParent(hwnd) };
     if parent.is_null() {
         return None;
     }
     let mut pt = windows_sys::Win32::Foundation::POINT {
         x: screen_left,
-        y: 0,
+        y: screen_top,
     };
     // ⚠ `ScreenToClient` 在 `Graphics::Gdi` 下（与 `GetWindowRect` / `SetWindowPos` 不同模块）。
     if unsafe { windows_sys::Win32::Graphics::Gdi::ScreenToClient(parent, &mut pt) } == 0 {
         return None;
     }
-    Some(pt.x)
+    Some(crate::taskbar_orientation::point_main(
+        current_orientation(),
+        pt.x,
+        pt.y,
+    ))
 }
 
 /// `WM_LBUTTONDOWN`：可拖拽时接管这次按下。返回 `true` 表示已开始拖拽。
+///
+/// ⚠ 两端的「光标」与「窗口」都按**主轴分量**记账：横排 = x、竖排 = y
+///   （`DRAG_ORIGIN_CURSOR_X` / `DRAG_ORIGIN_WIN_X` 名字沿用，语义已改为主轴）。
 #[cfg(target_os = "windows")]
 fn drag_begin(hwnd: *mut core::ffi::c_void) -> bool {
     if !drag_enabled() {
@@ -5742,20 +6298,24 @@ fn drag_begin(hwnd: *mut core::ffi::c_void) -> bool {
     if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) } == 0 {
         return false;
     }
-    DRAG_ORIGIN_CURSOR_X.store(pt.x, Ordering::Release);
+    let orient = current_orientation();
+    DRAG_ORIGIN_CURSOR_X.store(
+        crate::taskbar_orientation::point_main(orient, pt.x, pt.y),
+        Ordering::Release,
+    );
     DRAG_ORIGIN_WIN_X.store(win_parent_x, Ordering::Release);
     DRAG_ACTIVE.store(true, Ordering::Release);
     // ✓ 必须 `SetCapture`：光标拖出 widget（甚至拖出任务栏）后仍要收到 `WM_MOUSEMOVE`，
     //    否则拖拽会「粘住」—— 窗口停在光标离开的那一点不再跟随。
     unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd) };
     append_log(&format!(
-        "[widget] 拖拽开始: cursor_x={} parent_x={win_parent_x}",
-        pt.x
+        "[widget] 拖拽开始: 主轴光标={} 主轴窗口={win_parent_x}",
+        crate::taskbar_orientation::point_main(orient, pt.x, pt.y)
     ));
     true
 }
 
-/// `WM_MOUSEMOVE`：拖拽中 → 按光标位移移动窗口。
+/// `WM_MOUSEMOVE`：拖拽中 → 按光标的主轴位移移动窗口。
 #[cfg(target_os = "windows")]
 fn drag_move(hwnd: *mut core::ffi::c_void) {
     if !DRAG_ACTIVE.load(Ordering::Acquire) {
@@ -5765,26 +6325,36 @@ fn drag_move(hwnd: *mut core::ffi::c_void) {
     if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) } == 0 {
         return;
     }
-    let Some((_, _, win_w, _)) = window_screen_rect(hwnd) else {
+    let Some((tb_left, tb_top, tb_w, tb_h)) = taskbar_rect() else {
         return;
     };
-    let Some((_, _, tb_w, _)) = taskbar_rect() else {
+    let orient = crate::taskbar_orientation::orientation_of(tb_left, tb_top, tb_w, tb_h);
+    let Some((_, _, win_w, win_h)) = window_screen_rect(hwnd) else {
         return;
     };
-    let dx = pt.x - DRAG_ORIGIN_CURSOR_X.load(Ordering::Acquire);
-    // ⚠ 原点与目标**同一坐标系**（父窗客户区）⇒ 直接相加，不做任何「屏幕→客户区」换算。
-    //    混用两个坐标系会让窗口在首次移动时跳一段固定偏移（见 `window_parent_x`）。
+    let tb_main_len = crate::taskbar_orientation::main_len(orient, tb_w, tb_h);
+    let win_main = crate::taskbar_orientation::main_len(orient, win_w, win_h);
+    let dx = crate::taskbar_orientation::point_main(orient, pt.x, pt.y)
+        - DRAG_ORIGIN_CURSOR_X.load(Ordering::Acquire);
+    // ⚠ 原点与目标**同一坐标系**（父窗客户区的主轴分量）⇒ 直接相加：
+    //    光标 Δ 与窗口 Δ 在纯平移下相等，不做任何「屏幕→客户区」换算。
     let wanted = DRAG_ORIGIN_WIN_X.load(Ordering::Acquire) + dx;
-    let rel_x = clamp_rel_x(wanted, win_w, tb_w);
-    // ⚠ 子窗的 `SetWindowPos` 坐标同样是**父窗客户区坐标**（与 `commit` 一致）。
+    let rel_main = clamp_rel_x(wanted, win_main, tb_main_len);
+    // ⚠ 子窗的 `SetWindowPos` 坐标是**父窗客户区**坐标（与 `commit` 一致）⇒ 主轴偏移
+    //    还要经 `client_pos` 落到 x/y 上（横排直通、竖排换轴）。
     // ⚠ `SWP_NOSIZE`：宽度由内容决定，拖拽不改变内容 ⇒ 尺寸不该动。
     //     （`ULW` 提交的位图会随窗口一起移动，无需重绘 —— 真机实测确认。）
+    let (win_x, win_y) = crate::taskbar_orientation::client_pos(
+        orient,
+        rel_main,
+        widget_y_offset_for((tb_left, tb_top, tb_w, tb_h)),
+    );
     unsafe {
         windows_sys::Win32::UI::WindowsAndMessaging::SetWindowPos(
             hwnd,
             std::ptr::null_mut(),
-            rel_x,
-            widget_y_offset(),
+            win_x,
+            win_y,
             0,
             0,
             windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOSIZE
@@ -5792,10 +6362,10 @@ fn drag_move(hwnd: *mut core::ffi::c_void) {
                 | windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE,
         );
     }
-    LAST_X.store(rel_x, Ordering::Release);
+    LAST_X.store(rel_main, Ordering::Release);
 }
 
-/// 结束拖拽：复位状态 → 释放捕获 → 把落点写进配置。
+/// 结束拖拽：复位状态 → 释放捕获 → 把落点写进配置（**主轴偏移**）。
 ///
 /// ⚠ 这是**拖拽唯一的落盘点**；`WM_LBUTTONUP` 与 `WM_CAPTURECHANGED` 都走它
 ///   （捕获被别处抢走时，窗口停在哪就记哪 —— 总比丢掉位置强）。
@@ -5807,25 +6377,28 @@ fn drag_finish(hwnd: *mut core::ffi::c_void) {
         return;
     }
     unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture() };
-    let Some((_, _, win_w, _)) = window_screen_rect(hwnd) else {
+    let orient = current_orientation();
+    let Some((_, _, win_w, win_h)) = window_screen_rect(hwnd) else {
         return;
     };
-    let Some(win_parent_x) = window_parent_x(hwnd) else {
+    let Some(win_main) = window_parent_x(hwnd) else {
         return;
     };
-    let Some((_, _, tb_w, _)) = taskbar_rect() else {
+    let Some((_, _, tb_w, tb_h)) = taskbar_rect() else {
         return;
     };
-    let rel_x = clamp_rel_x(win_parent_x, win_w, tb_w);
-    LAST_X.store(rel_x, Ordering::Release);
+    let win_main_len = crate::taskbar_orientation::main_len(orient, win_w, win_h);
+    let tb_main_len = crate::taskbar_orientation::main_len(orient, tb_w, tb_h);
+    let rel_main = clamp_rel_x(win_main, win_main_len, tb_main_len);
+    LAST_X.store(rel_main, Ordering::Release);
     // ✗ **绝不能在这里 `emit("config-changed")`**：`emit` 在**调用它的那个线程**上
     //    同步逐个执行回调（`tauri/src/event/listener.rs`），而本函数正跑在**主线程**的
     //    窗口过程里 ⇒ 监听里的 `apply_from_config` 会调用 `app.run_on_main_thread(..)`
     //    （内部同步等待主线程）⇒ **主线程等主线程，永久死锁**。
     //    与 AGENTS.md 的 AB/BA 纪律同源。`with_config_mut` 自己会落盘，不需要任何事件。
-    crate::config::with_config_mut(|c| c.taskbar_custom_x = Some(rel_x));
+    crate::config::with_config_mut(|c| c.taskbar_custom_x = Some(rel_main));
     append_log(&format!(
-        "[widget] 拖拽落位: rel_x={rel_x}（已写入 taskbar_custom_x）"
+        "[widget] 拖拽落位: 主轴={rel_main}（已写入 taskbar_custom_x）"
     ));
 }
 
@@ -5846,6 +6419,17 @@ fn draw_items(hwnd: *mut core::ffi::c_void, items: &[WidgetItem]) -> bool {
 /// [`draw_items`] 的本体，语义同 [`draw_music_render`]（`publish = false` 只画不提交）。
 #[cfg(target_os = "windows")]
 fn draw_items_render(hwnd: *mut core::ffi::c_void, items: &[WidgetItem], publish: bool) -> Painted {
+    // ✓ 竖排分派点（唯一一处）：竖排的条目沿**主轴（高度）**堆叠、交叉轴只有任务栏
+    //   厚度可用，下面这套「逐项横向排开 + 图标右侧双徽章」的几何一条都不成立
+    //   ⇒ 横排路径一行不动，直接交给竖排实现。
+    // ⚠ `publish` **原样透传**（不再靠调用点保证只传 `true`）：竖排绘制自己按它决定
+    //   提交还是把位图交还调用方 —— `publish = false`（动画素材）对竖排本不可达，
+    //   `advance_switch_target` 已按竖排挡掉（滑动是沿主轴宽度的错位合成，
+    //   竖排主轴是 y ⇒ 该几何不成立），故那条出口只是**语义完整**、不是新行为。
+    if current_orientation() == crate::taskbar_orientation::Orientation::Vertical {
+        return draw_items_vertical(hwnd, items, publish);
+    }
+
     let dark = crate::windows::system_dark_mode();
     // ✓ 本帧的布局度量（DIP → 物理像素）。**测量与绘制共用同一份** ⇒ 不会漂移。
     // ✗ 必须走 `current_content`：底衬（`h`/`radius`）按系统 DPI、内容按
@@ -5859,32 +6443,6 @@ fn draw_items_render(hwnd: *mut core::ffi::c_void, items: &[WidgetItem], publish
     }
 
     // ── 先在**测量用 DC** 上量出每段文本宽度 ────────────────────────────
-    // ✗ 测量与绘制必须用**同一个字体 + 同样的 DrawTextW 标志**，
-    //    否则会出现「按测量宽度排版、实际文本更长」⇒ 相邻项重叠（见 measure_text 注释）。
-    let (font, memdc) = unsafe {
-        // ⚠ **不加粗**（「设备信息组件的文字也取消加粗」）。
-        //   这**推翻了 的「电量/音量加粗」**：当时的理由是「11px 细体在浅色
-        //   任务栏上偏虚」，但换过 Segoe UI Variable Text 之后细体并不虚，
-        //   加粗反而让数字与 `%` 在 15px 下显得糊、且整块面板比 tooltip 更重。
-        //   ⇒ 现在**三处口径统一为常规字重**：设备面板 / 音乐面板 / tooltip。
-        // ✓ 字号走**徽章字号**（`BADGE_FONT_DIP`，比音乐面板 / tooltip 的
-        //   `m.font` 缩一档）：文字要装进圆角矩形，判据见常量文档。
-        let f = ffi::create_font(m.dip(BADGE_FONT_DIP), false);
-        if f.is_null() {
-            append_log("[widget] CreateFontW 失败，退回空白帧");
-            return Painted::Committed(draw_blank(hwnd, m.pad_x * 2));
-        }
-        let screen = windows_sys::Win32::Graphics::Gdi::GetDC(std::ptr::null_mut());
-        let dc = windows_sys::Win32::Graphics::Gdi::CreateCompatibleDC(screen);
-        windows_sys::Win32::Graphics::Gdi::ReleaseDC(std::ptr::null_mut(), screen);
-        (f, dc)
-    };
-    if memdc.is_null() {
-        unsafe { ffi::destroy_font(font) };
-        return Painted::Committed(draw_blank(hwnd, m.pad_x * 2));
-    }
-
-    // ── 每项：图标 + 两排文本，各自测量宽度 ────────────────────────────
     // ✓ 「音量精细调节」只在这里读一次：决定音量文本**要不要小数位**。
     //   读配置只取 bool、立刻释放锁（不跨任何 GDI 调用）——符合本文件
     //   「GDI 之前不持锁」的纪律。
@@ -5893,30 +6451,13 @@ fn draw_items_render(hwnd: *mut core::ffi::c_void, items: &[WidgetItem], publish
     //   齐全 = 上电量 / 下音量；缺失信息由连接类型固定占**下排**、在场信息上移
     //   上排；空上排（都缺）不会进 GDI——`bw > 0` 守卫与 measure/render 的
     //   空串闸双保险。
-    let row_texts: Vec<(Vec<u16>, Vec<u16>)> = items
-        .iter()
-        .map(|it| {
-            let (top, bottom) = item_row_texts(it, fine_adjust);
-            (
-                top.encode_utf16().collect(),
-                bottom.encode_utf16().collect(),
-            )
-        })
-        .collect();
-    // 每段记 `(文本实际宽, 是否需要省略号)`：实际宽 = `min(自然宽, item_max_w)`；
-    // 自然宽 > 上限 ⇒ 该段要画 `…`（否则会**硬切半个字形**）。
-    let measure = |t: &[u16]| -> (i32, bool) {
-        let natural = unsafe { ffi::measure_text(memdc, font, t) };
-        // ✗ 每段加上限：极端长文本时截断显示（避免挤压其它设备）
-        let clamped = natural.min(m.item_max_w);
-        (clamped, natural > clamped)
+    // ✗ 下面的绘制必须复用这里返回的 `font`，不得另建一个
+    //   依据：同字体 + 同 `DrawTextW` 标志是「按测量宽度排版」成立的前提，
+    //   分叉就会相邻项重叠（判据 → `measure_device_rows`）。
+    let Some((font, row_texts, top_w, bottom_w)) = measure_device_rows(items, fine_adjust, &m)
+    else {
+        return Painted::Committed(draw_blank(hwnd, m.pad_x * 2));
     };
-    let top_w: Vec<(i32, bool)> = row_texts.iter().map(|(t, _)| measure(t)).collect();
-    let bottom_w: Vec<(i32, bool)> = row_texts.iter().map(|(_, b)| measure(b)).collect();
-
-    unsafe {
-        windows_sys::Win32::Graphics::Gdi::DeleteDC(memdc);
-    }
 
     // ── 徽章几何：全部条目的所有徽章同宽同高 ──────────────────────────
     // ✓ 统一宽 = 本帧**所有行**文本测量宽的最大值 + 左右内边距——以最宽的文本
@@ -5984,20 +6525,20 @@ fn draw_items_render(hwnd: *mut core::ffi::c_void, items: &[WidgetItem], publish
     let (position, custom_x) =
         crate::config::with_config(|c| (c.taskbar_position.clone(), c.taskbar_custom_x));
     let locked = position_locked(&position);
-    // ⚠ `taskbar_rect()` 取一次同时拿到左端与宽度（宽度供 `resolve_rel_x` 钳制用）。
-    //    取不到时给一个「钳制不起作用」的宽度，退回旧行为而不是把窗口钉死在 0。
-    let (tb_left, tb_w) = match taskbar_rect() {
-        Some((left, _, w, _)) => (left, w),
-        None => (0, i32::MAX),
-    };
-    let slot_rel_x = SLOT_X.load(Ordering::Acquire) - tb_left;
+    // ⚠ 取不到任务栏矩形时给一个「钳制不起作用」的主轴长，退回旧行为而不是把窗口钉死在 0
+    //    （此时宽 = 高 ⇒ 按横排回落，与 `current_orientation` 的回落口径一致）。
+    let (tb_left, tb_top, tb_w, tb_h) = taskbar_rect().unwrap_or((0, 0, i32::MAX, i32::MAX));
+    let orient = crate::taskbar_orientation::orientation_of(tb_left, tb_top, tb_w, tb_h);
+    let tb_main_start = crate::taskbar_orientation::main_origin(orient, tb_left, tb_top);
+    let tb_main_len = crate::taskbar_orientation::main_len(orient, tb_w, tb_h);
+    let slot_rel_x = SLOT_X.load(Ordering::Acquire) - tb_main_start;
     let slot_w = SLOT_W.load(Ordering::Acquire);
     // 自然宽度上报给自动求空隙用（`fit_width` 只钳最终宽度，不改它）。
     DESIRED_W.store(desired_w, Ordering::Release);
     // ✗ **宽度兜底口径由可用区分档**（判据与两档差异 → [`fit_width`]）：
     //   整条任务栏时不许收进「槽宽」（旧避让的 53px 窄槽会截断内容，用户抱怨过）；
     //   自动空隙时必须收进空隙，否则会盖住相邻图标。
-    let total_w = fit_width(desired_w, slot_w, tb_w, &m);
+    let total_w = fit_width(desired_w, slot_w, tb_main_len, &m);
     // ✓ 靠左/靠右的留白：**DIP → 物理像素**（见 `EDGE_MARGIN_DIP`）。
     //   ⚠ 走 `m`（内容 DPI），与窗口内容同口径 —— 否则高 DPI 下留白会显得过窄。
     let edge_margin = m.dip(EDGE_MARGIN_DIP);
@@ -6011,7 +6552,7 @@ fn draw_items_render(hwnd: *mut core::ffi::c_void, items: &[WidgetItem], publish
         custom_x,
         LAST_X.load(Ordering::Acquire),
         total_w,
-        tb_w,
+        tb_main_len,
     );
     LAST_X.store(rel_x, Ordering::Release);
     // ✓ 定位结果**必须落日志**：本模块最容易「看起来正常但位置不对」——
@@ -6076,121 +6617,67 @@ fn draw_items_render(hwnd: *mut core::ffi::c_void, items: &[WidgetItem], publish
             let alpha_scale: f32 = if should_dim_item(it) { 0.45 } else { 1.0 };
 
             // ① 图标：解码（带缓存）→ 面积平均缩放到 `m.icon` → 预乘合成
-            if let Some(scaled) = icons::get(it.icon, dark).and_then(|rgba| {
+            // ✗ 图标像素自带颜色（黑白线稿），合成时不得按 `cr/cg/cb` 重着色
+            //   依据：那条路只适用于「GDI 掩码反推的纯色文本」。
+            if let Some((ipx, iw, ih)) = icons::get(it.icon, dark).and_then(|rgba| {
                 icons::scale_to(icons::slot_of(it.icon, dark), rgba, m.icon as u32)
             }) {
-                let (ipx, iw, ih) = scaled;
-                for yy in 0..(ih as i32).min(h - icon_y) {
-                    for xx in 0..(iw as i32).min(total_w - cursor) {
-                        let si = ((yy * iw as i32 + xx) * 4) as usize;
-                        let a0 = ipx[si + 3] as f32 * alpha_scale;
-                        let a = a0.round().clamp(0.0, 255.0) as u32;
-                        if a == 0 {
-                            continue;
-                        }
-                        // 图标 PNG 是 straight alpha（`image` 的 RGBA）⇒ 按覆盖度预乘
-                        // ✗ 图标自带颜色（黑白线稿），不能用 `cr/cg/cb` 覆盖 —— 那条路
-                        //    只适用于「GDI 掩码反推的纯色文本」。
-                        let r = ipx[si] as u32;
-                        let g = ipx[si + 1] as u32;
-                        let b = ipx[si + 2] as u32;
-                        let pr = r * a / 255;
-                        let pg = g * a / 255;
-                        let pb = b * a / 255;
-                        let di = ((icon_y + yy) * total_w + cursor + xx) as usize;
-                        if di < px.len() {
-                            px[di] = blend_over(px[di], a, pr, pg, pb);
-                        }
-                    }
-                }
+                blit_premul_icon(px, total_w, &ipx, iw, ih, cursor, icon_y, alpha_scale);
             }
             let badge_x = cursor + m.icon + m.icon_text_gap;
 
             // ②③ 两排：各画一枚**同尺寸圆角矩形徽章**，文字在框内居中。
-            //   ✓ 先描框再画字：字按 source-over 叠在框之上，同墨不互相侵蚀。
-            //   ✗ 空串守卫照旧（bw=0 整枚跳过）：上排留空 = 不画空框
-            //     （「都缺 = 上排留空」的布局判据 → `item_row_texts`），
-            //     也是 measure/render 的 GDI 空串闸双保险。
+            // ✓ 框与字只经 [`draw_badge_row`]：描框顺序 / 光学居中 / 空串守卫都在那一处
+            // ✗ 调用点不得再拼一遍合成（两处各写一份必然漂移）
             let rows = [
                 (badge_dy_top, &top_w[i], &row_texts[i].0),
                 (badge_dy_bottom, &bottom_w[i], &row_texts[i].1),
             ];
             for (dy, (bw, ell), text) in rows {
-                let bw = *bw;
-                if bw <= 0 {
-                    continue;
-                }
-                let by = icon_y + dy;
-                stroke_rounded_rect(
+                draw_badge_row(
                     px,
                     total_w,
                     badge_x,
-                    by,
+                    icon_y + dy,
                     badge_w,
                     badge_h,
                     badge_r,
                     badge_stroke_px,
                     (cr, cg, cb),
                     alpha_scale,
+                    *bw,
+                    *ell,
+                    text,
+                    font,
                 );
-                if let Some(mask) = ffi::render_text_mask(bw, badge_h, font, text, *ell) {
-                    // 垂直位置按**墨带**居中（光学居中）：行盒顶对齐会把数字墨压到
-                    //   下半部（真机实测「文字偏下」→ `mask_ink_rows` 的依据）；
-                    //   全白掩码回落行盒顶对齐（旧行为，空文本路径）。
-                    let ty = match mask_ink_rows(&mask) {
-                        Some((ink_top, ink_bottom)) => {
-                            badge_text_y(by, badge_h, ink_top, ink_bottom)
-                        }
-                        None => by,
-                    };
-                    blit_text_mask(
-                        px,
-                        total_w,
-                        &mask,
-                        // 水平居中：框内剩余空间左右各半
-                        badge_x + (badge_w - bw) / 2,
-                        ty,
-                        (cr, cg, cb),
-                        alpha_scale,
-                    );
-                }
             }
         }
 
         // ── 最右的「切换」按钮（几何与音乐面板同款：图标边长 + 垂直居中）──
         if let Some(sb) = switch_rect {
-            if let Some(scaled) = music_icons::get(music_icons::Icon::Switch, dark).and_then(|r| {
-                music_icons::scale_to_slot(music_icons::Icon::Switch, dark, r, switch_px as u32)
-            }) {
-                let (ipx, iw, ih) = scaled;
-                for yy in 0..(ih as i32).min(h - sb.top) {
-                    for xx in 0..(iw as i32).min(total_w - sb.left) {
-                        let si = ((yy * iw as i32 + xx) * 4) as usize;
-                        // ✓ 按下变灰（用户；设备面板的切换键）
-                        let press = if pressed_id() == PRESS_DEV_SWITCH {
-                            0.55f32
-                        } else {
-                            1.0f32
-                        };
-                        // ✓ 未 hover ⇒ alpha 归零（与音乐面板同一判据）
-                        let hovered = HOVERED.load(Ordering::Acquire);
-                        let a = (ipx[si + 3] as f32 * press * switch_icon_alpha(hovered)).round()
-                            as u32;
-                        if a == 0 {
-                            continue;
-                        }
-                        let di = ((sb.top + yy) * total_w + sb.left + xx) as usize;
-                        if di < px.len() {
-                            px[di] = blend_over(
-                                px[di],
-                                a,
-                                ipx[si] as u32 * a / 255,
-                                ipx[si + 1] as u32 * a / 255,
-                                ipx[si + 2] as u32 * a / 255,
-                            );
-                        }
-                    }
-                }
+            if let Some((ipx, iw, ih)) =
+                music_icons::get(music_icons::Icon::Switch, dark).and_then(|r| {
+                    music_icons::scale_to_slot(music_icons::Icon::Switch, dark, r, switch_px as u32)
+                })
+            {
+                // ✓ 按下变灰（用户；设备面板的切换键）
+                let press = if pressed_id() == PRESS_DEV_SWITCH {
+                    0.55f32
+                } else {
+                    1.0f32
+                };
+                // ✓ 未 hover ⇒ alpha 归零（与音乐面板同一判据）
+                let hovered = HOVERED.load(Ordering::Acquire);
+                blit_premul_icon(
+                    px,
+                    total_w,
+                    &ipx,
+                    iw,
+                    ih,
+                    sb.left,
+                    sb.top,
+                    press * switch_icon_alpha(hovered),
+                );
             }
         }
     }
@@ -6213,7 +6700,11 @@ fn draw_items_render(hwnd: *mut core::ffi::c_void, items: &[WidgetItem], publish
         unsafe { ffi::destroy_font(font) };
         return Painted::Bitmap(dib, rel_x);
     }
-    let ok = unsafe { ffi::commit(hwnd as _, &dib, rel_x, widget_y_offset()) };
+    // ⚠ 交叉轴（厚度方向）偏移与主轴偏移**必须经同一个组装点** `client_pos`：
+    //   横排 = (x, y)、竖排 = (y, x)，各自拼一遍就是两套口径。
+    let cross_off = widget_y_offset();
+    let (win_x, win_y) = crate::taskbar_orientation::client_pos(orient, rel_x, cross_off);
+    let ok = unsafe { ffi::commit(hwnd as _, &dib, win_x, win_y) };
     if !ok {
         let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
         append_log(&format!("[widget] UpdateLayeredWindow 失败: err={}", err));
@@ -6221,70 +6712,949 @@ fn draw_items_render(hwnd: *mut core::ffi::c_void, items: &[WidgetItem], publish
 
     // ✓ 落位之后，把**本帧布局**交给 tooltip：同一份 `item_rects` ⇒ 命中区与视觉位置
     //   **不可能分叉**。传 `items` 的名字 + rect，两者由本函数一次算出。
-    {
-        publish_item_rects(&item_rects);
-        // ✓ 与「先落位再发布」同处：命中矩形必须**晚于** commit 发布，
-        //   否则首帧点击区与实际位置对不上（真机踩过一次：位置对、命中区还是旧的）。
-        publish_dev_switch(switch_rect);
-        // ✓ 滚轮触发区**就是** tooltip 用的这份 `item_rects`（同一块、同一时刻发布），
-        //   因此「图标上滚」与「tooltip 弹出的范围」不可能对不上。
-        //   详细级记屏幕坐标：滚轮报障时这是唯一能回答「触发区在哪」的信息。
-        if crate::config::verbose_log_enabled() {
-            let (ox, oy, _, _) = window_screen_rect(hwnd).unwrap_or((0, 0, 0, 0));
-            let desc: Vec<String> = item_rects
-                .iter()
-                .enumerate()
-                .map(|(i, r)| {
-                    // ⚠ 后缀「有音频/无音频」是**判据的一部分**，不是装饰：
-                    //   滚轮只在**有音频端点**的项上生效（键鼠也能 hover 出 tooltip），
-                    //   而项的排序把「有电量」的设备排在前面 ⇒ #0 常常是**无音频**的那台。
-                    //   不标出来，验收脚本会一直往一台不可调的设备上注入，
-                    //   报障时也无法区分「没命中」与「这项本来就不能调」。
-                    let audio = items.get(i).map(|it| it.has_audio).unwrap_or(false);
-                    format!(
-                        "#{i} ({},{},{},{}) {}",
-                        r.left + ox,
-                        r.top + oy,
-                        r.right + ox,
-                        r.bottom + oy,
-                        if audio { "有音频" } else { "无音频" }
-                    )
-                })
-                .collect();
-            append_log(&format!("[widget] 滚轮触发区(屏幕,同 tooltip): {desc:?}"));
-        }
-        let entries: Vec<crate::taskbar_tooltip::TipEntry> = items
-            .iter()
-            .zip(item_rects.iter())
-            .map(|(it, r)| crate::taskbar_tooltip::TipEntry {
-                // ✓ 文本 = 设备名 + 换行 + 两排信息（同一布局核心 → `tooltip_item_text`），
-                //   ✗ 不许回到 `it.name.clone()` 单行口径或在此各自拼分支。
-                text: tooltip_item_text(it, fine_adjust),
-                rect: *r,
-            })
-            .collect();
-        crate::taskbar_tooltip::sync(hwnd as _, &entries);
-        // 开发门控：强制显示某条 tooltip（把「能否渲染」「位置对不对」
-        // 变成可自动判定的**像素**判据——本机无法注入鼠标，自然 hover 无法自动验收）。
-        // ✗ 不设环境变量时本函数立即返回，零开销。
-        crate::taskbar_tooltip::dev_force_show(hwnd as _);
-    }
+    publish_device_panel(hwnd, items, &item_rects, switch_rect, fine_adjust);
 
     unsafe { ffi::destroy_font(font) };
-    let ok = unsafe { ffi::commit(hwnd as _, &dib, rel_x, widget_y_offset()) };
+    // ⚠ 两次提交（落位 / 释放字体后补提交）必须用**同一份**坐标：换一次口径
+    //   就等于第二帧把窗口挪走（横排下恰好相同，竖排会差一整个交叉轴偏移）。
+    let (win_x, win_y) = crate::taskbar_orientation::client_pos(orient, rel_x, cross_off);
+    let ok = unsafe { ffi::commit(hwnd as _, &dib, win_x, win_y) };
     unsafe { ffi::free_dib(&dib) };
     Painted::Committed(ok)
 }
 
+/// 设备面板「落位后发布」的唯一入口：命中矩形 / 切换键 / tooltip / 滚轮触发区日志。
+///
+/// ✓ 横竖两块设备面板都只调这里：tooltip 锚点走 `GetWindowRect(widget)`，只有 `ULW`
+///   才真正给窗口定位 ⇒ **必须在 `commit` 之后**调用。
+/// ✓ `rects[i]` 与 `items[i]` 是**同一帧同一份布局**（下标一一对齐）：`items` 只提供
+///   文本与「有无音频」。
+/// ✓ 滚轮触发区与 tooltip 用**同一份** `rects`（同一块、同一时刻发布）⇒
+///   「图标上滚」与「tooltip 弹出的范围」不可能对不上。
+/// ✓ `fine_adjust` 必须与测量那一份同源：否则徽章与 tooltip 的小数位不一致。
+/// ✗ 调用点不得另拼 tooltip 文本（`tooltip_item_text` 是唯一入口）。
+/// ✗ 不得在 `commit` 之前调用：首帧窗口还是占位矩形 `(0,0,1,1)` ⇒ 提示闪现在屏幕最左端。
+/// ✗ `rects` 不得与绘制用的那份分叉（分叉 ⇒ 命中区与视觉位置错位，且不报错）。
+#[cfg(target_os = "windows")]
+fn publish_device_panel(
+    hwnd: *mut core::ffi::c_void,
+    items: &[WidgetItem],
+    rects: &[windows_sys::Win32::Foundation::RECT],
+    switch_rect: Option<windows_sys::Win32::Foundation::RECT>,
+    fine_adjust: bool,
+) {
+    publish_item_rects(rects);
+    // ✓ 与「先落位再发布」同处：命中矩形必须**晚于** commit 发布，
+    //   否则首帧点击区与实际位置对不上（真机踩过一次：位置对、命中区还是旧的）。
+    publish_dev_switch(switch_rect);
+    // ✓ 滚轮触发区**就是** tooltip 用的这份 `rects`（同一块、同一时刻发布），
+    //   因此「图标上滚」与「tooltip 弹出的范围」不可能对不上。
+    //   详细级记屏幕坐标：滚轮报障时这是唯一能回答「触发区在哪」的信息。
+    if crate::config::verbose_log_enabled() {
+        let (ox, oy, _, _) = window_screen_rect(hwnd).unwrap_or((0, 0, 0, 0));
+        let desc: Vec<String> = rects
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                // ⚠ 后缀「有音频/无音频」是**判据的一部分**，不是装饰：
+                //   滚轮只在**有音频端点**的项上生效（键鼠也能 hover 出 tooltip），
+                //   而项的排序把「有电量」的设备排在前面 ⇒ #0 常常是**无音频**的那台。
+                //   不标出来，验收脚本会一直往一台不可调的设备上注入，
+                //   报障时也无法区分「没命中」与「这项本来就不能调」。
+                let audio = items.get(i).map(|it| it.has_audio).unwrap_or(false);
+                format!(
+                    "#{i} ({},{},{},{}) {}",
+                    r.left + ox,
+                    r.top + oy,
+                    r.right + ox,
+                    r.bottom + oy,
+                    if audio { "有音频" } else { "无音频" }
+                )
+            })
+            .collect();
+        append_log(&format!("[widget] 滚轮触发区(屏幕,同 tooltip): {desc:?}"));
+    }
+    let entries: Vec<crate::taskbar_tooltip::TipEntry> = items
+        .iter()
+        .zip(rects.iter())
+        .map(|(it, r)| crate::taskbar_tooltip::TipEntry {
+            // ✓ 文本 = 设备名 + 换行 + 两排信息（同一布局核心 → `tooltip_item_text`），
+            //   ✗ 不许回到 `it.name.clone()` 单行口径或在此各自拼分支。
+            text: tooltip_item_text(it, fine_adjust),
+            rect: *r,
+        })
+        .collect();
+    crate::taskbar_tooltip::sync(hwnd as _, &entries);
+    // 开发门控：强制显示某条 tooltip（把「能否渲染」「位置对不对」
+    // 变成可自动判定的**像素**判据——本机无法注入鼠标，自然 hover 无法自动验收）。
+    // ✗ 不设环境变量时本函数立即返回，零开销。
+    crate::taskbar_tooltip::dev_force_show(hwnd as _);
+}
+
+// ── 横竖共用绘制原语（图标合成 / 行测量 / 徽章行）──────────────────────────
+
+/// 把一张 straight-alpha 的 BGRA 图标按覆盖度预乘、以 source-over 合成到 `(x0, y0)`。
+///
+/// ✓ 设备图标 / 切换键 / 音乐三键 / 音乐切换键**都只经这里**，共八处调用点：
+///   设备图标与设备切换键横竖各一处；音乐三键横竖各一处（在按键循环体里，每帧执行 3 次）；
+///   音乐切换键横竖各一处。
+///   `stride` 是主缓冲的行跨距（横排 = 位图宽、竖排 = 任务栏厚度），
+///   位图高度按 `px.len() / stride` 推 —— 两个朝向都是「宽/高不足就截断」。
+/// ✗ 不得在此加新的钳制口径：本函数就是「超出位图即截断」的唯一实现点，
+///   调用点也不得再包一层（会变成两套裁剪语义，真机表现为边缘少画一行）。
+/// ⚠ `alpha_scale` = 逐像素 alpha 的**唯一缩放系数**：设备图标传置灰系数
+///   （1.0 / 0.45），切换键传「按下系数 × hover 系数」，音乐三键传置灰 × 按下系数
+///   （都是常数 0.5/0.55/1.0 与 0.0/1.0 ⇒ 先乘后取整与逐像素连乘的次序差异不可观测）。
+#[cfg(target_os = "windows")]
+#[allow(clippy::too_many_arguments)]
+fn blit_premul_icon(
+    px: &mut [u32],
+    stride: i32,
+    ipx: &[u8],
+    iw: u32,
+    ih: u32,
+    x0: i32,
+    y0: i32,
+    alpha_scale: f32,
+) {
+    let bmp_h = (px.len() / stride as usize) as i32;
+    // ✗ 负原点必须整块丢弃：只靠 `di < px.len()` 时，`x0 < 0 < y0` 会绕回上一行。
+    if x0 < 0 || y0 < 0 {
+        return;
+    }
+    // ⚠ `max(0)` 只防负上界：`0..负数` 本就是空区间，加不加都零次迭代
+    //   （竖排的主轴被 `fit_width` 收窄时上界可能为负）。
+    for yy in 0..(ih as i32).min(bmp_h - y0).max(0) {
+        for xx in 0..(iw as i32).min(stride - x0).max(0) {
+            let si = ((yy * iw as i32 + xx) * 4) as usize;
+            let a = (ipx[si + 3] as f32 * alpha_scale).round().clamp(0.0, 255.0) as u32;
+            if a == 0 {
+                continue;
+            }
+            let di = ((y0 + yy) * stride + x0 + xx) as usize;
+            if di < px.len() {
+                px[di] = blend_over(
+                    px[di],
+                    a,
+                    ipx[si] as u32 * a / 255,
+                    ipx[si + 1] as u32 * a / 255,
+                    ipx[si + 2] as u32 * a / 255,
+                );
+            }
+        }
+    }
+}
+
+/// 把**预乘**封面按圆角覆盖度、以 source-over 合成到 `(x0, y0)`。
+///
+/// ✓ 横竖两块音乐面板的封面都只经这里（唯一实现点）；`stride` 口径与
+///   [`blit_premul_icon`] 相同（横排 = 位图宽、竖排 = 任务栏厚度），越界即截断。
+/// ✓ 圆角遮罩走 [`rounded_rect_coverage`] 的 **4×4 超采样**抗锯齿；`radius` 由调用点
+///   按底衬比例折算（`cover_radius`），本函数不重算。
+/// ✗ 预乘空间里**颜色必须与 alpha 一起缩放**：封面缓存存的就是预乘数据，把覆盖率
+///   只折进 alpha 而 RGB 保持原值 ⇒ 边缘发白发亮（真机：蓝绿封面按下后偏红）。
+/// ⚠ `press` 是逐像素 alpha 的缩放系数（0.55 / 1.0）：先 `round` 再折覆盖率，
+///   与 [`blit_premul_icon`] 的取整次序一致。
+#[cfg(target_os = "windows")]
+#[allow(clippy::too_many_arguments)]
+fn blit_cover_premul(
+    px: &mut [u32],
+    stride: i32,
+    x0: i32,
+    y0: i32,
+    cpx: &[u8],
+    cw: u32,
+    chh: u32,
+    radius: i32,
+    press: f32,
+) {
+    let bmp_h = (px.len() / stride as usize) as i32;
+    // ✗ 同 `blit_premul_icon`：负原点会绕行，必须整块丢弃。
+    if x0 < 0 || y0 < 0 {
+        return;
+    }
+    for yy in 0..(chh as i32).min(bmp_h - y0).max(0) {
+        for xx in 0..(cw as i32).min(stride - x0).max(0) {
+            let cov = rounded_rect_coverage(xx, yy, cw as i32, chh as i32, radius);
+            if cov == 0 {
+                continue;
+            }
+            let si = ((yy * cw as i32 + xx) * 4) as usize;
+            let a = (cpx[si + 3] as f32 * press).round() as u32 * cov / 255;
+            if a == 0 {
+                continue;
+            }
+            let di = ((y0 + yy) * stride + x0 + xx) as usize;
+            if di < px.len() {
+                px[di] = blend_over(
+                    px[di],
+                    a,
+                    cpx[si] as u32 * a / 255,
+                    cpx[si + 1] as u32 * a / 255,
+                    cpx[si + 2] as u32 * a / 255,
+                );
+            }
+        }
+    }
+}
+
+/// [`measure_device_rows`] 的产出：`(字体, 每项两排文本, 上排宽, 下排宽)`。
+#[cfg(target_os = "windows")]
+type DeviceRowsMeasured = (
+    windows_sys::Win32::Graphics::Gdi::HFONT,
+    Vec<(Vec<u16>, Vec<u16>)>,
+    Vec<(i32, bool)>,
+    Vec<(i32, bool)>,
+);
+
+/// 量出每项**两排文本**的宽度（横竖共用的测量入口）。
+///
+/// ✓ 返回 `(字体, 两排文本, 上排宽, 下排宽)`：宽 = `(min(自然宽, item_max_w),
+///   自然宽 > 上限)`，上限超过即要画 `…`；**字体所有权交调用方**（必须
+///   `destroy_font`），测量 DC 在本函数内建、用完即销毁。
+/// ✗ 测量与绘制必须用**同一个字体 + 同样的 `DrawTextW` 标志**（判据 →
+///   `ffi::measure_text`），故两排文本的 UTF-16 编码也在这里产出 —— 调用方各自
+///   再编一遍，两份口径漂移就会「按测量宽排版、实际文本更长」。
+/// ⚠ 字号走**徽章字号**（`BADGE_FONT_DIP`，比音乐面板 / tooltip 的 `m.font` 缩一档，
+///   判据见常量文档）、字重**不加粗**：设备面板 / 音乐面板 / tooltip 三处统一常规字重。
+/// ⚠ `CreateFontW` / `CreateCompatibleDC` 失败返回 `None`：调用方照旧画空白帧。
+#[cfg(target_os = "windows")]
+fn measure_device_rows(
+    items: &[WidgetItem],
+    fine_adjust: bool,
+    m: &Metrics,
+) -> Option<DeviceRowsMeasured> {
+    let font = unsafe { ffi::create_font(m.dip(BADGE_FONT_DIP), false) };
+    if font.is_null() {
+        append_log("[widget] CreateFontW 失败，退回空白帧");
+        return None;
+    }
+    let memdc = unsafe {
+        let screen = windows_sys::Win32::Graphics::Gdi::GetDC(std::ptr::null_mut());
+        let dc = windows_sys::Win32::Graphics::Gdi::CreateCompatibleDC(screen);
+        windows_sys::Win32::Graphics::Gdi::ReleaseDC(std::ptr::null_mut(), screen);
+        dc
+    };
+    if memdc.is_null() {
+        unsafe { ffi::destroy_font(font) };
+        return None;
+    }
+    let row_texts: Vec<(Vec<u16>, Vec<u16>)> = items
+        .iter()
+        .map(|it| {
+            let (top, bottom) = item_row_texts(it, fine_adjust);
+            (
+                top.encode_utf16().collect(),
+                bottom.encode_utf16().collect(),
+            )
+        })
+        .collect();
+    let measure = |t: &[u16]| -> (i32, bool) {
+        let natural = unsafe { ffi::measure_text(memdc, font, t) };
+        // ✗ 每段加上限：极端长文本时截断显示（避免挤压其它设备）
+        let clamped = natural.min(m.item_max_w);
+        (clamped, natural > clamped)
+    };
+    let top_w: Vec<(i32, bool)> = row_texts.iter().map(|(t, _)| measure(t)).collect();
+    let bottom_w: Vec<(i32, bool)> = row_texts.iter().map(|(_, b)| measure(b)).collect();
+    unsafe {
+        windows_sys::Win32::Graphics::Gdi::DeleteDC(memdc);
+    }
+    Some((font, row_texts, top_w, bottom_w))
+}
+
+/// 画一枚徽章：圆角矩形边框 + 框内居中的文本（横竖共用的唯一实现点）。
+///
+/// ✓ 顺序即契约：**先描框再画字**（字按 source-over 叠在框之上，同墨不互相侵蚀），
+///   字的垂直位置按**墨带**居中（`mask_ink_rows` → `badge_text_y`，光学居中）。
+/// ✗ `text_w <= 0` 整枚跳过（上排留空 = **不画空框**，布局判据 → [`item_row_texts`]；
+///   同时是 measure/render 的 GDI 空串闸双保险）。
+/// ✗ 水平居中 = 框内剩余空间左右各半（`(badge_w - text_w) / 2`）：调用点只给框的位置。
+#[cfg(target_os = "windows")]
+#[allow(clippy::too_many_arguments)]
+fn draw_badge_row(
+    px: &mut [u32],
+    stride: i32,
+    badge_x: i32,
+    by: i32,
+    badge_w: i32,
+    badge_h: i32,
+    badge_r: i32,
+    badge_stroke_px: i32,
+    color: (u8, u8, u8),
+    alpha_scale: f32,
+    text_w: i32,
+    ellipsis: bool,
+    text: &[u16],
+    font: windows_sys::Win32::Graphics::Gdi::HFONT,
+) {
+    if text_w <= 0 {
+        return;
+    }
+    stroke_rounded_rect(
+        px,
+        stride,
+        badge_x,
+        by,
+        badge_w,
+        badge_h,
+        badge_r,
+        badge_stroke_px,
+        color,
+        alpha_scale,
+    );
+    if let Some(mask) = unsafe { ffi::render_text_mask(text_w, badge_h, font, text, ellipsis) } {
+        // 全白掩码（空文本路径）回落行盒顶对齐 —— 旧行为，两条路径都不得改。
+        let ty = match mask_ink_rows(&mask) {
+            Some((ink_top, ink_bottom)) => badge_text_y(by, badge_h, ink_top, ink_bottom),
+            None => by,
+        };
+        blit_text_mask(
+            px,
+            stride,
+            &mask,
+            badge_x + (badge_w - text_w) / 2,
+            ty,
+            color,
+            alpha_scale,
+        );
+    }
+}
+
+// ── 竖排设备面板（朝向 = Vertical 时的唯一绘制实现）────────────────────────
+
+/// 竖排定位：与横排**同一套**纯函数，只是主轴换成 y。
+///
+/// ✓ 返回 `(主轴偏移, 交叉轴偏移, 主轴总长)`，三者都是父窗客户区口径的物理像素。
+/// ✗ 不得在此另写贴靠 / 钳制：档位判据的唯一实现点是 `fit_width` /
+///   `effective_position` / `align_in_slot` / `resolve_rel_x`（分叉后只会改对一侧）。
+/// ⚠ `None` 有两个来源：`SLOT_VALID` 为假，或 `taskbar_rect()` 取不到任务栏矩形。
+/// ✓ 返回 `None` ⇒ 调用方必须**隐藏窗口**（横排此时是回落 `(0,0,i32::MAX,i32::MAX)`
+///   继续画 —— 两条路径刻意不同，✗ 不要为了让两者一致而改成回落）。
+#[cfg(target_os = "windows")]
+fn place_widget_vertical(
+    desired_main: i32,
+    edge_margin: i32,
+    m: &Metrics,
+) -> Option<(i32, i32, i32)> {
+    if !SLOT_VALID.load(Ordering::Acquire) {
+        return None;
+    }
+    // ⚠ 位置配置**一次性取快照**（owned 值）⇒ 锁在 GDI / 窗口调用之前就已释放。
+    // ⚠ `taskbar_custom_x` 存的是**主轴**偏移（拖拽落点），竖排下即 y。
+    let (position, custom_main) =
+        crate::config::with_config(|c| (c.taskbar_position.clone(), c.taskbar_custom_x));
+    let locked = position_locked(&position);
+    let (tb_left, tb_top, tb_w, tb_h) = taskbar_rect()?;
+    let o = crate::taskbar_orientation::orientation_of(tb_left, tb_top, tb_w, tb_h);
+    let tb_main_start = crate::taskbar_orientation::main_origin(o, tb_left, tb_top);
+    let tb_main_len = crate::taskbar_orientation::main_len(o, tb_w, tb_h);
+    let slot_rel = SLOT_X.load(Ordering::Acquire) - tb_main_start;
+    let slot_len = SLOT_W.load(Ordering::Acquire);
+    // 自然长度上报给自动求空隙用（`fit_width` 只钳最终长度，不改它）。
+    DESIRED_W.store(desired_main, Ordering::Release);
+    let total_main = fit_width(desired_main, slot_len, tb_main_len, m);
+    let position = effective_position(&position, SLOT_IS_GAP.load(Ordering::Acquire));
+    let aligned = align_in_slot(slot_rel, slot_len, total_main, position, edge_margin);
+    let rel_main = resolve_rel_x(
+        locked,
+        aligned,
+        custom_main,
+        LAST_X.load(Ordering::Acquire),
+        total_main,
+        tb_main_len,
+    );
+    LAST_X.store(rel_main, Ordering::Release);
+    let cross_off = crate::taskbar_orientation::cross_offset(
+        crate::taskbar_orientation::cross_len(o, tb_w, tb_h),
+        m.h,
+    );
+    Some((rel_main, cross_off, total_main))
+}
+
+/// 竖排设备面板：每项自上而下 = 图标 → 电量徽章 → 音量徽章，末尾是切换键。
+///
+/// ✓ 发布口径与横排**完全同一份**（[`publish_device_panel`]）：
+///   矩形主轴 = `top`/`bottom`、交叉轴 = `0..thickness`，
+///   与竖排窗口的客户区坐标同序（x = 交叉轴、y = 主轴）⇒ 命中判定不必换轴。
+/// ✗ 徽章宽 / 徽章高 / 条目主轴长一律走 `item_row_texts` + `badge_geometry` +
+///   `vertical_badge_dys` / `vertical_item_len` / `item_rects_vertical`，
+///   ✗ 在此另算一套（「画的位置」与「命中的位置」会静默分叉）。
+/// ⚠ `publish = false`（动画素材）只建位图**不提交**：位图所有权交给调用方，
+///   落位坐标与 `true` 路径是同一份（`client_pos(Vertical, …)` 的产物）。
+#[cfg(target_os = "windows")]
+fn draw_items_vertical(
+    hwnd: *mut core::ffi::c_void,
+    items: &[WidgetItem],
+    publish: bool,
+) -> Painted {
+    let dark = crate::windows::system_dark_mode();
+    let m = Metrics::current_content();
+    let thickness = m.h;
+    if items.is_empty() {
+        return Painted::Committed(draw_blank(hwnd, m.pad_x * 2));
+    }
+
+    // ✓ 两排文本与徽章字号走横排**同一入口**（`measure_device_rows`：量宽上限与
+    //   GDI 空串闸都在那里），✗ 不得在此另建字体 / 另量一遍。
+    let fine_adjust = crate::config::with_config(|c| c.volume_fine_adjust);
+    let Some((font, row_texts, top_w, bottom_w)) = measure_device_rows(items, fine_adjust, &m)
+    else {
+        return Painted::Committed(draw_blank(hwnd, m.pad_x * 2));
+    };
+
+    // ── 徽章与条目几何（全部来自纯函数，与命中同源）──────────────────────
+    let badge_pad_x = m.dip(BADGE_PAD_X_DIP);
+    let badge_w = top_w
+        .iter()
+        .chain(bottom_w.iter())
+        .map(|(w, _)| *w)
+        .max()
+        .unwrap_or(0)
+        + badge_pad_x * 2;
+    let BadgeGeometry { h: badge_h, .. } = badge_geometry(&m);
+    let badge_r = badge_radius(badge_h);
+    let badge_stroke_px = badge_stroke(m.dip(BADGE_FONT_DIP));
+    let (badge_dy_top, badge_dy_bottom) = vertical_badge_dys(&m);
+    let per_item: Vec<i32> = (0..items.len()).map(|_| vertical_item_len(&m)).collect();
+    let rects = item_rects_vertical(&per_item, &m, thickness);
+
+    // ── 切换键：末项之后沿主轴再让一格，交叉轴居中 ──────────────────────
+    let show_switch = switch_visible(crate::config::TaskbarPanel::Devices);
+    let switch_px = m.icon;
+    let switch_rect = show_switch.then(|| {
+        let last = rects[rects.len() - 1];
+        let top = last.bottom + m.item_gap;
+        let sx = crate::taskbar_orientation::cross_offset(thickness, switch_px);
+        windows_sys::Win32::Foundation::RECT {
+            left: sx,
+            top,
+            right: sx + switch_px,
+            bottom: top + switch_px,
+        }
+    });
+    let switch_extra = if show_switch {
+        m.item_gap + switch_px
+    } else {
+        0
+    };
+    let content_main: i32 =
+        per_item.iter().sum::<i32>() + m.item_gap * (items.len() as i32 - 1) + switch_extra;
+    let desired_main = content_main + m.pad_x * 2;
+
+    let Some((rel_main, cross_off, total_main)) =
+        place_widget_vertical(desired_main, m.dip(EDGE_MARGIN_DIP), &m)
+    else {
+        unsafe {
+            ffi::hide(hwnd as _);
+            ffi::destroy_font(font);
+        }
+        return Painted::Committed(true);
+    };
+    // ✓ 钳到 `total_main` 后再**同时**用于绘制与发布（`fit_width` 可能截短面板）；
+    //   切换键被截成零高 ⇒ 不画也不发布（`None`）。
+    let mut rects = rects;
+    let mut switch_rect = switch_rect;
+    for r in rects.iter_mut().chain(switch_rect.as_mut()) {
+        clamp_rect_to_main(r, total_main);
+    }
+    let switch_rect = switch_rect.filter(|r| r.bottom > r.top);
+    unsafe { ffi::show(hwnd as _) };
+    // ⚠ 降到详细级（与横排同款）：重绘在 hover 时也会触发。
+    if crate::config::verbose_log_enabled() {
+        append_log(&format!(
+            "[widget] 竖排定位: 主轴={rel_main} 交叉轴={cross_off} 主轴长={total_main} \
+             期望={desired_main} 条目={} 切换={}",
+            items.len(),
+            switch_rect.map_or("无".to_string(), |r| format!("{}px@{}", switch_px, r.top)),
+        ));
+    }
+
+    let Some(dib) = (unsafe { ffi::create_dib(thickness, total_main) }) else {
+        append_log("[widget] CreateDIBSection 失败");
+        unsafe { ffi::destroy_font(font) };
+        return Painted::Committed(false);
+    };
+    unsafe {
+        // 行跨距 = 厚度：竖排位图宽 = 交叉轴、高 = 主轴。
+        let px = std::slice::from_raw_parts_mut(dib.bits, (thickness * total_main) as usize);
+        px.fill(0);
+        let (cr, cg, cb): (u8, u8, u8) = if dark { (255, 255, 255) } else { (0, 0, 0) };
+        if HOVERED.load(Ordering::Acquire) {
+            let alpha = hover_backdrop_alpha_for(crate::windows::system_uses_light_theme());
+            fill_hover_backdrop(px, thickness, total_main, alpha, m.radius);
+        }
+        for (i, it) in items.iter().enumerate() {
+            let item_top = rects[i].top;
+            let alpha_scale: f32 = if should_dim_item(it) { 0.45 } else { 1.0 };
+
+            // ① 图标：交叉轴居中；主轴起点 = 条目顶
+            let icon_x = crate::taskbar_orientation::cross_offset(thickness, m.icon);
+            if let Some((ipx, iw, ih)) = icons::get(it.icon, dark).and_then(|rgba| {
+                icons::scale_to(icons::slot_of(it.icon, dark), rgba, m.icon as u32)
+            }) {
+                blit_premul_icon(px, thickness, &ipx, iw, ih, icon_x, item_top, alpha_scale);
+            }
+
+            // ②③ 两枚徽章：交叉轴居中，主轴按 `vertical_badge_dys` 落在图标下方
+            // ✓ 框与字只经 [`draw_badge_row`]（描框 / 光学居中 / 空串守卫都在那一处）
+            // ✗ 调用点不得再拼一遍合成（两处各写一份必然漂移）
+            let badge_x = crate::taskbar_orientation::cross_offset(thickness, badge_w);
+            let rows = [
+                (badge_dy_top, &top_w[i], &row_texts[i].0),
+                (badge_dy_bottom, &bottom_w[i], &row_texts[i].1),
+            ];
+            for (dy, (bw, ell), text) in rows {
+                draw_badge_row(
+                    px,
+                    thickness,
+                    badge_x,
+                    item_top + dy,
+                    badge_w,
+                    badge_h,
+                    badge_r,
+                    badge_stroke_px,
+                    (cr, cg, cb),
+                    alpha_scale,
+                    *bw,
+                    *ell,
+                    text,
+                    font,
+                );
+            }
+        }
+
+        // ── 末项之后的「切换」键（与音乐面板同一套图标 / 透明度判据）──────
+        if let Some(sb) = switch_rect {
+            if let Some((ipx, iw, ih)) =
+                music_icons::get(music_icons::Icon::Switch, dark).and_then(|r| {
+                    music_icons::scale_to_slot(music_icons::Icon::Switch, dark, r, switch_px as u32)
+                })
+            {
+                // ✓ 按下变灰（与横排同一判据）
+                let press = if pressed_id() == PRESS_DEV_SWITCH {
+                    0.55f32
+                } else {
+                    1.0f32
+                };
+                // ✓ 未 hover ⇒ alpha 归零（与音乐面板同一判据）
+                let hovered = HOVERED.load(Ordering::Acquire);
+                blit_premul_icon(
+                    px,
+                    thickness,
+                    &ipx,
+                    iw,
+                    ih,
+                    sb.left,
+                    sb.top,
+                    press * switch_icon_alpha(hovered),
+                );
+            }
+        }
+    }
+
+    unsafe { ffi::destroy_font(font) };
+    let (win_x, win_y) = crate::taskbar_orientation::client_pos(
+        crate::taskbar_orientation::Orientation::Vertical,
+        rel_main,
+        cross_off,
+    );
+    // ✗ 动画素材（`publish = false`）必须在**第一次 commit 之前**返回：一提交
+    //   就把「旧面板」画上屏，动画等于没播；顺带也跳过后面整段「落位后发布」。
+    if !publish {
+        return Painted::Bitmap(dib, rel_main);
+    }
+    let ok = unsafe { ffi::commit(hwnd as _, &dib, win_x, win_y) };
+    unsafe { ffi::free_dib(&dib) };
+    if !ok {
+        let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+        append_log(&format!("[widget] UpdateLayeredWindow 失败: err={}", err));
+        // ✗ 提交失败就不发布：命中矩形落在「没画上去的那一帧」位置上会误导点击。
+        return Painted::Committed(false);
+    }
+    // ✓ 先落位（`commit`）再发布：tooltip 锚点走 `GetWindowRect`，只有 `ULW` 才真正定位。
+    publish_device_panel(hwnd, items, &rects, switch_rect, fine_adjust);
+    Painted::Committed(true)
+}
+
+// ── 竖排音乐面板（朝向 = Vertical 时的唯一绘制实现）──────────────────────────
+
+/// 竖排音乐面板：封面 → 正文区（两列文字**或**三键）→ 切换键，沿**主轴**自上而下堆叠。
+///
+/// ✓ 度量口径与横排同纪律：封面 / 双列信息 / 各段间距 / 内边距恒 `art_fixed`，
+///   只有三键 / 切换键的**尺寸**取 `current_content`（跟随内容缩放设置）。
+/// ✗ 几何一律来自 [`vertical_music_geometry`]（纯函数）—— 绘制 / 命中 / tooltip 同源；
+///   本函数只把主轴换成 y：位图宽 = 任务栏厚度（`stride`）、高 = 主轴长。
+/// ⚠ `publish = false`（动画素材）只建位图**不提交**、也不发布命中矩形 —— 位图
+///   所有权交还调用方；落位坐标与 `true` 路径是同一份（`client_pos(Vertical, …)`）。
+#[cfg(target_os = "windows")]
+fn draw_music_vertical(hwnd: *mut core::ffi::c_void, publish: bool) -> Painted {
+    let dark = crate::windows::system_dark_mode();
+    let m = Metrics::current_content();
+    let m_art = Metrics::art_fixed();
+    let snap = crate::taskbar_music::snapshot();
+    let hovered = HOVERED.load(Ordering::Acquire);
+    let cur = snap.current_session().cloned().unwrap_or_default();
+    let thickness = m.h;
+
+    // ── 建字体（正排 + 侧躺）+ 测量 DC ─────────────────────────────────
+    // ✓ 侧躺字体的 escapement 必须是 **2700**（顺时针 90° = 自上而下）：
+    //   900 是自下而上，且墨迹会顶到掩码上边界被裁（取值依据见
+    //   `ffi::create_font_rotated`）。
+    let (font, font_rot, memdc) = unsafe {
+        let f = ffi::create_font(m_art.font, false);
+        let fr = ffi::create_font_rotated(m_art.font, 2700);
+        if f.is_null() || fr.is_null() {
+            if !f.is_null() {
+                ffi::destroy_font(f);
+            }
+            if !fr.is_null() {
+                ffi::destroy_font(fr);
+            }
+            return Painted::Committed(draw_blank(hwnd, m_art.pad_x * 2));
+        }
+        let screen = windows_sys::Win32::Graphics::Gdi::GetDC(std::ptr::null_mut());
+        let dc = windows_sys::Win32::Graphics::Gdi::CreateCompatibleDC(screen);
+        windows_sys::Win32::Graphics::Gdi::ReleaseDC(std::ptr::null_mut(), screen);
+        (f, fr, dc)
+    };
+    if memdc.is_null() {
+        unsafe {
+            ffi::destroy_font(font);
+            ffi::destroy_font(font_rot);
+        }
+        return Painted::Committed(draw_blank(hwnd, m_art.pad_x * 2));
+    }
+
+    let title = if cur.title.is_empty() {
+        "未在播放".to_string()
+    } else {
+        cur.title.clone()
+    };
+    // ✓ 截断与绘制同源：先按主轴上限截断，再画**截断后**的串，被截断时末尾补「…」。
+    let step = crate::taskbar_orientation::vertical_char_step(m_art.font);
+    let text_cap = music_text_cap(&m, &m_art);
+    let plan = |s: &str| -> (String, i32) {
+        let segs = crate::taskbar_orientation::split_vertical_text(s);
+        // ✓ 长度用截断返回的**同一份累加**（含 `…` 的步进）。
+        // ✗ 不再遍历 `kept` 重测一遍：两套测量会在截断边界上漂移。
+        let (kept, ell, mut len) = crate::taskbar_orientation::truncate_vertical_segs(
+            &segs,
+            text_cap,
+            |c| c.chars().count() as i32 * step,
+            |run| unsafe {
+                ffi::measure_text(memdc, font, &run.encode_utf16().collect::<Vec<u16>>())
+            },
+        );
+        let mut text = crate::taskbar_orientation::segs_text(&kept);
+        if ell {
+            text.push('…');
+            len += step;
+        }
+        (text, len)
+    };
+    let (title_text, t_len) = plan(&title);
+    let (artist_text, a_len) = plan(&cur.artist);
+
+    let gap = m_art.icon_text_gap;
+    let cover_gap = m_art.dip(MUSIC_COVER_GAP_DIP);
+    let btn = m.icon;
+    let switch_px = m.icon;
+    let show_switch = switch_visible(crate::config::TaskbarPanel::Music);
+    // ✓ 文字区 = **两列并排**（歌名左 / 歌手右）⇒ 主轴长取**较长的那一列**；
+    //   三键与文字共用同一段正文区，几何取两者的较大者（判据 → `vertical_music_geometry`）。
+    let text_main = t_len.max(a_len);
+    let g = vertical_music_geometry(
+        thickness,
+        m_art.pad_x,
+        m_art.icon,
+        cover_gap,
+        text_main,
+        btn,
+        gap,
+        switch_px,
+        show_switch,
+    );
+    let Some((rel_main, cross_off, total_main)) =
+        place_widget_vertical(g.total_main, m_art.dip(EDGE_MARGIN_DIP), &m_art)
+    else {
+        unsafe {
+            ffi::hide(hwnd as _);
+            windows_sys::Win32::Graphics::Gdi::DeleteDC(memdc);
+            ffi::destroy_font(font);
+            ffi::destroy_font(font_rot);
+        }
+        return Painted::Committed(true);
+    };
+    unsafe { ffi::show(hwnd as _) };
+    // ✓ 与竖排设备面板**同款定位日志**（详细级）：本模块最容易「看起来正常但位置不对」，
+    //   有它才能区分是贴靠 / 截短算错还是根本没走定位（横排 `[widget] 定位:` 的对称判据）。
+    if crate::config::verbose_log_enabled() {
+        append_log(&format!(
+            "[widget] 竖排定位: 主轴={rel_main} 交叉轴={cross_off} 主轴长={total_main} \
+             期望={} 切换={} panel=Music hovered={hovered}",
+            g.total_main, show_switch,
+        ));
+    }
+
+    // ⚠ `fit_width` 可能把 `total_main` 截短：绘制时所有像素循环都以 `total_main`
+    //   为界，发布的内容外框底边也钳在 `total_main - pad` 以内。
+    // ✓ 三键 / 切换键同样钳到 `total_main`；零高的键改写成空矩形（永不可命中）、
+    //   切换键零高则 `None`（滚轮命中不看窗口矩形，截掉的键不得留在命中面里）。
+    let mut g = g;
+    g.item.bottom = (g.item.bottom).min(total_main - m_art.pad_x);
+    for slot in g.buttons.iter_mut() {
+        clamp_rect_to_main(slot, total_main);
+        if slot.bottom <= slot.top {
+            *slot = windows_sys::Win32::Foundation::RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+        }
+    }
+    if let Some(sb) = g.switch_btn.as_mut() {
+        clamp_rect_to_main(sb, total_main);
+    }
+    if g.switch_btn.is_some_and(|r| r.bottom <= r.top) {
+        g.switch_btn = None;
+    }
+    let Some(dib) = (unsafe { ffi::create_dib(thickness, total_main) }) else {
+        append_log("[widget] 竖排音乐面板 CreateDIBSection 失败");
+        unsafe {
+            windows_sys::Win32::Graphics::Gdi::DeleteDC(memdc);
+            ffi::destroy_font(font);
+            ffi::destroy_font(font_rot);
+        }
+        return Painted::Committed(false);
+    };
+    unsafe {
+        let px = std::slice::from_raw_parts_mut(dib.bits, (thickness * total_main) as usize);
+        px.fill(0);
+        if hovered {
+            let alpha = hover_backdrop_alpha_for(crate::windows::system_uses_light_theme());
+            fill_hover_backdrop(px, thickness, total_main, alpha, m.radius);
+        }
+        let (cr, cg, cb): (u8, u8, u8) = if dark { (255, 255, 255) } else { (0, 0, 0) };
+
+        // ① 封面（预乘直通 + 圆角抗锯齿，与横排同一套判据）
+        if let Some(cov) = crate::taskbar_music::cover(snap.cover_hash) {
+            if let Some((cpx, cw, chh)) = resample::scale_cached_premul(
+                resample::NS_COVER | (snap.cover_hash as u32),
+                m_art.icon as u32,
+                &(cov.data.clone(), cov.px, cov.px),
+            ) {
+                let cover_press = if pressed_id() == PRESS_MUSIC_COVER {
+                    0.55f32
+                } else {
+                    1.0f32
+                };
+                let cr_radius = cover_radius(cw as i32, &m);
+                blit_cover_premul(
+                    px,
+                    thickness,
+                    g.cover.left,
+                    g.cover.top,
+                    &cpx,
+                    cw,
+                    chh,
+                    cr_radius,
+                    cover_press,
+                );
+            }
+        }
+
+        // ② / ③ 正文区**二选一**（与横排 `body_w` 同一判据）：不 hover 画两列文字，
+        //   hover 画三键 —— 两者共用同一段区间、长度恒等 ⇒ 面板尺寸不随 hover 跳，
+        //   也不会「文字与按键同时出现」。
+        // ✓ 两列**并排**：歌名左列、歌手右列，起点同为正文区顶端 `g.body_top`。
+        // ✓ 交叉轴居中的是**掩码列**：`render_text_mask` 出 `step × step` 掩码、字形按
+        //   `DT_LEFT` 从掩码左缘起排 ⇒ 两列由 `vertical_text_column_xs` 按 `step` 排布；
+        //   依据 `vertical_char_step` 的 `step > font_px`，改按字号算列宽只会让整组右移。
+        // ✗ ASCII 段已在 `draw_vertical_text` 内按本列起点折中（唯一实现点）；
+        //   此处只给列起点，不得再替它做交叉轴偏移。
+        if !hovered {
+            let (x_left, x_right) =
+                vertical_text_column_xs(thickness, step, m_art.dip(MUSIC_COLUMN_GAP_DIP));
+            draw_vertical_text(
+                px,
+                thickness,
+                total_main,
+                x_left,
+                g.body_top,
+                &title_text,
+                memdc,
+                font,
+                font_rot,
+                m_art.font,
+                (cr, cg, cb),
+                1.0,
+            );
+            draw_vertical_text(
+                px,
+                thickness,
+                total_main,
+                x_right,
+                g.body_top,
+                &artist_text,
+                memdc,
+                font,
+                font_rot,
+                m_art.font,
+                (cr, cg, cb),
+                0.5,
+            );
+        } else {
+            // ✓ 三键从**正文区顶端**起排（与文字起点同一 `g.body_top`，即横排的 `body_x`）；
+            //   正文区比三键条长时，多出来的那段留在第三键与切换键之间。
+            let slots = [
+                music_icons::Icon::Prev,
+                if cur.playing {
+                    music_icons::Icon::Pause
+                } else {
+                    music_icons::Icon::Play
+                },
+                music_icons::Icon::Next,
+            ];
+            for (i, slot) in g.buttons.iter().enumerate() {
+                if slot.right <= slot.left {
+                    continue;
+                }
+                let enabled = match i {
+                    0 => cur.can_prev,
+                    1 => cur.can_play_pause,
+                    _ => cur.can_next,
+                };
+                // ✓ 「按下变灰」两个维度**相乘**（与横排同一判据）：不可用的键同时按下
+                //   时仍然更暗，不会「按下反而变亮」。
+                let scale = if enabled { 1.0f32 } else { 0.5f32 }
+                    * if pressed_id() == music_btn_id(i) {
+                        0.55f32
+                    } else {
+                        1.0f32
+                    };
+                if let Some((ipx, iw, ih)) = music_icons::get(slots[i], dark)
+                    .and_then(|r| music_icons::scale_to_slot(slots[i], dark, r, btn as u32))
+                {
+                    blit_premul_icon(px, thickness, &ipx, iw, ih, slot.left, slot.top, scale);
+                }
+            }
+        }
+        windows_sys::Win32::Graphics::Gdi::DeleteDC(memdc);
+
+        // ④ 切换键（末元素；未 hover 时 alpha 归零 ⇒ 不可见，与横排同一判据）
+        if let Some(sb) = g.switch_btn {
+            if let Some((ipx, iw, ih)) =
+                music_icons::get(music_icons::Icon::Switch, dark).and_then(|r| {
+                    music_icons::scale_to_slot(music_icons::Icon::Switch, dark, r, switch_px as u32)
+                })
+            {
+                let press = if pressed_id() == PRESS_MUSIC_SWITCH {
+                    0.55f32
+                } else {
+                    1.0f32
+                };
+                blit_premul_icon(
+                    px,
+                    thickness,
+                    &ipx,
+                    iw,
+                    ih,
+                    sb.left,
+                    sb.top,
+                    press * switch_icon_alpha(hovered),
+                );
+            }
+        }
+    }
+
+    unsafe {
+        ffi::destroy_font(font);
+        ffi::destroy_font(font_rot);
+    }
+    // ✗ 动画素材（`publish = false`）必须在**第一次 commit 之前**返回：一提交就把
+    //   旧面板画上屏，动画等于没播；顺带也跳过后面整段「落位后发布」。
+    if !publish {
+        return Painted::Bitmap(dib, rel_main);
+    }
+    let (win_x, win_y) = crate::taskbar_orientation::client_pos(
+        crate::taskbar_orientation::Orientation::Vertical,
+        rel_main,
+        cross_off,
+    );
+    let ok = unsafe { ffi::commit(hwnd as _, &dib, win_x, win_y) };
+    unsafe { ffi::free_dib(&dib) };
+    if !ok {
+        let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+        append_log(&format!("[widget] UpdateLayeredWindow 失败: err={}", err));
+        // ✗ 提交失败就不发布：命中矩形落在「没画上去的那一帧」位置上会误导点击。
+        return Painted::Committed(false);
+    }
+
+    // ── 落位后发布（与横排 / 竖排设备面板同一套入口）────────────────────
+    // ✓ 不 hover 时发布**全零**三键矩形（与横排同纪律：静态形态没有可点的按键）；
+    //   命中侧虽有 `!l.hovered` 前置守卫，但这不构成第二份来源——发布值本身就该
+    //   与「本帧画了什么」一致，否则读布局的其它路径会把不可见的键当可点区。
+    let published_buttons = if hovered {
+        g.buttons
+    } else {
+        [windows_sys::Win32::Foundation::RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        }; 3]
+    };
+    publish_music_layout(MusicLayout {
+        item: g.item,
+        buttons: published_buttons,
+        switch_btn: g.switch_btn,
+        cover: g.cover,
+        hovered,
+    });
+    // ✓ 同时发布 `LAST_ITEM_RECTS`（下标语义：`[0]` = 面板主体、`[1]` = 切换按钮）
+    let mut rects = vec![g.item];
+    if let Some(sb) = g.switch_btn {
+        rects.push(sb);
+    }
+    publish_item_rects(&rects);
+    let tip_text = music_tip_text(
+        &cur.title,
+        &cur.artist,
+        snap.session_volume,
+        crate::config::with_config(|c| c.volume_fine_adjust),
+    );
+    let mut entries = vec![crate::taskbar_tooltip::TipEntry {
+        text: tip_text,
+        rect: g.item,
+    }];
+    if let Some(sb) = g.switch_btn {
+        entries.push(crate::taskbar_tooltip::TipEntry {
+            text: "切换".to_string(),
+            rect: sb,
+        });
+    }
+    crate::taskbar_tooltip::sync(hwnd as _, &entries);
+    crate::taskbar_tooltip::dev_force_show(hwnd as _);
+    Painted::Committed(true)
+}
+
 /// 提交一帧**全透明**的位图（用于「无数据」与「失败回退」）。
 ///
-/// ✓ 仍要提交：`ULW` 同时也设定窗口尺寸 ⇒ 空帧会把窗口缩到 `w`×`h`，
+/// ✓ 仍要提交：`ULW` 同时也设定窗口尺寸 ⇒ 空帧会把窗口缩到「主轴长 × 厚度」，
 ///   避免残留在上一次的尺寸上（否则内容清空但窗口还占着位置）。
-/// ⚠ 全透明 ⇒ 位置不可见，x 固定 0；y 仍走垂直居中，避免窗口在空帧与实帧之间跳。
+/// ⚠ 全透明 ⇒ 位置不可见，主轴偏移固定 0；交叉轴仍走居中，避免窗口在空帧与实帧之间跳。
+/// ⚠ 入参是**主轴长**（横排 = 宽、竖排 = 高）：位图尺寸随朝向交换宽高。
 #[cfg(target_os = "windows")]
-fn draw_blank(hwnd: *mut core::ffi::c_void, w: i32) -> bool {
-    let w = w.max(1);
-    let h = Metrics::current().h;
+fn draw_blank(hwnd: *mut core::ffi::c_void, main_len: i32) -> bool {
+    let main_len = main_len.max(1);
+    let m = Metrics::current();
+    let orient = current_orientation();
+    let (w, h) = match orient {
+        crate::taskbar_orientation::Orientation::Horizontal => (main_len, m.h),
+        crate::taskbar_orientation::Orientation::Vertical => (m.h, main_len),
+    };
     let Some(dib) = (unsafe { ffi::create_dib(w, h) }) else {
         return false;
     };
@@ -6300,11 +7670,12 @@ fn draw_blank(hwnd: *mut core::ffi::c_void, w: i32) -> bool {
     //   清理写在这里即三路全覆盖，调用点不得各写一份。
     publish_item_rects(&[]);
     crate::taskbar_tooltip::sync(hwnd as _, &[]);
-    let ok = unsafe { ffi::commit(hwnd as _, &dib, 0, widget_y_offset()) };
+    let (x, y) = crate::taskbar_orientation::client_pos(orient, 0, widget_y_offset());
+    let ok = unsafe { ffi::commit(hwnd as _, &dib, x, y) };
     unsafe { ffi::free_dib(&dib) };
-    // ✓ 开发门控**在 blank 阶段也要跑**：`draw_blank` 用 `commit(.., 0, ..)`
-    //   ⇒ 此刻 widget **本身**就在任务栏最左端。若门控只挂在 `draw_items` 上，
-    //   就永远观测不到「tooltip 落在最左端」这个状态——而那正是要观测的状态。
+    // ✓ 开发门控**在 blank 阶段也要跑**：`draw_blank` 的主轴偏移恒为 0
+    //   ⇒ 此刻 widget **本身**就贴在任务栏主轴起点（横排 = 最左端）。若门控只挂在
+    //   `draw_items` 上，就永远观测不到「tooltip 落在最左端」这个状态——而那正是要观测的状态。
     //   （不设 `PM_DEV_TOOLTIP_SHOW` 时本函数立即返回，零开销。）
     crate::taskbar_tooltip::dev_force_show(hwnd as _);
     ok
@@ -6320,7 +7691,7 @@ fn repaint_from_snapshot(hwnd: *mut core::ffi::c_void) {
         return;
     }
     // ✓ 占用区变了就重算槽位（自动避让的快节拍，2s 内生效）。
-    //   ✗ 必须**在读 `SLOT_*` 之前**、且在动画早退**之前** —— 否则动画期间
+    //   ✗ 必须**在读 `SLOT_*` 之前**、且在动画早退**之后** —— 否则动画期间
     //   这一帧会把标志消费掉却没重画，槽位得再等下一帧才更新。
     refresh_slot_if_stale();
     // ✓ **按面板分派**：音乐面板的数据来自 SMTC 快照（不是设备快照），
@@ -7008,25 +8379,48 @@ fn start_hover_watcher() {
     });
 }
 
-/// 光标落在第几个设备条目上（`None` = 落在间隙/未命中）。
+/// 命中判定的**纯函数核心**：光标投影到主轴后与各矩形的主轴区间比较。
 ///
-/// ✓ 判据与 tooltip 的 `rect` **同一份数据**（`LAST_ITEM_RECTS`）⇒
-/// 「提示命中区」与「光标命中判据」不可能不一致。
-/// ⚠ y 方向**不判**：widget 是个扁条，y 判据由 `want_hover` 已经把关。
-fn hovered_item_index(cursor: Option<(i32, i32)>, win_rect: Option<(i32, i32, i32, i32)>) -> isize {
-    let (Some((cx, _)), Some((wx, _ww, _, _))) = (cursor, win_rect) else {
-        return -1;
-    };
-    let rects = crate::state::lock_unpoisoned(&LAST_ITEM_RECTS);
-    // `item_rects` 是客户区坐标；这里把光标换算到同一坐标系再比
+/// ✓ 换轴只走 `point_main` + `main_span`：横排比 x、竖排比 y。
+/// ✗ 不得在此写死横排：竖排光标落在 `y` 上，按 `x` 比会整列落空。
+/// ⚠ `rects` 是**客户区坐标**，必须先加窗口原点再比，否则竖排会整体错位。
+fn item_index_at(
+    orient: crate::taskbar_orientation::Orientation,
+    cursor: (i32, i32),
+    win_origin: (i32, i32),
+    rects: &[windows_sys::Win32::Foundation::RECT],
+) -> isize {
+    let (cx, cy) = cursor;
+    let (wx, wy) = win_origin;
+    let c = crate::taskbar_orientation::point_main(orient, cx, cy);
     for (i, r) in rects.iter().enumerate() {
-        let left = wx + r.left;
-        let right = wx + r.right;
-        if cx >= left && cx < right {
+        let (a, b) = crate::taskbar_orientation::main_span(
+            orient,
+            wx + r.left,
+            wy + r.top,
+            wx + r.right,
+            wy + r.bottom,
+        );
+        if c >= a && c < b {
             return i as isize;
         }
     }
     -1
+}
+
+/// 光标落在第几个设备条目上（`None` = 落在间隙/未命中）。
+///
+/// ✓ 判据与 tooltip 的 `rect` **同一份数据**（`LAST_ITEM_RECTS`）⇒
+/// 「提示命中区」与「光标命中判据」不可能不一致。
+/// ✓ 只比**主轴**区间：横排比 x、竖排比 y（投影在 [`item_index_at`]）。
+/// ⚠ 交叉轴**不判**：那是任务栏的厚度方向，已由 `want_hover` 把关。
+fn hovered_item_index(cursor: Option<(i32, i32)>, win_rect: Option<(i32, i32, i32, i32)>) -> isize {
+    let (Some(cursor), Some((wx, wy, _, _))) = (cursor, win_rect) else {
+        return -1;
+    };
+    let o = current_orientation();
+    let rects = crate::state::lock_unpoisoned(&LAST_ITEM_RECTS);
+    item_index_at(o, cursor, (wx, wy), &rects)
 }
 
 /// 启动维护线程（幂等，重复调用只起一个）。
@@ -7058,6 +8452,8 @@ pub fn start_refresh_loop(app: &tauri::AppHandle) {
         // ✓ hover 轮询线程与维护循环**节奏不同**（50ms vs 2s），各起一条。
         //    两个启动函数各自幂等，此处重复调用无副作用。
         start_hover_watcher();
+        // ✓ 朝向钩子与维护线程同时起：矩形变化要即时，轮询只是兜底。
+        start_orientation_watch();
         let app = app.clone();
         std::thread::spawn(move || {
             // 首次延迟 3s：让启动流程（托盘/窗口）先跑完，避免与启动期抢 CPU
@@ -7074,6 +8470,42 @@ pub fn start_refresh_loop(app: &tauri::AppHandle) {
                 // ✓ 「任务栏换了」= Explorer 重建。**这是唯一能立刻重建的触发条件**；
                 //    同一个任务栏上挂不上只能等 30s 节拍（见 `plan_tick` 与 §E3）。
                 let changed = taskbar != MOUNTED_TASKBAR.load(Ordering::SeqCst);
+                // ── 矩形签名轮询兜底（钩子装不上 / 被环境拦截时仍能重排）──────
+                // ✓ 判据：签名变了 ⇒ 置 `FORCE_REPAINT` + `mark_slot_stale` + `refresh_async`。
+                //   与 `notify_system_theme_changed` 的组合不同：那条只有 `FORCE_REPAINT` +
+                //   `refresh_async`，这里在其基础上多一个 `mark_slot_stale`（槽位也变了）。
+                //   朝向/尺寸变化不体现在数据判据里，必须显式要求重绘 → Wiki 15 §4。
+                //   取数有 10s 缓存（`DEVICE_CACHE_TTL_MS`），这一拍的代价可忽略。
+                let sig = taskbar_rect();
+                let (sig_changed, sig_flipped) = {
+                    let mut slot = crate::state::lock_unpoisoned(&LAST_TASKBAR_SIG);
+                    let prev = *slot;
+                    let changed = taskbar_signature_changed(prev, sig);
+                    if changed {
+                        *slot = sig;
+                    }
+                    (
+                        changed,
+                        crate::taskbar_orientation::orientation_flipped(prev, sig),
+                    )
+                };
+                // ✓ 换向 ⇒ 占用区缓存必须作废（判据与依据见
+                //   `taskbar_layout::clear_cached_probe`）。本块是钩子失效时的唯一发现点；
+                //   清理在**出锁之后**做（`CACHE` 与 `LAST_TASKBAR_SIG` 零嵌套，
+                //   两把锁互不等待）。
+                if sig_flipped {
+                    crate::taskbar_layout::clear_cached_probe();
+                }
+                if sig_changed {
+                    FORCE_REPAINT.store(true, Ordering::Release);
+                    mark_slot_stale();
+                    append_log(&format!(
+                        "[widget] 任务栏矩形变化 {sig:?} ⇒ 强制重排（轮询兜底）"
+                    ));
+                    if alive {
+                        refresh_async();
+                    }
+                }
                 let plan = plan_tick(alive, changed, tick);
 
                 if plan.raise {
@@ -7127,6 +8559,169 @@ pub fn start_refresh_loop(app: &tauri::AppHandle) {
     {
         let _ = app;
     }
+}
+
+/// 钩子线程的等待超时（毫秒）——**只**用来周期性查退出标志，不决定重绘节拍。
+///
+/// ⚠ 不是重绘节拍：矩形变化由 WinEvent 回调**即时**投递。这个超时是
+///   `MsgWaitForMultipleObjectsEx` 的 deadline ⇒ 每秒必定醒一轮，退出时
+///   `UnhookWinEvent` 才跑得到（纯阻塞等待永远等不到那次检查）。
+#[cfg(target_os = "windows")]
+const ORIENTATION_WAKE_MS: u32 = 1000;
+
+/// WinEvent 回调：任务栏窗口的位置 / 尺寸变了 ⇒ 投递一次「矩形可能变了」。
+///
+/// ⚠ 运行在**装钩子线程**上（`WINEVENT_OUTOFCONTEXT` 的回调按装钩子线程的消息队列投递）。
+/// ✓ 判据：只做「退出闸 + 类名过滤 + 矩形比较 + 投递」——本线程不是主线程，
+///   故 ✗ 不碰 widget 窗口、✗ 不 `emit`、✗ 不读配置。
+/// ✓ Win32 调用一律在锁外：先 `GetWindowRect` 取矩形，再进锁比较，
+///   锁只覆盖「比较 + 更新」这一段。
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn orientation_event_proc(
+    _hook: windows_sys::Win32::UI::Accessibility::HWINEVENTHOOK,
+    _event: u32,
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    id_object: i32,
+    _id_child: i32,
+    _id_thread: u32,
+    _time: u32,
+) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowRect, OBJID_WINDOW};
+    if crate::process::is_exiting() {
+        return;
+    }
+    // ✓ 只认「窗口自身」的矩形变化：`OBJID_WINDOW` 之外的子对象（图标 / 文字）
+    //   同样会发 `EVENT_OBJECT_LOCATIONCHANGE`，认了等于给回调灌无意义负载。
+    if id_object != OBJID_WINDOW || hwnd.is_null() {
+        return;
+    }
+    // ✓ 类名比对走一次性缓存：本回调的频率是「全局每个顶层窗每次移动」，
+    //   每次新建宽字符串会白付一次堆分配。
+    static TASKBAR_CLASS_W: std::sync::OnceLock<Vec<u16>> = std::sync::OnceLock::new();
+    let want = TASKBAR_CLASS_W.get_or_init(|| to_wide("Shell_TrayWnd"));
+    let mut buf = [0u16; 64];
+    let n = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+    if n <= 0 {
+        return;
+    }
+    let n = n as usize;
+    // `to_wide` 含尾部 NUL，`GetClassNameW` 的长度不含 ⇒ 长度差 1
+    if n + 1 != want.len() || buf[..n] != want[..n] {
+        return;
+    }
+    let mut rc = windows_sys::Win32::Foundation::RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    if GetWindowRect(hwnd, &mut rc) == 0 {
+        return;
+    }
+    let cur = Some((rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top));
+    // ✓ `prev` 必须在**覆写前**读出来：换向判定要拿旧矩形比，写进同一分支就丢了旧值。
+    // ✓ 持锁区只做「比较 + 更新 + 记下翻转」三件纯内存事；占用区缓存是另一把锁
+    //   （`CACHE`），✗ 不得在本持锁区里再去拿它 —— 两把锁保持零嵌套。
+    let (changed, flipped) = {
+        let mut slot = crate::state::lock_unpoisoned(&LAST_TASKBAR_SIG);
+        let prev = *slot;
+        let changed = taskbar_signature_changed(prev, cur);
+        if changed {
+            *slot = cur;
+        }
+        (
+            changed,
+            crate::taskbar_orientation::orientation_flipped(prev, cur),
+        )
+    };
+    // ✓ 只在换向时作废占用区缓存（判据与依据见 `taskbar_layout::clear_cached_probe`），
+    //   放在 `!changed` 早退**之前**，与维护轮询的分支位置一致；`flipped` 蕴含
+    //   `changed`，故这一挪不改变命中面。✗ 不按每次矩形变化清（自动隐藏的滑动会重采样）。
+    if flipped {
+        crate::taskbar_layout::clear_cached_probe();
+    }
+    if !changed {
+        return;
+    }
+    let widget = WIDGET_HWND.load(Ordering::SeqCst) as *mut core::ffi::c_void;
+    if widget.is_null() {
+        return;
+    }
+    windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(widget, WM_APP_TASKBAR_MOVED, 0, 0);
+}
+
+/// 任务栏朝向 / 位置的**即时**监听（out-of-context WinEvent 钩子，幂等）。
+///
+/// ✓ 独立线程带消息泵：`WINEVENT_OUTOFCONTEXT` 的回调投递到**装钩子线程的消息队列**
+///   ⇒ 没有泵就等于没装钩子（回调一次都不会来）。
+/// ✓ 唤醒靠**带超时的等待**（`MsgWaitForMultipleObjectsEx`），不用 `SetTimer`：
+///   等待自带 deadline ⇒ 每秒必定返回一轮查 `is_exiting()`，钩子一定拆得掉；
+///   `SetTimer` 失败是「什么都不会发生」的静默失败，本线程就再没有唤醒源了。
+/// ⚠ 等待返回「既非有输入也非超时」（`WAIT_FAILED` 等）按异常处理：记日志后
+///   拆钩子退出，由 2s 矩形签名轮询接手 —— 不留静默失败。
+/// ✗ 维护循环的矩形签名比较（2s 一拍）仍不可省：钩子装不上时全靠它。
+#[cfg(target_os = "windows")]
+fn start_orientation_watch() {
+    use std::sync::OnceLock;
+    static STARTED: OnceLock<()> = OnceLock::new();
+    if STARTED.set(()).is_err() {
+        return; // 已启动过
+    }
+    // ✓ 先写入起点值：否则维护循环首拍会把「装钩子之前就存在的矩形」当成变化
+    //   ⇒ 启动时凭空多一次重排。
+    // ✓ `taskbar_rect()` 是 Win32 调用，必须在**进锁之前**求值（持锁区只做纯内存操作）。
+    let seed = taskbar_rect();
+    *crate::state::lock_unpoisoned(&LAST_TASKBAR_SIG) = seed;
+    std::thread::spawn(|| unsafe {
+        use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+        use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, MsgWaitForMultipleObjectsEx, PeekMessageW, TranslateMessage,
+            EVENT_OBJECT_LOCATIONCHANGE, MSG, MWMO_INPUTAVAILABLE, PM_NOREMOVE, PM_REMOVE,
+            QS_ALLINPUT, WINEVENT_OUTOFCONTEXT,
+        };
+        // ✓ 先建本线程的消息队列：`SetWinEventHook` 的回调要投递到它。
+        let mut msg: MSG = std::mem::zeroed();
+        PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+        let hook = SetWinEventHook(
+            EVENT_OBJECT_LOCATIONCHANGE,
+            EVENT_OBJECT_LOCATIONCHANGE,
+            std::ptr::null_mut(),
+            Some(orientation_event_proc),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        );
+        if hook.is_null() {
+            append_log("[widget] 朝向钩子安装失败，退回 2s 矩形签名轮询");
+            return;
+        }
+        append_log("[widget] 朝向钩子已安装（矩形变化走即时投递）");
+        loop {
+            if crate::process::is_exiting() {
+                break;
+            }
+            let wait = MsgWaitForMultipleObjectsEx(
+                0,
+                std::ptr::null(),
+                ORIENTATION_WAKE_MS,
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            );
+            if wait != WAIT_OBJECT_0 && wait != WAIT_TIMEOUT {
+                append_log(&format!(
+                    "[widget] 朝向钩子等待异常（rc={wait}）⇒ 拆钩子，退回 2s 矩形签名轮询"
+                ));
+                break;
+            }
+            // ✓ 必须抽空队列：回调就在 `DispatchMessageW` 里跑，攒着不抽等于没装钩子。
+            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        UnhookWinEvent(hook);
+    });
 }
 
 /// 诊断：当前快照里的条目（供验收脚本确认「事件驱动确实更新了数据」）。
@@ -7305,14 +8900,15 @@ mod tests {
 
     /// ✓ 音乐面板与设备面板的**文字上限本就不同**——所以「用错那个」是可检测的。
     /// 判据把两者的差距钉死，防止有人以为它们是同一个值。
+    /// ⚠ 上限值取**生产函数** `music_text_cap`：判据自己重推公式的话，对「调用点取错度量」
+    ///   完全失明。
     #[test]
     fn music_and_device_text_caps_are_different_values() {
         use super::Metrics;
         let m = Metrics::for_scales(120, crate::config::TaskbarContentScale::Default);
+        let m_art = Metrics::art_fixed_for(120);
         let device_cap = m.item_max_w; // 150 DIP ⇒ 188px @125%
-                                       // 音乐面板自己的上限（与 draw_music_render 里 text_cap 同式）
-        let strip_w_guess = m.icon * 3 + m.icon_text_gap * 2;
-        let music_cap = m.dip(320).max(strip_w_guess + m.h * 2);
+        let music_cap = super::music_text_cap(&m, &m_art);
         assert!(
             music_cap > device_cap * 2,
             "音乐面板上限应远大于设备面板（实测 {music_cap} vs {device_cap}）——             若哪天变得相等，本判据提醒你回头查两处定义是否又合并了"
@@ -9269,6 +10865,218 @@ mod tests {
         assert_eq!(badge_stroke(4), 1, "下限 1");
     }
 
+    // ── 竖排布局几何（主轴 = top/bottom）──
+
+    /// ✓ 竖排条目沿**主轴**堆叠：首项贴 `pad_x`、逐项加 `item_gap`、交叉轴铺满整条。
+    /// 可证伪：把 `item_rects_vertical` 的 `cursor` 起点改回 0（漏上内边距）
+    /// 或把交叉轴写成 `0..len`（条目横向不铺满）⇒ 转红。
+    /// ⚠ 两个 DPI 档各钉一组**绝对值**（不当场用生产函数自算期望）：单一档区分不出
+    ///   「常量硬编码成 96 口径」这类错。
+    #[test]
+    fn vertical_item_rects_stack_along_the_main_axis() {
+        let m = m96();
+        let per = vec![vertical_item_len(&m), vertical_item_len(&m)];
+        // 96 DPI 的绝对值钉子：32 图标 + 4 图标文字间隙 + 14×2 徽章 + 2 徽章间隙 = 66；
+        // 徽章纵向偏移 = 36（图标 + 间隙）起，下枚再让出徽章高 + 间隙 = 52。
+        assert_eq!(per[0], 66, "条目主轴长度");
+        assert_eq!(vertical_badge_dys(&m), (36, 52), "两枚徽章的纵向偏移");
+        let rects = item_rects_vertical(&per, &m, m.h);
+        assert_eq!(rects[0].left, 0);
+        assert_eq!(rects[0].right, m.h);
+        assert_eq!(rects[0].top, m.pad_x);
+        assert_eq!(rects[0].bottom, m.pad_x + per[0]);
+        assert_eq!(rects[1].top, m.pad_x + per[0] + m.item_gap);
+        // 120 DPI 的绝对值钉子：40 图标 + 5 图标文字间隙 + 17×2 徽章 + 3 徽章间隙 = 82；
+        // 徽章纵向偏移 = 45（图标 + 间隙）起，下枚再让出徽章高 + 间隙 = 65。
+        let m120 = Metrics::for_dpi(120);
+        assert_eq!(vertical_item_len(&m120), 82, "125% 下条目主轴长度");
+        assert_eq!(
+            vertical_badge_dys(&m120),
+            (45, 65),
+            "125% 下两枚徽章的纵向偏移"
+        );
+    }
+
+    /// ✓ 竖排音乐面板把封面 / 正文区 / 切换键沿主轴叠起来，交叉轴居中，
+    ///   内容外框的底边 = **最后一个元素的底边**。
+    /// 可证伪：把三键推进里的 `gap` 去掉（按钮相接）⇒ 按钮顶边断言转红；
+    /// 把封面 / 按钮的居中偏移写成 0 ⇒ 交叉轴断言转红；
+    /// 把切换键起点改成「正文区底边」而漏掉 `gap` ⇒ `switch.top` 由 206 变 196；
+    /// 把尾部改成「累计推进量减去某个 `gap`」⇒ `item.bottom` 转红（切换键被命中区裁掉）；
+    /// 正文区顶端退回「封面底边」（漏掉 `cover_gap`）⇒ `body_top` 由 56 变 46。
+    #[test]
+    fn vertical_music_geometry_stacks_everything() {
+        // 厚度 50 / 内边距 6 / 封面 40 / 封面间隙 10 / 文字 120 / 键 40 / 间隙 10 / 切换 40
+        let g = vertical_music_geometry(50, 6, 40, 10, 120, 40, 10, 40, true);
+        assert_eq!(g.cover.left, 5, "封面交叉轴居中：(50 − 40) / 2");
+        assert_eq!(g.cover.top, 6, "封面顶边 = 上端内边距");
+        assert_eq!(g.item.left, 0);
+        assert_eq!(g.item.right, 50);
+        // 正文区顶端 = 6 + 40 + 10 = 56（文字与三键同一来源）
+        assert_eq!(g.body_top, 56, "正文区顶端 = 封面底边 + 封面间隙");
+        // 三键条 = 40×3 + 10×2 = 140 > 文字 120 ⇒ 正文区主轴长 = 140
+        // ⇒ 三键顶边 56 / 106 / 156，底边 196
+        assert_eq!(
+            (g.buttons[0].top, g.buttons[1].top, g.buttons[2].top),
+            (56, 106, 156)
+        );
+        assert_eq!(g.buttons[1].top, g.buttons[0].bottom + 10);
+        assert_eq!(g.buttons[2].bottom, 196, "三键底边：156 + 40");
+        // 切换键 = 正文区底边 + 间隙 = 196 + 10 = 206，底边 246；总长 = 246 + 6 = 252
+        let sb = g.switch_btn.expect("默认带切换键");
+        assert_eq!((sb.top, sb.bottom), (206, 246));
+        assert_eq!(g.total_main, 252, "总主轴长度 = 末元素底边 + 下端内边距");
+        assert_eq!(g.item.bottom, 246, "内容外框底边 = 切换键底边");
+        assert_eq!(g.buttons[0].left, 5, "三键交叉轴居中");
+        assert_eq!(sb.left, 5, "切换键交叉轴居中");
+    }
+
+    /// ✓ 正文区主轴长 = `max(文字两列较高者, 三键条)` ⇒ hover 与否总长恒等，
+    ///   三键永远从正文区顶端起排（不因文字变长而下移）。
+    /// 可证伪：正文区退回「文字长度」（`text_main` 直传）⇒ 20 那组总长由 252 变 132；
+    /// 三键起点改成「文字底边 + 间隙」⇒ 300 那组三键顶边由 56 变 366。
+    #[test]
+    fn vertical_music_body_is_max_of_text_and_buttons() {
+        // 三键条 = 40×3 + 10×2 = 140 ⇒ 文字 20 / 120 都装得下，总长同为 252
+        let short = vertical_music_geometry(50, 6, 40, 10, 20, 40, 10, 40, true);
+        let mid = vertical_music_geometry(50, 6, 40, 10, 120, 40, 10, 40, true);
+        assert_eq!(short.total_main, 252, "文字比三键条短 ⇒ 总长按三键条");
+        assert_eq!(mid.total_main, 252, "文字 120 仍 ≤ 三键条 140");
+        // 文字 300 > 三键条 ⇒ 正文区 300：切换键 56 + 300 + 10 = 366，底边 406
+        // 总长 = 406 + 6 = 412；三键顶边不受影响
+        let long = vertical_music_geometry(50, 6, 40, 10, 300, 40, 10, 40, true);
+        assert_eq!(
+            (
+                long.buttons[0].top,
+                long.buttons[1].top,
+                long.buttons[2].top
+            ),
+            (56, 106, 156),
+            "三键起排位置与文字长度无关"
+        );
+        let sb = long.switch_btn.expect("默认带切换键");
+        assert_eq!((sb.top, sb.bottom), (366, 406));
+        assert_eq!(long.total_main, 412);
+    }
+
+    /// ✓ 竖排两列文字整体按厚度居中、左右并排：列宽 = 掩码列宽 `step`。
+    /// 可证伪：把右列改成「左列 + 行距」而漏掉 `step` ⇒ 26 变 6；
+    /// 把左列钳位去掉 ⇒ 厚度 30 那组左列变 −6。
+    #[test]
+    fn vertical_text_columns_are_centered_and_side_by_side() {
+        // 组宽 = 20×2 + 2 = 42 ⇒ 左列 (50 − 42) / 2 = 4、右列 4 + 20 + 2 = 26
+        assert_eq!(vertical_text_column_xs(50, 20, 2), (4, 26));
+        // 厚度装不下（30 < 42）⇒ 左列钳到 0，右列仍 = 0 + 20 + 2 = 22
+        assert_eq!(vertical_text_column_xs(30, 20, 2), (0, 22));
+    }
+
+    /// ✗ **调用点钉死**：竖排音乐面板的两列文字只能画在 `!hovered` 分支里，
+    ///   三键只能画在 `hovered` 分支里 —— 两者共用正文区，同时画就会「文字压着按键」。
+    /// ⚠ 为什么只能钉调用点：真实绘制要 HWND + 分层窗，单测看不到画出来的结果；
+    ///   而「把文字移出 `!hovered` 分支」是纯结构改动，几何判据对它完全失明。
+    /// 可证伪（注入实测）：文字移出 `!hovered` 分支（`if !hovered {` 改 `if true {`、
+    ///   `} else {` 改 `} if hovered {`）⇒ 找不到 `if!hovered{` 锚点转红；
+    ///   删掉 else 分支里的三键循环（保留切换键合成）⇒ 三键循环锚点转红；
+    ///   注释掉一处 `draw_vertical_text(` 调用 ⇒ 调用处数由 2 变 1 转红。
+    #[test]
+    fn vertical_music_text_and_buttons_are_mutually_exclusive() {
+        let src = include_str!("taskbar_widget.rs");
+        let start = src
+            .find("fn draw_music_vertical(")
+            .expect("竖排音乐绘制函数必须还在");
+        // 切到下一个顶层 `fn`：本函数体内没有列 0 的行首 `fn`
+        let end = src[start..]
+            .find("\nfn ")
+            .map(|i| start + i)
+            .expect("绘制函数之后必须还有顶层函数");
+        // ✗ 必须先剥行注释：否则日后在分支附近补一句含 `if !hovered {` / `} else {` /
+        //   `blit_premul_icon(` 字样的说明，注释自身就能满足锚点 ⇒ 结构判据失明。
+        let flat: String = strip_line_comments(&src[start..end])
+            .split_whitespace()
+            .collect();
+
+        // 两列文字各一处，且都落在 `!hovered` 分支里
+        let idxs: Vec<usize> = flat
+            .match_indices("draw_vertical_text(")
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(idxs.len(), 2, "只应有两处绘制调用（歌名 / 歌手各一列）");
+        let guard = flat
+            .find("if!hovered{")
+            .expect("✗ 文字必须在 !hovered 分支里");
+        let branch_end = flat[idxs[1]..]
+            .find("}else{")
+            .map(|i| idxs[1] + i)
+            .expect("✗ 文字分支之后必须有 `} else {` 接三键");
+        // else 分支的**上界**取正文区收尾的 `DeleteDC(memdc)`：搜索起点在 `} else {` 之后，
+        // 不会命中前面两条错误路径的同名调用，能把「三键循环」钉在分支内。
+        let else_end = flat[branch_end..]
+            .find("windows_sys::Win32::Graphics::Gdi::DeleteDC(memdc)")
+            .map(|i| branch_end + i)
+            .expect("✗ hovered 分支之后必须紧跟 DeleteDC(memdc)");
+        assert!(guard < idxs[0], "✗ 歌名绘制必须在 !hovered 分支内");
+        assert!(
+            (idxs[0]..branch_end).contains(&idxs[1]),
+            "✗ 歌手绘制也必须在同一个 !hovered 分支内"
+        );
+        // 三键循环本身必须在 `} else {` 与 DeleteDC 之间 ⇒ hover 时只画按键
+        let loop_at = flat[branch_end..else_end]
+            .find("for(i,slot)ing.buttons.iter().enumerate()")
+            .map(|i| branch_end + i)
+            .expect("✗ 三键循环必须在 hovered 分支里");
+        assert!(
+            flat[loop_at..else_end].contains("blit_premul_icon("),
+            "✗ 三键循环体内必须有合成调用"
+        );
+        assert!(
+            flat[branch_end..].find("draw_vertical_text(").is_none(),
+            "✗ 三键分支内不得再画文字（否则 hover 时文字与按键同时出现）"
+        );
+    }
+
+    /// ✓ 发布前的主轴钳制：`fit_width` 截短后面板只剩 `total_main`，
+    ///   越界的矩形必须收进位图，否则会报出「没画出来」的命中区。
+    /// 可证伪：把 `clamp_rect_to_main` 的 `bottom` 钳位改回不钳（或钳到 `total_main + 100`）
+    /// ⇒ 第二条断言转红、第三条的零高也消失。
+    #[test]
+    fn clamp_rect_to_main_pins_the_axis_into_the_bitmap() {
+        use windows_sys::Win32::Foundation::RECT;
+        let rect = |top: i32, bottom: i32| RECT {
+            left: 3,
+            top,
+            right: 40,
+            bottom,
+        };
+        // 完全在位图内 ⇒ 原样不动（交叉轴一律不碰）
+        let mut normal = rect(10, 60);
+        clamp_rect_to_main(&mut normal, 100);
+        assert_eq!((normal.top, normal.bottom), (10, 60));
+        assert_eq!((normal.left, normal.right), (3, 40));
+        // 底边越界 ⇒ 收到 `total_main`
+        let mut over_bottom = rect(80, 160);
+        clamp_rect_to_main(&mut over_bottom, 100);
+        assert_eq!((over_bottom.top, over_bottom.bottom), (80, 100));
+        // 顶边越界 ⇒ 零高矩形落在 `total_main`（不可命中）
+        let mut over_top = rect(120, 160);
+        clamp_rect_to_main(&mut over_top, 100);
+        assert_eq!((over_top.top, over_top.bottom), (100, 100));
+    }
+
+    /// ✓ 竖排音乐面板关闭切换键时：末元素就是正文区底边 ⇒ 内容外框与其对齐，
+    ///   总长度 = 它的底边 + 下端内边距（尾部不留多余间隙）。
+    #[test]
+    fn vertical_music_geometry_without_switch_ends_at_the_last_button() {
+        // 正文区顶端 56 + 三键条 140 = 196；总长 = 196 + 6 = 202
+        let g = vertical_music_geometry(50, 6, 40, 10, 120, 40, 10, 40, false);
+        assert!(g.switch_btn.is_none(), "关闭切换键时不得产出矩形");
+        assert_eq!(
+            g.buttons[2].bottom, 196,
+            "三键底边：56 + 40 + 10 + 40 + 10 + 40"
+        );
+        assert_eq!(g.total_main, 202, "尾部只留下内边距");
+        assert_eq!(g.item.bottom, 196);
+    }
+
     /// ✓ 描边 = **空心环带**：边框有墨、内部无墨、圆角外侧无墨、弧线上有墨。
     /// 可证伪：把 `saturating_sub` 改成「取最大 alpha」，内部整块上色 ⇒ 转红。
     #[test]
@@ -9869,6 +11677,20 @@ mod tests {
         );
     }
 
+    /// ✓ `auto_gap` 收**主轴口径**（起点 + 主轴长），横竖两档都走同一条降级出口。
+    ///
+    /// 判别力：本用例钉住新签名与「探针/期望宽度缺失 ⇒ 必须 `None`」；
+    /// 参数往扫描器怎么传由 `taskbar_layout` 侧按朝向的用例钉住。
+    #[test]
+    fn auto_gap_passes_main_axis_metrics_to_the_probe() {
+        use crate::taskbar_orientation::Orientation;
+        // auto_gap 读配置；用例必须先就绪配置，否则 with_config 会 panic
+        crate::config::ensure_config_ready();
+        // 探针未启动 ∧ DESIRED_W 为 0 ⇒ 仍必须退回整条任务栏（日志分支不得 panic）
+        assert!(auto_gap(Orientation::Vertical, 0, 1440).is_none());
+        assert!(auto_gap(Orientation::Horizontal, 0, 2560).is_none());
+    }
+
     /// ✗ 自动**兜底时贴靠必须退回 `center`**（不许沿用「贴左缘」）。
     ///
     /// 依据（实测审计抓到的自伤）：兜底槽 = **整条任务栏**，其左缘是裸的
@@ -10368,34 +12190,33 @@ mod tests {
     ///   底上 ⇒ 色相被带偏（真机实测：蓝绿色封面按下后偏成红黄色）。
     ///   正确写法 = 三键/角标同款 `cpx[si] * a / 255`。
     ///
-    /// ✗ **判据钉的是绘制处的调用点文本，不是重算一遍公式**：手抄公式
-    ///   对「调用点用错写法」完全失明（注入改坏绘制处仍全绿）⇒ 改成
-    ///   **读源文件**、断言那三行带 `* a / 255`（与 `inject-*.py` 同款思路）。
+    /// ✗ **判据钉的是合成处（`blit_cover_premul`）的代码文本，不是重算一遍公式**：手抄
+    ///   公式对「组合处用错写法」完全失明（注入改坏仍全绿）⇒ **读源文件**、断言三个
+    ///   分量各有一行 `* a / 255`（与 `inject-*.py` 同款思路）。
     /// ⚠ 亮度物理量那条纯函数判据在下方，**只回答「为什么错的那个偏亮」**，
-    ///   不负责发现调用点改错。两者可并存、缺一不可。
+    ///   不负责发现合成处改错。两者可并存、缺一不可。
 
     #[test]
     fn cover_press_scales_premultiplied_colors_at_the_call_site() {
-        // ✓ 钉调用点：封面合成那三行必须逐行带 `* a / 255`。
-        // ⚠ 必须**逐行**断言：文件里另有十几处 `* a / 255`（三键、角标），
-        //   数总数会被无关改动带偏；只数 `cpx[si] as u32 * a / 255` 的出现
-        //   次数也不行——三个分量下标写法不同，数不出 3。
+        // ✓ 钉合成处：封面那三个颜色分量必须各自带 `* a / 255`。
+        // ⚠ 必须**逐分量**断言：文件里另有十几处 `* a / 255`（三键、角标），
+        //   数总数会被无关改动带偏；三个分量下标不同，正好钉住「三个都缩放了」。
         // ✗ **必须先把判据自身从待检文本里剔掉**（`fn_start` 之前）：
-        //   本函数的断言数组里就写着那三行字面量 ⇒ 不剔除则注入改坏绘制处后，
+        //   本函数的断言数组里就写着那几条字面量 ⇒ 不剔除则注入改坏合成处后，
         //   判据自己那份字面量照样命中 ⇒ 失明（实测过）。
         let src = include_str!("taskbar_widget.rs");
         let fn_start = src
             .find("fn cover_press_scales_premultiplied_colors_at_the_call_site")
             .expect("判据函数自身必须还在（否则下面按行号切片无从谈起）");
         let draw_area = &src[..fn_start];
-        for line in [
-            "                                cpx[si] as u32 * a / 255,",
-            "                                cpx[si + 1] as u32 * a / 255,",
-            "                                cpx[si + 2] as u32 * a / 255,",
+        for frag in [
+            "cpx[si] as u32 * a / 255",
+            "cpx[si + 1] as u32 * a / 255",
+            "cpx[si + 2] as u32 * a / 255",
         ] {
             assert!(
-                draw_area.contains(line),
-                "封面合成段必须逐行保留按 alpha 缩放的写法，缺了：{line}"
+                draw_area.contains(frag),
+                "封面合成段必须保留按 alpha 缩放三个分量的写法，缺了：{frag}"
             );
         }
         // ✗ 反证：同文件里**设备图标角标**也用同款写法（说明这是既有惯例，
@@ -11013,5 +12834,604 @@ mod tests {
             hit, 0,
             "✓ 中毒后命中判定仍须工作（修复前：恒 -1 = 滚轮无响应）"
         );
+    }
+
+    // ── 定位链主轴化（朝向 ⇒ 主轴 / 交叉轴）──────────────────────────
+    //
+    // ✓ 这组钉两件事：横排**逐字等价**（期望值就是改动前的实测值），
+    //   以及竖排走同一套主轴换算（写死横排时竖排用例转红）。
+
+    /// ✓ 交叉轴居中：横排（60 厚、50 高 ⇒ 5）与旧「垂直居中」逐字相同；
+    ///   竖排（48 宽、50 厚）必须钳 0，不得产生负偏移。
+    #[test]
+    fn widget_offset_centers_on_the_cross_axis() {
+        // 横排：任务栏高 60、底衬 50 ⇒ 偏移 5（与旧行为逐字相同）
+        assert_eq!(crate::taskbar_orientation::cross_offset(60, 50), 5);
+        // 竖排：任务栏宽 48、底衬 50 ⇒ 0，不得为负
+        assert_eq!(crate::taskbar_orientation::cross_offset(48, 50), 0);
+    }
+
+    /// ✓ 竖排落位：主轴偏移落到 **y**、交叉轴偏移落到 **x**（即 `(2, 300)`）。
+    #[test]
+    fn vertical_drag_target_maps_main_to_y() {
+        use crate::taskbar_orientation::{client_pos, Orientation};
+        assert_eq!(client_pos(Orientation::Vertical, 300, 2), (2, 300));
+    }
+
+    /// ✗ **调用点钉死**：定位链每一步都必须经朝向模型换算主轴
+    ///   （同 `device_tooltip_text_takes_the_shared_core` 的做法：只看生产区，先剔掉单测本身）。
+    ///
+    /// 可证伪（注入实测）：把任一处改回写死横排 —— `auto_gap(Orientation::Horizontal, ..)`、
+    ///   `ffi::commit(.., rel_x, widget_y_offset())`、`widget_y_offset` 直接 `(th - h) / 2`
+    ///   —— 对应断言立刻转红。
+    #[test]
+    fn positioning_chain_projects_every_step_onto_the_main_axis() {
+        let src = include_str!("taskbar_widget.rs");
+        let split = src.find("\nmod tests {").expect("单测模块必须还在");
+        let prod = &src[..split];
+        // ① 槽位：主轴起点 / 主轴长都来自朝向，交给 auto_gap
+        assert!(
+            prod.contains("auto_gap(o, main_start, main_len)"),
+            "find_widget_slot 必须把朝向 + 主轴区间交给 auto_gap"
+        );
+        assert!(
+            !prod.contains("auto_gap(crate::taskbar_orientation::Orientation::Horizontal"),
+            "✗ 不得写死横排（竖排会扫错轴）"
+        );
+        // ② 厚度方向：走 cross_offset（横竖共用的唯一实现）
+        assert!(
+            prod.contains("crate::taskbar_orientation::cross_offset("),
+            "widget_y_offset 必须走 cross_offset"
+        );
+        assert!(
+            !prod.contains("((th - h) / 2).max(0)"),
+            "✗ 不得把「垂直居中」写死在 widget_y_offset 里"
+        );
+        // ③ 落位：两个面板 + blank 帧的提交坐标都必须经 client_pos 组装
+        assert!(
+            prod.matches("crate::taskbar_orientation::client_pos(orient,")
+                .count()
+                >= 3,
+            "面板与 blank 帧的 commit 都必须经 client_pos（主轴 ↔ x/y 的组装点）"
+        );
+        assert!(
+            !prod.contains("&dib, rel_x, widget_y_offset()"),
+            "✗ 不得再把主轴量直接当客户区 x 提交"
+        );
+        // ④ 竖排 blank 早退必须**一处都不剩**：两块面板都已在各自渲染入口顶部
+        //    分派给竖排实现（判据见 `vertical_device_panel_…` /
+        //    `vertical_music_panel_…`）。
+        assert_eq!(
+            prod.matches("if orient == crate::taskbar_orientation::Orientation::Vertical {")
+                .count(),
+            0,
+            "✗ 不得再有「竖排一律画 blank」的早退（两块面板都走竖排绘制）"
+        );
+    }
+
+    /// ✗ **调用点钉死**：提示锚点必须经朝向模型投影到主轴
+    ///   （同 `positioning_chain_projects_every_step_onto_the_main_axis`：只看生产区）。
+    ///   命中判定的换轴另有行为判据 `item_index_at_maps_cursor_onto_the_main_axis`，
+    ///   本函数补一条**委托钉**：行为判据在 `hovered_item_index` 被内联成写死轴向时
+    ///   也可能碰巧通过（用例只摆横排矩形），故源码必须仍委托 `item_index_at`。
+    ///
+    /// 可证伪（注入实测）：把 `item_rect_on_screen` 改回
+    ///   `Some((widget_x + r.left, r.right - r.left))`，对应断言立刻转红；
+    ///   把 `hovered_item_index` 内联成写死横排的命中循环 ⇒ 委托钉转红。
+    #[test]
+    fn hit_and_anchor_project_onto_the_main_axis() {
+        let src = include_str!("taskbar_widget.rs");
+        let split = src.find("\nmod tests {").expect("单测模块必须还在");
+        let prod = &src[..split];
+        assert!(
+            prod.contains("crate::taskbar_orientation::screen_main_anchor("),
+            "item_rect_on_screen 必须走 screen_main_anchor 投影"
+        );
+        assert!(
+            !prod.contains("Some((widget_x + r.left, r.right - r.left))"),
+            "✗ 不得再把锚点写死成横排 (x, width)"
+        );
+        assert!(
+            prod.contains("crate::taskbar_orientation::main_len(o, w, h) <= 1"),
+            "占位矩形判据必须判主轴长度（竖排占位是 (厚度, 1)）"
+        );
+        // 扁平化（去空白）后钉委托：换轴只许留在 `item_index_at` 里。
+        let flat: String = prod.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(
+            flat.contains("item_index_at(o,cursor,(wx,wy),&rects)"),
+            "hovered_item_index 必须委托 item_index_at（✗ 不得内联写死轴向）"
+        );
+    }
+
+    /// ✓ 命中判定**行为判据**：光标按朝向投影到主轴后再比区间。
+    ///
+    /// 判据：同一组客户区矩形，横排光标命中靠 x、竖排光标命中靠 y；
+    ///   在一条轴上命中，换到另一条轴必须落空（证明真的换了轴，而非只看文本）。
+    /// 可证伪（注入实测）：把 `item_index_at` 的换轴改成恒横排 ⇒ 竖排两段转红。
+    #[test]
+    fn item_index_at_maps_cursor_onto_the_main_axis() {
+        use crate::taskbar_orientation::Orientation;
+        use windows_sys::Win32::Foundation::RECT;
+        let rects = [
+            // 横排区间 [0, 40)；竖排区间 [100, 110)
+            RECT {
+                left: 0,
+                top: 100,
+                right: 40,
+                bottom: 110,
+            },
+            // 横排区间 [0, 10)；竖排区间 [200, 240)
+            RECT {
+                left: 0,
+                top: 200,
+                right: 10,
+                bottom: 240,
+            },
+        ];
+        // 横排：x = 30 命中第 0 个；同一光标的 y = 50 在竖排下不命中任何区间
+        assert_eq!(
+            super::item_index_at(Orientation::Horizontal, (30, 50), (0, 0), &rects),
+            0
+        );
+        assert_eq!(
+            super::item_index_at(Orientation::Vertical, (30, 50), (0, 0), &rects),
+            -1
+        );
+        // 竖排：y = 220 命中第 1 个；同一光标的 x = 300 在横排下落空
+        assert_eq!(
+            super::item_index_at(Orientation::Vertical, (300, 220), (0, 0), &rects),
+            1
+        );
+        assert_eq!(
+            super::item_index_at(Orientation::Horizontal, (300, 220), (0, 0), &rects),
+            -1
+        );
+        // 窗口原点参与换算：同一光标加偏移后仍命中同一条目
+        assert_eq!(
+            super::item_index_at(Orientation::Horizontal, (130, 50), (100, 0), &rects),
+            0
+        );
+    }
+
+    /// ✓ **竖排设备面板必须真的分派给竖排绘制**（原先的竖排 blank 兜底已被替换）。
+    ///
+    /// 判据：分派守卫与分派点**恰好一处**、竖排绘制入口存在且透传 `publish`、
+    ///   提交坐标经 `client_pos(Vertical, 主轴, 交叉轴)` 组装、交叉轴居中走 `cross_offset`。
+    /// 可证伪：把分派改回 `Painted::Committed(draw_blank(hwnd, m.pad_x * 2))` ⇒ 前两条转红；
+    ///   把守卫的 `==` 翻成 `!=` ⇒ 守卫那条转红；
+    ///   把 `place_widget_vertical` 的交叉轴改成写死的 `(thickness - h) / 2` ⇒ 最后一条转红。
+    #[test]
+    fn vertical_device_panel_dispatches_to_the_vertical_painter() {
+        let src = include_str!("taskbar_widget.rs");
+        let split = src.find("\nmod tests {").expect("单测模块必须还在");
+        let prod = &src[..split];
+        // 去掉全部空白再比：`cargo fmt` 的换行与尾逗号策略都不影响判据命中
+        let flat: String = prod.chars().filter(|c| !c.is_whitespace()).collect();
+        assert_eq!(
+            prod.matches("return draw_items_vertical(hwnd, items, publish);")
+                .count(),
+            1,
+            "竖排设备面板的分派点必须恰好一处（退回 blank 帧时这里命中 0 次）"
+        );
+        assert!(
+            flat.contains(
+                "fndraw_items_vertical(hwnd:*mutcore::ffi::c_void,items:&[WidgetItem],publish:bool"
+            ),
+            "竖排绘制入口必须存在，且透传 `publish`（尾逗号由 cargo fmt 决定，不在判据内）"
+        );
+        // ⚠ 守卫谓词与分派**连在一起**钉：`==` 翻成 `!=` 光看分派行命中不了
+        //   （另一处同形守卫在挂载时的占位尺寸里），故把「守卫 + 紧随的分派」整体去空白后比。
+        assert!(
+            flat.contains(concat!(
+                "ifcurrent_orientation()==crate::taskbar_orientation::Orientation::Vertical{",
+                "returndraw_items_vertical(hwnd,items,publish);"
+            )),
+            "竖排分派守卫必须是 `current_orientation() == Orientation::Vertical` 且紧随分派"
+        );
+        assert!(
+            flat.contains(
+                "client_pos(crate::taskbar_orientation::Orientation::Vertical,rel_main,cross_off"
+            ),
+            "竖排提交坐标必须经 client_pos 组装（主轴 → y、交叉轴 → x）"
+        );
+        assert!(
+            flat.contains("cross_offset(crate::taskbar_orientation::cross_len(o,tb_w,tb_h),m.h"),
+            "竖排交叉轴居中必须走 cross_offset（唯一实现点），✗ 不得在调用点重算"
+        );
+    }
+
+    /// ✓ **竖排音乐面板必须真的分派给竖排绘制，且出口语义正确**。
+    ///
+    /// 判据：分派守卫与分派点**恰好一处**；侧躺字体 escapement = **2700**
+    ///   （900 = 自下而上、墨顶被裁）；`publish = false` 的位图出口在**第一次
+    ///   `ffi::commit` 之前**且只允许一处；命中布局在**提交之后**才发布，且
+    ///   commit→publish 之间有 `if !ok` 提前返回（AGENTS.md「失败路径不得留下成功状态」）。
+    /// 可证伪（注入实测）：把分派改回 `draw_blank` ⇒ ① 转红；把守卫 `==` 翻成
+    ///   `!=` ⇒ ② 转红；把 2700 改回 900 ⇒ ③ 转红；把 `return Painted::Bitmap`
+    ///   挪到 `commit` 之后或删掉 ⇒ ④ 转红；把 `publish_music_layout` 挪到
+    ///   `commit` 之前 ⇒ ⑤ 转红；删掉 `if !ok` 守卫 ⇒ ⑥ 转红。
+    #[test]
+    fn vertical_music_panel_dispatches_to_the_vertical_painter() {
+        let src = include_str!("taskbar_widget.rs");
+        let split = src.find("\nmod tests {").expect("单测模块必须还在");
+        let prod = &src[..split];
+        // 去掉全部空白再比：`cargo fmt` 的换行与尾逗号策略都不影响判据命中
+        let flat: String = prod.chars().filter(|c| !c.is_whitespace()).collect();
+        // ① 分派点恰好一处（退回 blank 帧时这里命中 0 次）
+        assert_eq!(
+            prod.matches("return draw_music_vertical(hwnd, publish);")
+                .count(),
+            1,
+            "竖排音乐面板的分派点必须恰好一处"
+        );
+        // ② 守卫谓词与分派**连在一起**钉（`==` 翻成 `!=` 只看分派行命中不了）
+        assert!(
+            flat.contains(concat!(
+                "ifcurrent_orientation()==crate::taskbar_orientation::Orientation::Vertical{",
+                "returndraw_music_vertical(hwnd,publish);"
+            )),
+            "竖排分派守卫必须是 `current_orientation() == Orientation::Vertical` 且紧随分派"
+        );
+        // ③ 侧躺字体方向：2700 = 自上而下；900 是自下而上且墨顶被裁
+        assert!(
+            flat.contains("create_font_rotated(m_art.font,2700)"),
+            "侧躺字体必须用 2700（顺时针 90° = 自上而下），900 会让字形自下而上且顶部被裁"
+        );
+        // ④ 无提交出口必须在第一次 `ffi::commit` 之前，且本函数只允许一处
+        let fn_start = flat
+            .find("fndraw_music_vertical(")
+            .expect("竖排音乐绘制入口必须存在");
+        let commit_at = flat[fn_start..]
+            .find("ffi::commit(")
+            .map(|i| fn_start + i)
+            .expect("竖排音乐绘制必须经 ffi::commit 提交");
+        let bitmap_at = flat[fn_start..]
+            .find("returnPainted::Bitmap(dib,rel_main);")
+            .map(|i| fn_start + i)
+            .expect("✗ publish = false 必须把位图交还调用方");
+        assert!(
+            bitmap_at < commit_at,
+            "✗ 位图出口必须在第一次 commit 之前（一提交就等于「旧面板已换掉」）"
+        );
+        assert_eq!(
+            flat[fn_start..]
+                .matches("Painted::Bitmap(dib,rel_main)")
+                .count(),
+            1,
+            "竖排音乐绘制只允许一处位图出口"
+        );
+        // ⑤ 命中布局 / tooltip 只许在提交成功之后发布
+        let publish_at = flat[fn_start..]
+            .find("publish_music_layout(")
+            .map(|i| fn_start + i)
+            .expect("竖排音乐绘制必须发布命中布局");
+        assert!(
+            commit_at < publish_at,
+            "✗ 命中布局必须在提交成功之后才发布（失败路径不得留下成功状态）"
+        );
+        // ⑥ commit 与 publish 之间必须有失败守卫本身（只钉顺序拦不住「删掉守卫、
+        //   让发布段无条件执行」）；这一段里 `Committed(false)` 恰好一处。
+        let between = &flat[commit_at..publish_at];
+        assert!(
+            between.contains("if!ok{") && between.contains("returnPainted::Committed(false);"),
+            "✗ commit 失败必须经 `if !ok {{ return Painted::Committed(false) }}` 提前返回"
+        );
+        assert_eq!(
+            between.matches("Painted::Committed(false)").count(),
+            1,
+            "commit→publish 之间的失败守卫只允许一处"
+        );
+        // ⑦ 函数体（到下一个顶层 `fn` 为止）的失败出口恰好两条：建 DIB 失败（commit
+        //   之前）与提交失败（commit 之后）；多出第三条即「静默失败」新入口。
+        let fn_end = flat[fn_start..]
+            .find("fndraw_blank(")
+            .map(|i| fn_start + i)
+            .expect("竖排音乐绘制之后必须紧跟 draw_blank（结构边界）");
+        assert_eq!(
+            flat[fn_start..fn_end]
+                .matches("Painted::Committed(false)")
+                .count(),
+            2,
+            "竖排音乐绘制的失败出口只允许两条：建 DIB 失败 + 提交失败"
+        );
+    }
+
+    /// ✓ **空段闸**：切分不得产出空串段。
+    ///
+    /// 依据：`measure_text` / `render_text_mask` 对空 `&[u16]` 会拿悬垂哨兵指针
+    ///   去解引用 ⇒ 访问违例（进程直接消失，无 panic）。切分是唯一产出段的地方，
+    ///   故「无空段」必须在这里钉死，绘制侧不再逐段判空。
+    /// 可证伪：让 `split_vertical_text` 在空输入时也 push 一个 `Ascii("")` ⇒ 转红。
+    #[test]
+    fn vertical_text_skips_empty_segments_without_gdi() {
+        assert!(crate::taskbar_orientation::split_vertical_text("").is_empty());
+        for src in ["  ", "A B", "中", "A中B", "AB", "中AB中"] {
+            for seg in crate::taskbar_orientation::split_vertical_text(src) {
+                let t = match seg {
+                    crate::taskbar_orientation::TextSeg::Cjk(c) => c,
+                    crate::taskbar_orientation::TextSeg::Ascii(run) => run,
+                };
+                assert!(!t.is_empty(), "切分段不得为空串（源 {src:?}）");
+            }
+        }
+    }
+
+    /// ✓ **侧躺掩码必须真的被旋转**（`DrawTextW` 不兑现 `lfEscapement` 的机械判据）。
+    ///
+    /// 判据：同一串 `"AB"` 用 16px **旋转**字体渲染，紧凑掩码必须**高 > 宽**；
+    ///   横排渲染得到的是宽 > 高（下面第二段就是这条对照）。
+    /// 可证伪：`render_text_mask_rotated` 改回 `render_text_mask`、或字体不带
+    ///   escapement ⇒ 第一段立刻转红（不是「两边都一样」的假绿）。
+    /// 墨顶偏移必须落在一个字高内：`pad` 留得比 ascent 浅时偏移越界 = 笔画顶部被切。
+    #[test]
+    fn rotated_text_mask_is_taller_than_wide() {
+        use windows_sys::Win32::Graphics::Gdi::{
+            CreateCompatibleDC, DeleteDC, GetDC, ReleaseDC, SelectObject,
+        };
+        unsafe {
+            let screen = GetDC(std::ptr::null_mut());
+            let memdc = CreateCompatibleDC(screen);
+            ReleaseDC(std::ptr::null_mut(), screen);
+            assert!(!memdc.is_null(), "测试自身前提：DC 应当建得出来");
+            let font = super::ffi::create_font(16, false);
+            // 2700 = 自上而下（竖排的阅读序）；900 是自下而上，墨迹还会顶到掩码上边界
+            // 被裁 —— 取值依据见 `create_font_rotated` 的文档
+            let font_rot = super::ffi::create_font_rotated(16, 2700);
+            assert!(
+                !font.is_null() && !font_rot.is_null(),
+                "测试自身前提：字体应当建得出来"
+            );
+
+            let text: Vec<u16> = "AB".encode_utf16().collect();
+            let run_len = super::ffi::measure_text(memdc, font, &text);
+            assert!(run_len > 0, "测试自身前提：非空文本必须量出正长度");
+
+            // ① 侧躺：紧凑掩码必须高 > 宽，且墨顶偏移不越界
+            let (mask, w, h, ink_top) =
+                super::ffi::render_text_mask_rotated(16, run_len, font_rot, &text)
+                    .expect("16px 字体画 \"AB\" 必须有墨");
+            assert_eq!(
+                mask.len(),
+                (w * h * 4) as usize,
+                "紧凑掩码长度必须等于 w*h*4（否则裁切算错了）"
+            );
+            assert!(w > 0 && h > 0, "掩码尺寸必须为正");
+            assert!(
+                h > w,
+                "侧躺掩码必须高 > 宽（横排渲染会得到宽 > 高）—— 实得 {w}x{h}"
+            );
+            assert!(
+                ink_top.abs() <= 16,
+                "墨顶偏移不得超过一个字高（pad 不足会切掉笔画顶部）—— 实得 {ink_top}"
+            );
+
+            // ② 对照：同一串文字横排渲染必须宽 > 高（证明 ① 的 h > w 来自旋转，
+            //    而不是「这条路径永远瘦高」）
+            let horiz = super::ffi::render_text_mask(run_len + 8, 24, font, &text, false)
+                .expect("横排渲染必须有掩码");
+            assert!(
+                horiz.1 > horiz.2,
+                "横排掩码必须宽 > 高 —— 实得 {}x{}",
+                horiz.1,
+                horiz.2
+            );
+
+            let _ = SelectObject(memdc, std::ptr::null_mut());
+            super::ffi::destroy_font(font);
+            super::ffi::destroy_font(font_rot);
+            DeleteDC(memdc);
+        }
+    }
+
+    /// ✓ 任务栏矩形签名：相同矩形不算变化，尺寸 / 位置任一变化必须算。
+    ///
+    /// 可证伪：把 `taskbar_signature_changed` 改成恒 `false` ⇒ 第二、三条转红；
+    ///   改成恒 `true` ⇒ 第一条转红（每 2s 无谓重绘）。
+    #[test]
+    fn signature_change_ignores_identical_and_detects_size_change() {
+        let a = Some((0, 1380, 2560, 60));
+        assert!(!super::taskbar_signature_changed(a, a));
+        assert!(super::taskbar_signature_changed(
+            a,
+            Some((0, 1380, 2560, 61))
+        ));
+        assert!(super::taskbar_signature_changed(None, a));
+    }
+
+    /// 剥掉 `//` 行注释（双引号字符串内的 `//` 不算），供调用点钉死断言忽略注释噪声。
+    fn strip_line_comments(src: &str) -> String {
+        let mut out = String::with_capacity(src.len());
+        for line in src.lines() {
+            let mut in_str = false;
+            let mut escaped = false;
+            let mut chars = line.chars().peekable();
+            while let Some(c) = chars.next() {
+                if in_str {
+                    out.push(c);
+                    if escaped {
+                        escaped = false;
+                    } else if c == '\\' {
+                        escaped = true;
+                    } else if c == '"' {
+                        in_str = false;
+                    }
+                    continue;
+                }
+                if c == '"' {
+                    in_str = true;
+                    out.push(c);
+                } else if c == '/' && chars.peek() == Some(&'/') {
+                    break;
+                } else {
+                    out.push(c);
+                }
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    /// ✗ **调用点钉死**：`WM_APP_TASKBAR_MOVED` 分支必须同时含有
+    ///   `FORCE_REPAINT` 置位与 `mark_slot_stale()` 两条语句（缺一转红）。
+    ///
+    /// 依据：`mark_slot_stale` 自带「置 stale + 请求重绘」成对动作（判据见该函数），
+    ///   `FORCE_REPAINT` 只对取数刷新生效 ⇒ 两者效果独立、**不依赖先后**；
+    ///   钉死相邻顺序只为让「删一条」或「换位」必然转红，不代表运行时有顺序要求。
+    ///
+    /// 可证伪（注入实测）：删掉 `super::mark_slot_stale();` 或删掉
+    ///   `FORCE_REPAINT` 那一行 ⇒ 断言立刻转红。
+    #[test]
+    fn taskbar_moved_branch_forces_repaint_then_marks_slot_stale() {
+        let src = include_str!("taskbar_widget.rs");
+        let split = src.find("\nmod tests {").expect("单测模块必须还在");
+        let prod = &src[..split];
+        assert_eq!(
+            prod.matches("if msg == WM_APP_TASKBAR_MOVED {").count(),
+            1,
+            "朝向变化消息的处理分支必须恰好一处"
+        );
+        // 去掉注释与全部空白再比：行为中立的注释、`cargo fmt` 的换行都不参与判据
+        let flat: String = strip_line_comments(prod)
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        assert!(
+            flat.contains(concat!(
+                "ifmsg==WM_APP_TASKBAR_MOVED{",
+                "super::FORCE_REPAINT.store(true,std::sync::atomic::Ordering::Release);",
+                "super::mark_slot_stale();"
+            )),
+            "分支内必须含有「置 FORCE_REPAINT」与「mark_slot_stale」两条语句"
+        );
+    }
+
+    /// ✓ **横排音乐面板不得再内联逐像素合成**：三键与切换键都只调 `blit_premul_icon`，
+    ///   封面只调 `blit_cover_premul`（裁剪口径的唯一实现点在两处 helper 里）。
+    ///
+    /// ⚠ 为什么钉调用点：内联循环能画出**逐像素等价**的结果 ⇒ 任何像素级判据都失明；
+    ///   而「又多出一份裁剪口径」正是本类重构要防的回归。
+    /// 可证伪（注入实测）：把任意一处 helper 调用改回 `for xx in …` 手写循环
+    ///   ⇒ `let si =` / `let di =` 断言转红；删掉一处三键调用 ⇒ 计数由 2 变 1 转红。
+    #[test]
+    fn horizontal_music_painter_has_no_inline_pixel_loop() {
+        let src = include_str!("taskbar_widget.rs");
+        let start = src
+            .find("fn draw_music_render(")
+            .expect("横排音乐绘制函数必须还在");
+        let end = src[start..]
+            .find("\nfn ")
+            .map(|i| start + i)
+            .expect("绘制函数之后必须还有顶层函数");
+        let flat: String = strip_line_comments(&src[start..end])
+            .split_whitespace()
+            .collect();
+        assert!(
+            !flat.contains("letsi="),
+            "✗ 横排音乐面板不得再内联源像素下标（合成只走 blit_premul_icon / blit_cover_premul）"
+        );
+        assert!(
+            !flat.contains("letdi="),
+            "✗ 横排音乐面板不得再内联目标像素下标（越界截断只在两个 blit helper 里）"
+        );
+        assert!(
+            !flat.contains("blend_over("),
+            "✗ 合成必须只经两个 blit helper：调用点不得直接 blend_over"
+        );
+        assert!(
+            !flat.contains("ipx["),
+            "✗ 源像素遍历必须只经 blit_premul_icon"
+        );
+        assert_eq!(
+            flat.match_indices("blit_premul_icon(").count(),
+            2,
+            "三键循环体一处 + 切换键一处"
+        );
+        assert_eq!(
+            flat.match_indices("blit_cover_premul(").count(),
+            1,
+            "封面一处"
+        );
+    }
+
+    /// ✓ 两个 blit helper 的**合成语义**：source-over 叠加、按 `alpha_scale` 缩放、
+    ///   越界即丢（不 panic、不改缓冲区外）。
+    ///
+    /// 可证伪（注入实测）：把 `alpha_scale` 只作用到 alpha 而不缩放 RGB ⇒ 期望值对不上；
+    ///   把 `di < px.len()` 守卫删掉 ⇒ 负坐标用例越界 panic。
+    #[test]
+    fn blit_helpers_match_source_over_and_clip_out_of_bounds() {
+        // 4×4 透明缓冲；1×1 straight-alpha 图标（[128, 64, 0, 255]）
+        let src = [128u8, 64, 0, 255];
+        let mut px = vec![0u32; 16];
+        blit_premul_icon(&mut px, 4, &src, 1, 1, 2, 1, 1.0);
+        assert_eq!(
+            px[6],
+            (255 << 24) | (128 << 16) | (64 << 8),
+            "不透明图标原样落下"
+        );
+        // 半透明：a = round(127.5) = 128，RGB 同步乘 128/255
+        let mut px = vec![0u32; 16];
+        blit_premul_icon(&mut px, 4, &src, 1, 1, 0, 0, 0.5);
+        assert_eq!(px[0], (128 << 24) | (64 << 16) | (32 << 8));
+        // 完全透明（未 hover 的切换键）⇒ 一个像素都不写
+        let mut px = vec![0u32; 16];
+        blit_premul_icon(&mut px, 4, &src, 1, 1, 0, 0, 0.0);
+        assert_eq!(px, vec![0u32; 16]);
+        // 越界：右缘外一格什么都不画；负原点也不 panic（`di` 越界被丢弃）
+        let mut px = vec![0u32; 16];
+        blit_premul_icon(&mut px, 4, &src, 1, 1, 4, 0, 1.0);
+        assert_eq!(px, vec![0u32; 16], "整块落在右缘外 ⇒ 零写入");
+        let mut px = vec![0u32; 16];
+        blit_premul_icon(&mut px, 4, &src, 1, 1, -1, 0, 1.0);
+        assert_eq!(px, vec![0u32; 16], "负原点 ⇒ 该像素被丢弃");
+        // 负 x + 正 y：只靠 `di < len` 会绕回上一行 ⇒ helper 必须整块丢弃
+        let mut px = vec![0u32; 16];
+        blit_premul_icon(&mut px, 4, &src, 1, 1, -1, 1, 1.0);
+        assert_eq!(px, vec![0u32; 16], "负 x + 正 y 不得绕行写入");
+        let mut px = vec![0u32; 16];
+        blit_cover_premul(&mut px, 4, -1, 1, &[0u8, 0, 0, 255], 1, 1, 0, 1.0);
+        assert_eq!(px, vec![0u32; 16], "封面负 x + 正 y 同样不得绕行");
+
+        // 封面：32×32 预乘块，中心覆盖率 255、最外角为 0（与 `rounded_rect_coverage`
+        // 自身用例同尺寸，避免把「小圆角是否恰好覆盖角像素」也拖进这条判据）。
+        let cpx = [100u8, 50, 25, 255].repeat(1024);
+        let mut px = vec![0u32; 1024];
+        blit_cover_premul(&mut px, 32, 0, 0, &cpx, 32, 32, 4, 1.0);
+        assert_eq!(
+            px[16 * 32 + 16],
+            (255 << 24) | (100 << 16) | (50 << 8) | 25,
+            "中心 cov=255 ⇒ 与预乘源逐字节相同"
+        );
+        assert_eq!(px[0], 0, "最外角覆盖率 0 ⇒ 不写");
+        // 按压缩放：a = 128，三个颜色分量同步乘 128/255
+        let mut px = vec![0u32; 1024];
+        blit_cover_premul(&mut px, 32, 0, 0, &cpx, 32, 32, 4, 0.5);
+        assert_eq!(px[16 * 32 + 16], (128 << 24) | (50 << 16) | (25 << 8) | 12);
+        // 整块在底边外 ⇒ 零写入（`fit_width` 截短后可能出现）
+        let mut px = vec![0u32; 1024];
+        blit_cover_premul(&mut px, 32, 0, 32, &cpx, 32, 32, 4, 1.0);
+        assert_eq!(px, vec![0u32; 1024]);
+    }
+
+    /// ✓ 音乐 tooltip 的**三行契约**：曲名 / 艺人 / 音量恒三行，未在播放时首行占位、
+    ///   第二行留空；音量读不到也占一行（显示 `—`），行数不随匹配成败变。
+    ///
+    /// 可证伪（注入实测）：把 `None` 分支改成 `String::new()` ⇒ 行数由 3 变 2 转红；
+    ///   把标题分支写成「未在播放」也走 `title\nartist` ⇒ 未播放用例转红。
+    #[test]
+    fn music_tip_text_keeps_three_lines_in_both_states() {
+        let playing = super::music_tip_text("歌名", "歌手", Some(0.5), false);
+        assert_eq!(playing, "歌名\n歌手\n音量 50%");
+        // 精细调节：同一个小数点口径由 `format_volume_value` 决定（判据不重算格式）
+        let fine = super::music_tip_text("歌名", "歌手", Some(0.5), true);
+        assert!(fine.starts_with("歌名\n歌手\n音量 "), "第三行固定是音量");
+        assert_ne!(fine, playing, "精细调节必须改变音量的呈现口径");
+        // 未在播放：首行占位、第二行留空、第三行仍是音量
+        let idle = super::music_tip_text("", "", Some(0.5), false);
+        assert_eq!(idle, "未在播放\n\n音量 50%");
+        // 读不到会话音量：占位符同样占一行
+        let muted = super::music_tip_text("歌名", "歌手", None, false);
+        assert_eq!(muted, "歌名\n歌手\n音量 —");
+        assert_eq!(muted.lines().count(), 3, "行数不得随匹配成败变化");
     }
 }

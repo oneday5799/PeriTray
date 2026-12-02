@@ -293,6 +293,18 @@ pub fn get_config() -> Config {
     config::with_config(|c| c.clone())
 }
 
+/// 当前任务栏所在边（`bottom` / `top` / `left` / `right`），供设置页把「靠左/靠右」
+/// 文案改成「靠上/靠下」。
+///
+/// ✓ 同步命令允许：只做 `FindWindowW` + `GetWindowRect` + `GetSystemMetrics`，
+///   无文件 I/O、无 COM、无等待（口径见 `taskbar_widget::current_edge`）。
+/// ⚠ 查不到任务栏时由 `edge_of_rect` 的**显式分支**回落 `bottom`（零矩形会被判成
+///   `top`，故不能借道零矩形）⇒ 文案保持「靠左/靠右」（与旧行为一致）。
+#[tauri::command]
+pub fn get_taskbar_orientation() -> String {
+    crate::taskbar_widget::current_edge_name().to_string()
+}
+
 /// 启动期配置解析失败的原因（含备份路径）；`None` = 本次启动读取正常。
 /// 前端在页面加载后调用一次并提示用户——「设置突然全部恢复默认」必须被解释，
 /// 否则会被当成静默丢数据。

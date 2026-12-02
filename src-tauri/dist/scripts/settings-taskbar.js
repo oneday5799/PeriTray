@@ -206,6 +206,42 @@ function initTaskbarPositionCard() {
     config.taskbar_position = val;
     await saveConfig();
   });
+
+  // ✓ 六档的**文案**随任务栏朝向切换：竖排 / 顶部任务栏下「靠左/靠右」描述的是错的方向。
+  //    ✗ 只改显示文案，**不动** `data-value` —— 档位值必须与后端逐字一致（见 HTML 注释）。
+  // ⚠ 查询失败或未注入时保持「靠左/靠右」（旧行为）；后端取不到任务栏时按显式分支回落 `bottom`。
+  async function applyOrientationLabels() {
+    let edge = "bottom";
+    try {
+      edge = (await invoke("get_taskbar_orientation")) || "bottom";
+    } catch (_err) {
+      // 查询失败保持「靠左/靠右」文案（旧行为）
+    }
+    const vertical = edge === "left" || edge === "right";
+    const map = {
+      auto_left: vertical ? "自动靠上" : "自动靠左",
+      auto_right: vertical ? "自动靠下" : "自动靠右",
+      fixed_left: vertical ? "固定靠上" : "固定靠左",
+      fixed_center: "固定居中",
+      fixed_right: vertical ? "固定靠下" : "固定靠右",
+      drag: "手动拖拽",
+    };
+    const box = document.getElementById("combo-taskbar-position");
+    if (!box) return;
+    for (const item of box.querySelectorAll(".win-combo-item")) {
+      const span = item.querySelector(".win-combo-item-content");
+      if (span && map[item.dataset.value]) span.textContent = map[item.dataset.value];
+    }
+    // ✓ 收起态的文案在 `.win-combo-btn > .win-combo-content` 上，由 `bindComboBox`
+    //    在选中时从对应项的 `.win-combo-item-content` 拷贝 ⇒ 上面改完必须同步重写它。
+    const shown = box.querySelector(".win-combo-btn .win-combo-content");
+    const current = config.taskbar_position || "auto_right";
+    if (shown && map[current]) shown.textContent = map[current];
+  }
+  applyOrientationLabels();
+  // ✓ 设置窗再次聚焦时重查：用户可能刚在系统「个性化」里换了任务栏位置，
+  //    而页面不会因此重载 —— `focus` 是唯一不需要轮询的时机。
+  window.addEventListener("focus", applyOrientationLabels);
 }
 
 // 「任务栏内容缩放大小」下拉 → `config.taskbar_content_scale`（default / smaller）。

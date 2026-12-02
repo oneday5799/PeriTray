@@ -265,48 +265,63 @@ impl PartialEq for TipEntry {
 // 几何
 // ══════════════════════════════════════════════════════════════════════════
 
-/// ✓ 计算「气泡左上角该在哪」：**任务栏外侧**，横向对准第 `index` 个设备。
+/// ✓ 气泡相对**任务栏**的落位（**唯一实现点**）：横排上/下落在任务栏外侧，
+/// 竖排左/右落在屏幕内侧（右侧的任务栏 ⇒ 气泡在它左边）。
 ///
-/// ⚠ 这是**唯一**一处自己算 tooltip 几何的地方。
-/// ✗ 判任务栏方向**必须与屏幕中心比**，不能用 `tb_top > 某个魔数`：
-///   本机任务栏 `top=1380`，任何小于它的阈值都会判成「在上边」
-///   ⇒ 提示被放到**屏幕下方外**（真机实测 `y=1446`，出屏）。
+/// ✓ 锚点是**主轴** `(起点, 主轴长)`（即 `item_rect_on_screen_for` 的输出）：横排沿 x 居中、
+/// 竖排沿 y 居中 —— ✗ 调用点不得自行按横排拼锚点，竖排会把提示锚到屏幕边缘。
+///
+/// ✗ 判边只认传入的 `edge`，不得在此用 `tb_top > 魔数` 或宽高比二次推断
+/// （两套口径必然漂移，而判错的表现是「提示落在屏幕外、不报错」）。
+#[cfg(target_os = "windows")]
+pub fn tip_rect_geometry(
+    edge: crate::taskbar_orientation::TaskbarEdge,
+    tb: (i32, i32, i32, i32),
+    anchor: (i32, i32),
+    bubble: (i32, i32),
+    gap: i32,
+) -> RECT {
+    use crate::taskbar_orientation::TaskbarEdge;
+    let (tb_left, tb_top, tb_w, tb_h) = tb;
+    let (anchor_main, anchor_len) = anchor;
+    let (bw, bh) = bubble;
+    // 截断取整（向零）⇒ 居中最多偏 1px，换边时必须用**同一条**式子（镜像别另写）。
+    let (left, top) = match edge {
+        TaskbarEdge::Bottom => (anchor_main + (anchor_len - bw) / 2, tb_top - gap - bh),
+        TaskbarEdge::Top => (anchor_main + (anchor_len - bw) / 2, tb_top + tb_h + gap),
+        TaskbarEdge::Left => (tb_left + tb_w + gap, anchor_main + (anchor_len - bh) / 2),
+        TaskbarEdge::Right => (tb_left - gap - bw, anchor_main + (anchor_len - bh) / 2),
+    };
+    RECT {
+        left,
+        top,
+        right: left + bw,
+        bottom: top + bh,
+    }
+}
+
+/// 第 `index` 个设备的气泡矩形（屏幕坐标），已钳进屏幕。
+///
+/// ✓ 落位口径只有 [`tip_rect_geometry`] 一份；本函数只负责取三样输入
+/// （任务栏矩形 / 主轴锚点 / 所在边）并把结果夹进屏幕。
 #[cfg(target_os = "windows")]
 pub fn tip_rect_for(index: usize, bubble_w: i32, bubble_h: i32) -> Option<RECT> {
-    let (tb_left, tb_top, tb_w, tb_h) = crate::taskbar_widget::taskbar_rect_tuple()?;
+    let tb = crate::taskbar_widget::taskbar_rect_tuple()?;
     let gap = tip_px(TIP_TASKBAR_GAP_DIP);
-    let vertical = tb_w < tb_h; // 竖排任务栏
-                                // ✗ 锚点拿不到 ⇒ **返回 `None`（不显示）**，不许退化成「任务栏最左端」。
-                                // ✗ 不得回落成 `(tb_left, tb_w)`：那会让提示落在屏幕**左下角**：
-                                //   开发门控实测第一帧 `窗=(-12,1334)`——`item_rects` 还没发布时的典型表现。
-                                //   「一个位置错误但可见的提示」比「没有提示」更糟（它会闪一下再跳走）。
-    let (anchor_x, anchor_w) = crate::taskbar_widget::item_rect_on_screen(index)?;
-    let mut r = RECT {
-        left: 0,
-        top: 0,
-        right: 0,
-        bottom: 0,
-    };
-    if vertical {
-        // 竖排：提示放在其**左侧**（在竖排下干脆不显示，
-        // 这里给一个不越界的落位，好过什么都不做）。
-        r.left = tb_left - gap - bubble_w;
-        r.top = anchor_x + (anchor_w - bubble_h) / 2;
-        r.right = r.left + bubble_w;
-        r.bottom = r.top + bubble_h;
-    } else {
-        let (_, screen_h) = crate::taskbar_widget::screen_size();
-        let tb_center = tb_top + tb_h / 2;
-        let at_bottom = tb_center >= screen_h / 2;
-        r.left = anchor_x + (anchor_w - bubble_w) / 2;
-        if at_bottom {
-            r.top = tb_top - gap - bubble_h; // 任务栏在下 ⇒ 提示在其上方
-        } else {
-            r.top = tb_top + tb_h + gap; // 任务栏在上 ⇒ 提示在其下方
-        }
-        r.right = r.left + bubble_w;
-        r.bottom = r.top + bubble_h;
-    }
+    // ✓ 朝向与锚点都从**这一份**快照推导（`orientation_of(tb)` →
+    //   `item_rect_on_screen_for`）⇒ 全函数只读一次任务栏矩形。
+    // ✗ 锚点拿不到 ⇒ **返回 `None`（不显示）**，不许退化成「任务栏最左端」：
+    //   回落 `(tb_left, tb_w)` 会让提示落在屏幕**左下角**（开发门控实测第一帧
+    //   `窗=(-12,1334)`），「位置错但可见」比「没有提示」更糟（它闪一下再跳走）。
+    let o = crate::taskbar_orientation::orientation_of(tb.0, tb.1, tb.2, tb.3);
+    let anchor = crate::taskbar_widget::item_rect_on_screen_for(o, index)?;
+    // ✗ 边必须由**同一份矩形快照**分类：再调一次 `current_edge()` 会重读
+    //   `FindWindowW` + `GetWindowRect`，分类与落位可能用上两次不同的快照。
+    //   判据仍是「任务栏中心 vs 屏幕中心」，与分辨率、魔数无关（本机 `tb_top = 1380`，
+    //   写死阈值会把底部任务栏判成顶部）。
+    let edge =
+        crate::taskbar_orientation::edge_of_rect(Some(tb), crate::taskbar_widget::screen_size());
+    let mut r = tip_rect_geometry(edge, tb, anchor, (bubble_w, bubble_h), gap);
     clamp_to_screen(&mut r);
     Some(r)
 }
@@ -1396,40 +1411,98 @@ mod tests {
     /// 口径 = 「任务栏中心 vs 屏幕中心」⇒ 与分辨率、与魔数都无关。
     #[test]
     fn at_bottom_taskbar_places_above_not_below() {
-        // 复刻本机真实几何：2560×1440，任务栏 (0,1380,2560,60)
+        use crate::taskbar_orientation::{edge_of, TaskbarEdge};
         let (screen_w, screen_h) = (2560, 1440);
-        let (tb_left, tb_top, tb_w, tb_h) = (0, 1380, 2560, 60);
-        let tb_center = tb_top + tb_h / 2;
-        let at_bottom = tb_center >= screen_h / 2;
-        assert!(at_bottom, "任务栏中心必须判为「在下方」");
-        // 气泡高 24、间隙 6 DIP（缩放 1.0 时 = 6px）
-        let r = tb_top - 6 - 24;
-        assert_eq!(r, 1350);
+        let tb = (0, 1380, 2560, 60);
+        assert_eq!(
+            edge_of(tb.0, tb.1, tb.2, tb.3, screen_w, screen_h),
+            TaskbarEdge::Bottom
+        );
+        // 气泡高 24、间隙 6px 是测试用任意值（生产 `TIP_TASKBAR_GAP_DIP` = 16 DIP）
+        let g = tip_rect_geometry(TaskbarEdge::Bottom, tb, (1100, 100), (200, 24), 6);
+        assert_eq!(g.top, 1350);
         assert!(
-            r + 24 <= tb_top,
+            g.bottom <= tb.1,
             "提示底边必须**不越过**任务栏顶边，否则又是「压在任务栏上」"
         );
-        assert!(r > 0, "提示不能被顶出屏幕上缘");
-        let _ = (screen_w, tb_left, tb_w);
+        assert!(g.top > 0, "提示不能被顶出屏幕上缘");
     }
 
     /// 顶部任务栏：提示必须落在**下方**（不是上方）。
     #[test]
     fn at_top_taskbar_places_below() {
-        let screen_h = 1440;
-        let (tb_top, tb_h) = (0, 60);
-        let at_bottom = (tb_top + tb_h / 2) >= screen_h / 2;
-        assert!(!at_bottom);
-        assert_eq!(tb_top + tb_h + 6, 66, "提示顶边 = 任务栏底边 + 间隙");
+        use crate::taskbar_orientation::{edge_of, TaskbarEdge};
+        let tb = (0, 0, 2560, 60);
+        assert_eq!(
+            edge_of(tb.0, tb.1, tb.2, tb.3, 2560, 1440),
+            TaskbarEdge::Top
+        );
+        let g = tip_rect_geometry(TaskbarEdge::Top, tb, (1100, 100), (200, 24), 6);
+        assert_eq!(g.top, 66, "提示顶边 = 任务栏底边 + 间隙");
     }
 
-    /// 竖排任务栏（宽 < 高）必须走「左侧」分支。
+    /// ✓ 四边落位的**精确**坐标（主轴居中 + 一律落在屏幕内侧）。
+    ///
+    /// ✗ 竖排不得再沿「任务栏左侧」摆：右侧任务栏那样摆会压住托盘。
+    /// 可证伪：把 `Left` / `Right` 两臂互换，或竖排仍用横排式子 ⇒ 前两条断言转红。
     #[test]
-    fn vertical_taskbar_is_detected_by_aspect() {
-        let horizontal = (2560, 60);
-        let vertical = (60, 2560);
-        assert!(horizontal.0 > horizontal.1);
-        assert!(vertical.0 < vertical.1);
+    fn tip_goes_to_the_screen_side_for_vertical_taskbars() {
+        use crate::taskbar_orientation::TaskbarEdge;
+        // 竖排左：气泡在任务栏**右侧**（屏幕内侧），主轴纵向居中
+        let tb = (0, 0, 48, 1440);
+        let g = tip_rect_geometry(TaskbarEdge::Left, tb, (400, 100), (200, 60), 8);
+        assert_eq!(g.left, 48 + 8);
+        assert_eq!(g.top, 420);
+        assert_eq!((g.right, g.bottom), (g.left + 200, g.top + 60));
+        // 竖排右：气泡在任务栏**左侧**（屏幕内侧）
+        let g = tip_rect_geometry(
+            TaskbarEdge::Right,
+            (2512, 0, 48, 1440),
+            (400, 100),
+            (200, 60),
+            8,
+        );
+        assert_eq!(g.right, 2512 - 8);
+        assert_eq!(g.left, 2512 - 8 - 200);
+        assert_eq!(g.top, 420);
+    }
+
+    /// ✓ 横排两档的落位同样由 `tip_rect_geometry` 唯一决定（底部在上方、顶部在下方）。
+    ///
+    /// 可证伪：把 `Bottom` 臂换成 `tb_top + tb_h + gap`（照抄 Top）⇒ 断言转红。
+    #[test]
+    fn tip_rect_geometry_handles_bottom_and_top() {
+        use crate::taskbar_orientation::TaskbarEdge;
+        // 底部任务栏：气泡底边 = 任务栏顶边 - gap
+        let g = tip_rect_geometry(
+            TaskbarEdge::Bottom,
+            (0, 1380, 2560, 60),
+            (1100, 100),
+            (200, 60),
+            8,
+        );
+        assert_eq!(g.top, 1380 - 8 - 60); // 1312
+        assert_eq!(g.left, 1050);
+        assert_eq!((g.right, g.bottom), (1250, 1372));
+        // 顶部任务栏：气泡顶边 = 任务栏底边 + gap
+        let g = tip_rect_geometry(
+            TaskbarEdge::Top,
+            (0, 0, 2560, 60),
+            (1100, 100),
+            (200, 60),
+            8,
+        );
+        assert_eq!(g.top, 60 + 8);
+        assert_eq!(g.left, 1050);
+    }
+
+    /// ✓ 竖排任务栏（宽 < 高）必须**判为 Left 边**（落位再按边选内侧）。
+    #[test]
+    fn vertical_taskbar_is_classified_as_left() {
+        use crate::taskbar_orientation::{edge_of, orientation_of, Orientation, TaskbarEdge};
+        assert_eq!(orientation_of(0, 1380, 2560, 60), Orientation::Horizontal);
+        assert_eq!(orientation_of(0, 0, 60, 2560), Orientation::Vertical);
+        assert_eq!(edge_of(0, 0, 60, 2560, 2560, 1440), TaskbarEdge::Left);
     }
 
     /// ✓ `box_blur` 必须是**保守**的：模糊后总能量不得增加、峰值必须下降。
