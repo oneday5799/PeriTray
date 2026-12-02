@@ -798,10 +798,10 @@ function renderAudioSessions() {
 }
 
 function buildSessionTooltipText(session) {
-  let t = session.name;
-  if (session.outputDevice) t += `\n输出设备：${deviceDisplayName(session.outputDevice)}`;
-  if (session.inputDevice) t += `\n输入设备：${deviceDisplayName(session.inputDevice)}`;
-  return t;
+  let tipText = session.name;
+  if (session.outputDevice) tipText += `\n输出设备：${deviceDisplayName(session.outputDevice)}`;
+  if (session.inputDevice) tipText += `\n输入设备：${deviceDisplayName(session.inputDevice)}`;
+  return tipText;
 }
 
 function createAudioSessionCard(session) {

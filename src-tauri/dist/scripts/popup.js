@@ -269,9 +269,9 @@ document.querySelectorAll(".win-nav-item").forEach(tab => {
     const oldIndex = currentTabIndex;
     // 同步更新，避免 await 加载期间再次点击时以旧值重复触发切换
     currentTabIndex = newIndex;
-    document.querySelectorAll(".win-nav-item").forEach(t => {
-      t.classList.remove("active");
-      t.setAttribute("aria-selected", "false");
+    document.querySelectorAll(".win-nav-item").forEach(item => {
+      item.classList.remove("active");
+      item.setAttribute("aria-selected", "false");
     });
     tab.classList.add("active");
     tab.setAttribute("aria-selected", "true");

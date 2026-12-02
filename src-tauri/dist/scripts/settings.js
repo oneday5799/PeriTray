@@ -317,10 +317,10 @@ function initNavigation() {
       const oldIndex = currentTabIndex;
 
       // Update nav item states
-      navItems.forEach(t => {
-        t.classList.remove("is-selected");
-        t.setAttribute("aria-selected", "false");
-        t.setAttribute("tabindex", "-1");
+      navItems.forEach(item => {
+        item.classList.remove("is-selected");
+        item.setAttribute("aria-selected", "false");
+        item.setAttribute("tabindex", "-1");
       });
       tab.classList.add("is-selected");
       tab.setAttribute("aria-selected", "true");
@@ -735,9 +735,9 @@ async function init() {
   // 无条件放行导航（配置加载失败也必须可操作），并补执行就绪前的待处理切换
   settingsNavReady = true;
   if (pendingNavTab) {
-    const t = pendingNavTab;
+    const pendingTab = pendingNavTab;
     pendingNavTab = null;
-    t.click();
+    pendingTab.click();
   }
 }
 
