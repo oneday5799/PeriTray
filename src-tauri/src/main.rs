@@ -17,6 +17,7 @@ mod dedup;
 mod device;
 mod device_data;
 mod device_identity;
+mod i18n;
 #[cfg(target_os = "windows")]
 mod media_activate;
 mod popup;
@@ -798,8 +799,19 @@ fn main() {
         wait_process_exit(old_pid, 3000);
     }
 
+    // ✓ 先预热系统语言缓存再碰配置：`normalize_config` 在 CONFIG 锁内调
+    //   `default_language()`，缓存若未热，首个调用者就在锁内做 FFI（架构纪律 1）。
+    i18n::system_default();
+
     // 先初始化配置（panic hook 和日志都依赖配置）
     config::init_config();
+
+    // ✓ 界面语言必须在 setup_tray 之前注入：托盘菜单文案在 setup 里读 `i18n::current()`。
+    // ⚠ 加载路径已把非法值归一化掉，`unwrap_or_else` 分支是不可达兜底。
+    i18n::set(
+        config::with_config(|c| i18n::Locale::parse(&c.language))
+            .unwrap_or_else(i18n::system_default),
+    );
 
     if let Some(old_pid) = watchdog_restart {
         standard_log!("[watchdog] restart mode, waited old pid={} exit", old_pid);
@@ -891,6 +903,7 @@ fn main() {
             commands::get_pinned_taskbar_list,
             commands::toggle_taskbar_device_pin,
             commands::get_config,
+            commands::get_locale_pack,
             commands::get_taskbar_orientation,
             commands::get_config_load_error,
             commands::get_shortcut_register_failed,

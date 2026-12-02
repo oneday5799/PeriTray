@@ -482,6 +482,12 @@ pub struct Config {
     pub shortcut_switch_notify: bool,
     #[serde(default = "default_theme_mode")]
     pub theme_mode: String,
+    /// 界面语言：`i18n::locale_codes()` 之一。
+    ///
+    /// ⚠ 具名 helper：真实默认值来自**系统区域**而不是常量，
+    ///   裸 `#[serde(default)]` 会得到空串 ⇒ 回落链把整个界面渲染成 key。
+    #[serde(default = "default_language")]
+    pub language: String,
     #[serde(default = "default_window_material")]
     pub window_material: String,
     #[serde(default)]
@@ -515,6 +521,12 @@ fn default_popup_size() -> String {
 fn default_theme_mode() -> String {
     "follow_system".to_string()
 }
+/// `language` 的 serde 默认值：系统区域判定，走 `i18n::system_default()`
+/// 的进程内缓存（解析一次、锁内纯读）。首启解析成具体值后即落盘，
+/// 此后系统语言变化不再影响应用（✗ 不做「跟随系统」动态档）。
+fn default_language() -> String {
+    crate::i18n::system_default().as_str().to_string()
+}
 fn default_window_material() -> String {
     "default".to_string()
 }
@@ -536,6 +548,9 @@ const VALID_LOG_LEVELS: &[&str] = &["off", "standard", "verbose"];
 const VALID_POPUP_TABS: &[&str] = &["devices", "volume"];
 const VALID_POPUP_SIZES: &[&str] = &["small", "default", "large"];
 const VALID_THEME_MODES: &[&str] = &["follow_system", "light", "dark"];
+/// ✓ 由 `i18n::locale_codes()` 派生（const 同源）。
+/// ✗ 手写第二份清单必漂。
+const VALID_LANGUAGES: [&str; 2] = crate::i18n::locale_codes();
 // ✗ 必须覆盖前端材质下拉的全部 `data-value`（settings.html win-combo-item 四项）；
 //   漏项不会报错，而是每次写入都被归一化静默回退成 default ⇒ 该档位永远存不住。
 const VALID_WINDOW_MATERIALS: &[&str] = &["default", "recommended", "acrylic", "mica"];
@@ -998,7 +1013,9 @@ pub fn migrate_taskbar_drag(text: &str, c: &mut Config) -> bool {
 /// **为什么是「归一化」而不是「报错」**：这些值来自用户可直接编辑的 `config.toml`。
 /// 报错会让一个字段牵连整份配置（那条不可逆路径），归一化则只影响该字段本身。
 ///
-/// 纯函数：不读全局状态、不持锁、不做 I/O ⇒ 可被加载路径与写入路径复用，也便于单测。
+/// 内存归一函数：不持锁、不做 I/O ⇒ 可被加载路径与写入路径复用，也便于单测。
+/// ⚠ 「不读全局状态」对 `language` 一条是例外：`default_language()` 读的是
+///   `i18n` 的进程内 `OnceLock` 缓存（纯内存读，不在锁内做 FFI）。
 /// 返回 `true` 表示至少有一个字段被替换。
 fn normalize_config(config: &mut Config) -> bool {
     let mut changed = false;
@@ -1007,6 +1024,9 @@ fn normalize_config(config: &mut Config) -> bool {
     changed |= normalize_choice(&mut config.default_popup_tab, VALID_POPUP_TABS, "devices");
     changed |= normalize_choice(&mut config.popup_size, VALID_POPUP_SIZES, "default");
     changed |= normalize_choice(&mut config.theme_mode, VALID_THEME_MODES, "follow_system");
+    // ⚠ 回落对象是 default_language()（系统区域）而不是常量 "zh-CN"：
+    //   非法值用户应与首启用户拿同一默认。
+    changed |= normalize_choice(&mut config.language, &VALID_LANGUAGES, &default_language());
     changed |= normalize_choice(
         &mut config.window_material,
         VALID_WINDOW_MATERIALS,
@@ -1097,6 +1117,7 @@ impl Default for Config {
             enable_device_shortcut_cycle: false,
             shortcut_switch_notify: false,
             theme_mode: default_theme_mode(),
+            language: default_language(),
             window_material: default_window_material(),
             low_battery_notify: false,
             low_battery_devices: vec![],
@@ -1594,6 +1615,7 @@ macro_rules! for_each_config_field {
             enable_device_shortcut_cycle,
             shortcut_switch_notify,
             theme_mode,
+            language,
             window_material,
             low_battery_notify,
             low_battery_devices,
@@ -2060,6 +2082,41 @@ mod tests {
         assert_eq!(cfg.popup_size, "default", "非法尺寸档位应回退默认值");
         assert_eq!(cfg.log_level, "verbose", "合法字段不得被改动");
         assert!(cfg.auto_start, "合法字段不得被改动");
+    }
+
+    /// `language` 的归一化必须接进加载路径，且回落对象是**系统区域默认**
+    /// 而不是写死 `"zh-CN"`（本机中文系统下两者同值，判据钉在「非法值不得留存」
+    /// 与「与 `default_language()` 同源」这两条可机械复核的事实上）。
+    ///
+    /// 可证伪：删掉 `normalize_config` 里的 language 行 ⇒ `fr-FR` 原样留在内存，转红。
+    #[test]
+    fn load_path_normalizes_invalid_language() {
+        let (cfg, normalized) =
+            parse_config_text("language = \"fr-FR\"\n").expect("非法语言值不得让整份配置解析失败");
+        assert!(normalized, "非法语言值应触发归一化");
+        assert_eq!(
+            cfg.language,
+            super::default_language(),
+            "非法语言必须回落到系统区域默认值"
+        );
+
+        // 合法值不得被改动
+        let (kept, normalized) =
+            parse_config_text("language = \"en-US\"\n").expect("合法语言值必须能解析");
+        assert_eq!(kept.language, "en-US");
+        assert!(!normalized, "合法语言值不得报告归一化");
+    }
+
+    /// serde 默认值与 `i18n::system_default()` 必须同源：两处各调一次系统解析
+    /// 就会漂移。⚠ 本用例只钉「同源」；「解析只发生一次、锁内零 FFI」由
+    /// `system_default` 的 `OnceLock` 结构 + 评审保证，未单测覆盖。
+    #[test]
+    fn default_language_shares_source_with_system_default() {
+        assert_eq!(
+            super::default_language(),
+            crate::i18n::system_default().as_str(),
+            "serde 默认值必须与 i18n 系统语言同源"
+        );
     }
 
     /// **写入路径**必须「先归一化、后序列化」。

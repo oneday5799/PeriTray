@@ -293,6 +293,35 @@ pub fn get_config() -> Config {
     config::with_config(|c| c.clone())
 }
 
+/// `get_locale_pack` 的返回载荷：语言码 + 该语言包解析后的 JSON。
+#[derive(serde::Serialize)]
+pub struct LocalePack {
+    pub locale: String,
+    pub strings: serde_json::Value,
+}
+
+/// 前端取当前语言包：语言码 + 包内容（前端据此判漂移）。
+///
+/// ✓ 同步命令允许：`raw_pack` 是编译期内嵌的静态串，本命令只做一次 `from_str`
+///   解析，纯内存读（口径见本文件头部的命令线程模型注释）。
+#[tauri::command]
+pub fn get_locale_pack() -> LocalePack {
+    let locale = crate::i18n::current();
+    // ✗ 解析失败不得静默退 Null：包是编译期内嵌的，走到这里只剩「发布件损坏」
+    //   一条路径，先落一条日志再退，否则前端整屏 key 而日志无痕。
+    let strings = match serde_json::from_str(crate::i18n::raw_pack(locale)) {
+        Ok(v) => v,
+        Err(e) => {
+            crate::standard_log!("[i18n] get_locale_pack 包解析失败，退回 Null：{}", e);
+            serde_json::Value::Null
+        }
+    };
+    LocalePack {
+        locale: locale.as_str().to_string(),
+        strings,
+    }
+}
+
 /// 当前任务栏所在边（`bottom` / `top` / `left` / `right`），供设置页把「靠左/靠右」
 /// 文案改成「靠上/靠下」。
 ///

@@ -65,6 +65,9 @@ src-tauri/src/commands.rs	fn devices_for_taskbar	✗	1
 src-tauri/src/commands.rs	fn devices_for_taskbar_within	✓	1
 src-tauri/src/commands.rs	fn devices_for_taskbar_within	✗	2
 src-tauri/src/commands.rs	fn forced_refresh_ignores_a_perfectly_fresh_cache	✗	1
+src-tauri/src/commands.rs	fn get_config	✓	1
+src-tauri/src/commands.rs	fn get_locale_pack	✓	1
+src-tauri/src/commands.rs	fn get_locale_pack	✗	1
 src-tauri/src/commands.rs	fn get_pinned_taskbar_list	✓	1
 src-tauri/src/commands.rs	fn get_pinned_taskbar_list	✗	1
 src-tauri/src/commands.rs	fn get_taskbar_devices	✓	1
@@ -85,6 +88,8 @@ src-tauri/src/commands.rs	fn toggle_pinned_taskbar_device	✗	2
 src-tauri/src/commands.rs	fn toggle_taskbar_device_pin	✓	3
 src-tauri/src/commands.rs	fn toggle_taskbar_device_pin	✗	1
 src-tauri/src/commands.rs	fn ttl_decides_between_cache_and_live_query	✓	1
+src-tauri/src/config.rs	const VALID_LANGUAGES	✗	1
+src-tauri/src/config.rs	const VALID_THEME_MODES	✓	1
 src-tauri/src/config.rs	const VALID_THEME_MODES	✗	1
 src-tauri/src/config.rs	fn apply_device_rename	✓	2
 src-tauri/src/config.rs	fn apply_device_rename	✗	2
@@ -99,6 +104,7 @@ src-tauri/src/config.rs	fn blank_alias_does_not_shadow_a_valid_one	✓	1
 src-tauri/src/config.rs	fn cfg_with_pins	✓	1
 src-tauri/src/config.rs	fn clamp_display_name	✗	2
 src-tauri/src/config.rs	fn clamp_display_name_counts_chars_not_bytes	✓	1
+src-tauri/src/config.rs	fn default_theme_mode	✗	1
 src-tauri/src/config.rs	fn deserialize	✗	2
 src-tauri/src/config.rs	fn device_type_and_conn_kind_overrides_roundtrip	✓	1
 src-tauri/src/config.rs	fn fold_pinned_alias_becomes_a_global_device_name	✗	2
@@ -203,9 +209,20 @@ src-tauri/src/device_identity.rs	fn resolved_display_name	✗	3
 src-tauri/src/device_identity.rs	fn selectable_devices_keep_entries_without_any_data	✗	1
 src-tauri/src/device_identity.rs	fn set_phone	✗	1
 src-tauri/src/device.rs	fn wireless_24g_kind_accepts_driver_type_literals	✗	1
+src-tauri/src/i18n.rs	<file>	✓	1
+src-tauri/src/i18n.rs	<file>	✗	2
+src-tauri/src/i18n.rs	fn load	✓	1
+src-tauri/src/i18n.rs	fn load	✗	2
+src-tauri/src/i18n.rs	fn locale_codes	✓	1
+src-tauri/src/i18n.rs	fn locale_codes	✗	1
+src-tauri/src/i18n.rs	fn lookup_in	✓	1
+src-tauri/src/i18n.rs	fn lookup_in	✗	1
+src-tauri/src/i18n.rs	fn set	✓	1
+src-tauri/src/i18n.rs	fn t_in	✗	1
 src-tauri/src/main.rs	const EVENT_LOOP_TICK	✗	1
 src-tauri/src/main.rs	fn handle_window_event	✗	1
 src-tauri/src/main.rs	fn install_panic_hook	✗	1
+src-tauri/src/main.rs	fn main	✓	2
 src-tauri/src/main.rs	fn main	✗	3
 src-tauri/src/main.rs	fn make_panic_hook	✗	1
 src-tauri/src/main.rs	fn spawn_dev_open_settings	✓	1
