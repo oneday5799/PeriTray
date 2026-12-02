@@ -852,8 +852,8 @@ fn on_connect(m: &mut Machine, rx: &Receiver<Msg>, id: String, name_hint: Option
     }
     // ✗ 连接路径不得回查枚举取名（控制器线程会多一次整表 COM 枚举）：
     // 名字用前端现成 hint，仅启动恢复路径无 hint 时才回查。
-    // ⚠ 兜底名「设备」是通用标签、不是错误文案 ⇒ 本轮不建 `error.*` 键，
-    //   归通用标签键（Task 11 一并收）。
+    // ⚠ 兜底名「设备」是通用标签、不是错误文案 ⇒ 不建 `error.*` 键，
+    //   留待归入通用标签键命名空间。
     let name = name_hint
         .filter(|s| !s.is_empty())
         .or_else(|| device_name_by_id(&id))

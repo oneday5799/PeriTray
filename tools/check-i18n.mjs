@@ -541,7 +541,7 @@ function checkRefs(cfg, packs, errors) {
     if (!patterns.length) continue;
     const mask = kind === "rs" ? testModMask(lines) : null;
     // ✓ 必须整文件匹配再回推行号：`\s` 含换行，逐行 `matchAll` 永远够不到 `i18n::tf(` 与
-    //   `"` 之间的换行，跨行写法的键因此脱离防线（实测 Task 6 新增 70 枚键里有 16 枚够不到）。
+    //   `"` 之间的换行，跨行写法的键因此脱离防线（改前实测：一批 70 枚新增键里 16 枚够不到）。
     //   ✗ 报错定位不得退化成只有文件名——判据 5 的可执行性靠行号。
     const src = lines.join("\n");
     const starts = lineStarts(lines);
@@ -914,7 +914,7 @@ const SAMPLES = [
   },
   {
     // ✓ 跨行写法必须计入引用：`\s` 含换行，旧口径逐行 `matchAll` 够不到 `i18n::tf(` 与
-    //   `"` 之间的换行 ⇒ 这一形态的键曾经完全脱离判据 5（实测 Task 6 新增 70 枚里占 16 枚）。
+    //   `"` 之间的换行 ⇒ 这一形态的键曾完全脱离判据 5（改前实测 70 枚新增键里占 16 枚）。
     //   样本在修复前必须漏红（报 ANCHOR MISS），修复后才转红——这就是本次改动的可证伪点。
     name: "S15 rs 跨行 i18n::tf() 引用缺键",
     files: () => {
