@@ -7,7 +7,10 @@ const I18N = { locale: "zh-CN", strings: null, loaded: false };
 async function i18nLoad(force = false) {
   if (I18N.loaded && !force) return true;
   const invoke = typeof getInvoke === "function" ? getInvoke() : null;
-  if (!invoke) return false; // 浏览器直开（无 Tauri 运行时）：保持 HTML 原文，不阻塞渲染
+  if (!invoke) {
+    console.warn("[i18n] no invoke available: pack not loaded, HTML keeps its original text");
+    return false; // 浏览器直开（无 Tauri 运行时）：保持 HTML 原文，不阻塞渲染
+  }
   try {
     const pack = await invoke("get_locale_pack");
     if (pack && pack.strings && typeof pack.strings === "object") {
@@ -15,6 +18,8 @@ async function i18nLoad(force = false) {
       I18N.strings = pack.strings;
       I18N.loaded = true;
       document.documentElement.setAttribute("lang", I18N.locale);
+    } else {
+      console.warn("[i18n] get_locale_pack returned no usable pack:", pack);
     }
   } catch (e) {
     console.error("i18n pack load failed:", e);
