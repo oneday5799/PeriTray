@@ -19,7 +19,7 @@ src-tauri/dist/settings.html	149
 src-tauri/dist/styles/base.css	0
 src-tauri/dist/styles/popup.css	0
 src-tauri/dist/styles/settings.css	0
-src-tauri/src/a2dp_sink.rs	54
+src-tauri/src/a2dp_sink.rs	1
 src-tauri/src/app_icon.rs	0
 src-tauri/src/audio.rs	2
 src-tauri/src/audio_notify.rs	0

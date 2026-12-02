@@ -34,6 +34,7 @@
 
 #![cfg(target_os = "windows")]
 
+use crate::i18n;
 use crate::state::lock_unpoisoned;
 use crate::{standard_log, verbose_log};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -103,9 +104,9 @@ pub struct A2dpStatus {
     pub device_name: String,
     /// 当前目标设备的 12 位十六进制小写 MAC（id 提取失败为空串）
     pub device_mac: String,
-    /// 一句话状态（直接展示）
+    /// 一句话状态（直接展示；由快照的语言键在出口出串，见 `RawStatus::localized`）
     pub detail: String,
-    /// 可操作提示（可为空）
+    /// 可操作提示（可为空；出串口径同 `detail`）
     pub hint: String,
     /// 当前是第几次自动重试（非退避态为 0）
     pub attempt: u32,
@@ -123,21 +124,116 @@ pub struct A2dpDevice {
 
 // ── 模块级共享状态 ──────────────────────────────────────────────────────
 
+/// 一条「待出串」的界面文本：语言键 + 出串参数。
+/// ✗ 快照里只许存键、不许存成品文本：写一次就再无重述的状态（失败转待机、
+/// 不支持态）一旦存了成品文本，切语言后会永久停在旧语言 —— 出串收在
+/// `RawStatus::localized` 这一处。
+/// `key = ""`（`NO_TEXT`）= 该状态没有这条文本 ⇒ 线上字段为空串。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TextSlot {
+    key: &'static str,
+    detail: SlotDetail,
+}
+
+/// `{detail}` 参数的两种来源。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SlotDetail {
+    /// 技术诊断原文（WinRT 错误串 / 失败码），本身与语言无关 ⇒ 原样进占位符
+    Raw(String),
+    /// 需要跟着外层一起出串的嵌套文本。
+    /// ✗ 不得在写入点先出成成品 —— 那会把写入那一刻的语言钉进外层参数
+    Key(&'static str),
+}
+
+/// 空槽位。✓ 必须是 `const` 而不是 `Default` 实现：`SNAPSHOT` 的静态初值要求
+/// 构造式能在 const 上下文求值。
+const NO_TEXT: TextSlot = TextSlot {
+    key: "",
+    detail: SlotDetail::Raw(String::new()),
+};
+
+impl TextSlot {
+    /// 无占位符的键（`{attempt}` 由快照字段供，值里没有它时多余实参无害）
+    fn plain(key: &'static str) -> Self {
+        Self {
+            key,
+            detail: SlotDetail::Raw(String::new()),
+        }
+    }
+
+    /// `{detail}` = 调用点当场拿到的诊断值
+    fn with(key: &'static str, detail: SlotDetail) -> Self {
+        Self { key, detail }
+    }
+
+    /// 单槽出串（唯一实现点，见 `RawStatus::localized`）。
+    /// 依据：`i18n::tf` 只替换值里出现过的具名占位符 ⇒ 两个参数恒一并给出。
+    fn text(&self, attempt: u32) -> String {
+        if self.key.is_empty() {
+            return String::new();
+        }
+        let detail = match &self.detail {
+            SlotDetail::Raw(s) => s.clone(),
+            SlotDetail::Key(k) => i18n::t(k),
+        };
+        i18n::tf(
+            self.key,
+            &[("attempt", &attempt.to_string()), ("detail", &detail)],
+        )
+    }
+}
+
+/// 私有快照：与线上 `A2dpStatus` 逐字段同构，唯一差别是 detail/hint 存键。
+/// ✗ 不得直接序列化本类型下发：前端拿到的 detail/hint 会变成键名。
+#[derive(Debug, Clone)]
+struct RawStatus {
+    supported: bool,
+    state: A2dpState,
+    device_id: String,
+    device_name: String,
+    device_mac: String,
+    detail: TextSlot,
+    hint: TextSlot,
+    attempt: u32,
+}
+
+impl RawStatus {
+    /// 快照 → 线上类型 = **读时物化的唯一实现点**：`get_status()` 与 `publish()`
+    /// 两条出口各出串一次 ⇒ 每次读 / 推都按当时的语言生成文本，「切语言后
+    /// 不翻新」在这套结构下不成立，不必依赖控制器是否还在重述状态。
+    /// 依据：不选「切语言时补一个 `relocalize()` 钩子」——钩子要么把
+    /// `state→文本` 映射再写一份（两处口径分叉），要么得给快照补齐失败态
+    /// 的入参才能重算。
+    fn localized(&self) -> A2dpStatus {
+        A2dpStatus {
+            supported: self.supported,
+            state: self.state,
+            device_id: self.device_id.clone(),
+            device_name: self.device_name.clone(),
+            device_mac: self.device_mac.clone(),
+            detail: self.detail.text(self.attempt),
+            hint: self.hint.text(self.attempt),
+            attempt: self.attempt,
+        }
+    }
+}
+
 /// 命令通道（同步命令 → 控制器线程的唯一入口）
 static A2DP_TX: OnceLock<Sender<Msg>> = OnceLock::new();
 /// 事件推送句柄（main setup 注入，对齐 bluetooth.rs 的 BT_EVENT_HANDLE 模式）
 static A2DP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
 /// 系统支持性（控制器启动时经 ApiInformation 探测一次）
 static SUPPORTED: OnceLock<bool> = OnceLock::new();
-/// 状态快照（`a2dp-changed` 事件与 `a2dp_get_status` 命令的唯一读出口）
-static SNAPSHOT: Mutex<A2dpStatus> = Mutex::new(A2dpStatus {
+/// 状态快照（`a2dp-changed` 事件与 `a2dp_get_status` 命令的唯一读出口）。
+/// ✓ 存键不存文本（判据见 `TextSlot`），出串只在两条出口。
+static SNAPSHOT: Mutex<RawStatus> = Mutex::new(RawStatus {
     supported: false,
     state: A2dpState::Idle,
     device_id: String::new(),
     device_name: String::new(),
     device_mac: String::new(),
-    detail: String::new(),
-    hint: String::new(),
+    detail: NO_TEXT,
+    hint: NO_TEXT,
     attempt: 0,
 });
 
@@ -157,31 +253,34 @@ fn publish() {
     if crate::process::is_exiting() {
         return;
     }
-    let snap = lock_unpoisoned(&SNAPSHOT).clone();
+    // 出口①：推事件前出串（持锁区只做纯内存读 + 构造，emit 在锁外）
+    let snap = lock_unpoisoned(&SNAPSHOT).localized();
     if let Some(app) = A2DP_HANDLE.get() {
         let _ = app.emit("a2dp-changed", snap);
     }
 }
 
 /// 更新快照并推送事件（持锁区只做纯内存写，emit 在锁外）。
-fn set_snapshot(mutate: impl FnOnce(&mut A2dpStatus)) {
+fn set_snapshot(mutate: impl FnOnce(&mut RawStatus)) {
     mutate(&mut lock_unpoisoned(&SNAPSHOT));
     publish();
 }
 
-/// 语义化设置状态行；内容与快照完全一致时**不**重复推送（step 每秒采样，
+/// 语义化设置状态行；槽位与快照完全一致时**不**重复推送（step 每秒采样，
 /// 不去重会让弹窗/设置页每秒无意义重渲染一次）。
 /// ✗ 判重必须挡在 emit **之前**：`set_snapshot` 是「写后必推」语义，把判重
 /// 塞进 mutate 闭包只会跳过字段写入、拦不住 publish。
-fn set_detail(state: A2dpState, detail: &str, hint: &str) {
+/// ✗ 判重比**键 + 出串参数**（`TextSlot` 的 `PartialEq`），不比成品文本：
+/// 出串已移到读时，事件本来就不必为语言而发。
+fn set_detail(state: A2dpState, detail: TextSlot, hint: TextSlot) {
     {
         let mut s = lock_unpoisoned(&SNAPSHOT);
         if s.state == state && s.detail == detail && s.hint == hint {
             return;
         }
         s.state = state;
-        s.detail = detail.to_string();
-        s.hint = hint.to_string();
+        s.detail = detail;
+        s.hint = hint;
     }
     publish();
 }
@@ -251,11 +350,13 @@ const WAIT_POLL: Duration = Duration::from_millis(100);
 
 /// 等待类结果。`Aborted` = 等待间隙查到用户断开，流程必须静默返回
 /// （状态已由 [`abort_if_disconnected`] 落 Idle，调用方不得再走 [`fail`]）。
+/// `Failed` 带的是 `{detail}` 的来源，不是成品文本：等待线程退出这条是
+/// 待出串（`SlotDetail::Key`），WinRT 返回的错误串与语言无关（`SlotDetail::Raw`）。
 enum OpOutcome {
     Done,
     Timeout,
     Aborted,
-    Failed(String),
+    Failed(SlotDetail),
 }
 
 /// 等待武装动作完成：以 [`WAIT_POLL`] 步进轮询 helper 结果，间隙查打断——
@@ -281,11 +382,11 @@ fn wait_arm(
             Ok(res) => {
                 return match res {
                     Ok(()) => OpOutcome::Done,
-                    Err(e) => OpOutcome::Failed(format!("{}", e)),
+                    Err(e) => OpOutcome::Failed(SlotDetail::Raw(e.to_string())),
                 };
             }
             Err(RecvTimeoutError::Disconnected) => {
-                return OpOutcome::Failed("等待线程异常退出".to_string());
+                return OpOutcome::Failed(SlotDetail::Key("error.a2dp.wait-thread-exited"));
             }
             Err(RecvTimeoutError::Timeout) => {
                 if abort_if_disconnected(rx, m) {
@@ -321,11 +422,14 @@ fn wait_open(
             Ok(res) => {
                 return match res {
                     Ok(result) => (OpOutcome::Done, Some(result)),
-                    Err(e) => (OpOutcome::Failed(format!("{}", e)), None),
+                    Err(e) => (OpOutcome::Failed(SlotDetail::Raw(e.to_string())), None),
                 };
             }
             Err(RecvTimeoutError::Disconnected) => {
-                return (OpOutcome::Failed("等待线程异常退出".to_string()), None);
+                return (
+                    OpOutcome::Failed(SlotDetail::Key("error.a2dp.wait-thread-exited")),
+                    None,
+                );
             }
             Err(RecvTimeoutError::Timeout) => {
                 if abort_if_disconnected(rx, m) {
@@ -377,29 +481,39 @@ fn backoff_delay(retry_index: usize) -> Duration {
     Duration::from_secs(STEPS_SECS[retry_index.min(STEPS_SECS.len() - 1)])
 }
 
-/// 把失败码翻成「用户下一步该做什么」。口径取自 BlueAudioSink
+/// 把失败码翻成「用户下一步该做什么」的**语言键**。口径取自 BlueAudioSink
 /// （实测：OpenStatus 类失败数毫秒内本地返回 ⇒ 电脑侧正常，问题在手机未接受连接）。
-fn build_hint(code: &str) -> String {
+/// ✓ 兜底支把码本身放进 `{detail}` 而不是拼进成品串：失败码是技术标识、与语言无关，
+///   出串时由 `TextSlot::text` 代入。
+fn hint_slot(code: &str) -> TextSlot {
     match code {
-        "OpenStatus" => "电脑侧正常，是手机没有接受音频连接。请在手机上开关蓝牙，或在已配对列表中点一下本电脑重新连接".to_string(),
-        "OpenTimeout" => "手机可能未响应。请把手机靠近电脑、唤醒屏幕后重试".to_string(),
-        "ArmTimeout" => "蓝牙栈无响应。可尝试重新开关电脑蓝牙后重试".to_string(),
+        "OpenStatus" => TextSlot::plain("error.a2dp.advice.open-status"),
+        "OpenTimeout" => TextSlot::plain("error.a2dp.advice.open-timeout"),
+        "ArmTimeout" => TextSlot::plain("error.a2dp.advice.arm-timeout"),
         // TryCreateFromId 返回空无法区分「设备真不支持」与「蓝牙链路未激活」（手机不在
         // 范围/已关蓝牙同样返回空），提示按两种可能都成立来写
-        "NotSupported" => "设备未连接或未提供音频接收服务：请确认手机蓝牙已开启且在附近，并与本机保持配对".to_string(),
-        "NotOpened" => "音频通道未建立。请确认手机正在播放，并在手机上把音频输出指向本电脑".to_string(),
-        "RemoteClosed" => "连接已断开，可点击「连接」重新接收".to_string(),
-        _ => format!("连接失败（{}）。请确认手机在附近且蓝牙已开启", code),
+        "NotSupported" => TextSlot::plain("error.a2dp.advice.not-supported"),
+        "NotOpened" => TextSlot::plain("error.a2dp.advice.not-opened"),
+        "RemoteClosed" => TextSlot::plain("error.a2dp.advice.remote-closed"),
+        _ => TextSlot::with(
+            "error.a2dp.advice.generic",
+            SlotDetail::Raw(code.to_string()),
+        ),
     }
 }
 
-fn open_status_text(s: AudioPlaybackConnectionOpenResultStatus) -> &'static str {
+/// 打开结果状态 → 待出串槽位。
+/// ✓ 返回类型随出串口径从 `&'static str` 变成槽位（`i18n::t()` 给的是 `String`，
+///   在出口出串才能跟上切语言）。
+/// ⚠ `RequestTimedOut` / `DeniedBySystem` 是平台枚举名、用户报障时的区分依据，
+///   留在各自键的取值里，✗ 不得参数化（参数化等于允许译文把它删掉）。
+fn open_status_slot(s: AudioPlaybackConnectionOpenResultStatus) -> TextSlot {
     if s == AudioPlaybackConnectionOpenResultStatus::RequestTimedOut {
-        "手机未响应（RequestTimedOut）"
+        TextSlot::plain("error.a2dp.status-timeout")
     } else if s == AudioPlaybackConnectionOpenResultStatus::DeniedBySystem {
-        "被系统拒绝（DeniedBySystem）"
+        TextSlot::plain("error.a2dp.status-denied")
     } else {
-        "未知失败"
+        TextSlot::plain("error.a2dp.status-unknown")
     }
 }
 
@@ -407,7 +521,8 @@ fn open_status_text(s: AudioPlaybackConnectionOpenResultStatus) -> &'static str 
 ///
 /// `keep_conn` = true 表示对象未被污染、保留复用（判据见模块头注释第 3 条）；
 /// `fatal` = true 表示重试无意义（设备不支持），直接转待机。
-fn fail(m: &mut Machine, code: &str, msg: &str, keep_conn: bool, fatal: bool) {
+/// `hint` = 本次失败的提示槽位（进快照 `hint`，同时进日志 ⇒ 同一口径）。
+fn fail(m: &mut Machine, code: &str, hint: TextSlot, keep_conn: bool, fatal: bool) {
     if !keep_conn {
         m.drop_conn(code);
     }
@@ -416,7 +531,7 @@ fn fail(m: &mut Machine, code: &str, msg: &str, keep_conn: bool, fatal: bool) {
         "[a2dp] 连接失败 code={} 第{}次：{}",
         code,
         m.retry_count,
-        msg
+        hint.text(m.retry_count)
     );
 
     let auto_retry = m.want_connected
@@ -427,8 +542,8 @@ fn fail(m: &mut Machine, code: &str, msg: &str, keep_conn: bool, fatal: bool) {
         m.retry_at = Some(Instant::now() + backoff_delay((m.retry_count - 1) as usize));
         set_snapshot(|s| {
             s.state = A2dpState::Backoff;
-            s.detail = format!("连接失败，正在重试（第 {} 次）", m.retry_count);
-            s.hint = msg.to_string();
+            s.detail = TextSlot::plain("error.a2dp.retrying");
+            s.hint = hint;
             s.attempt = m.retry_count;
         });
         return;
@@ -446,14 +561,14 @@ fn fail(m: &mut Machine, code: &str, msg: &str, keep_conn: bool, fatal: bool) {
     m.armed_at = None;
     m.link_since = None;
     let detail = if was_wanting {
-        "连接失败，已停止重试"
+        TextSlot::plain("error.a2dp.stopped")
     } else {
-        "未连接"
+        TextSlot::plain("error.a2dp.idle")
     };
     set_snapshot(|s| {
         s.state = A2dpState::Idle;
-        s.detail = detail.to_string();
-        s.hint = build_hint(code);
+        s.detail = detail;
+        s.hint = hint_slot(code);
         s.attempt = 0;
     });
     standard_log!(
@@ -497,8 +612,8 @@ fn connect_internal(m: &mut Machine, rx: &Receiver<Msg>) {
     };
     set_snapshot(|s| {
         s.state = A2dpState::Connecting;
-        s.detail = "正在连接…".to_string();
-        s.hint = String::new();
+        s.detail = TextSlot::plain("error.a2dp.connecting");
+        s.hint = NO_TEXT;
         s.attempt = 0;
     });
 
@@ -514,10 +629,16 @@ fn connect_internal(m: &mut Machine, rx: &Receiver<Msg>) {
                 Some(c)
             }
             Err(e) => {
+                // ⚠ 本路径 fatal ⇒ 不进 Backoff，这条 hint 只进日志；界面拿到的是
+                //   `hint_slot("NotSupported")` 的通用提示（TryCreateFromId 失败
+                //   无法区分「真不支持」与「链路未激活」）
                 fail(
                     m,
                     "NotSupported",
-                    &format!("设备不支持蓝牙音频接收（{}）", e),
+                    TextSlot::with(
+                        "error.a2dp.device-unsupported-detail",
+                        SlotDetail::Raw(e.to_string()),
+                    ),
                     false,
                     true,
                 );
@@ -526,7 +647,13 @@ fn connect_internal(m: &mut Machine, rx: &Receiver<Msg>) {
         }
     };
     let Some(conn) = conn else {
-        fail(m, "NotSupported", "设备不支持蓝牙音频接收", false, true);
+        fail(
+            m,
+            "NotSupported",
+            TextSlot::plain("error.a2dp.device-unsupported"),
+            false,
+            true,
+        );
         return;
     };
     m.conn = Some(conn.clone());
@@ -571,7 +698,7 @@ fn connect_internal(m: &mut Machine, rx: &Receiver<Msg>) {
                 fail(
                     m,
                     "ArmException",
-                    &format!("武装接收通道失败（{}）", e),
+                    TextSlot::with("error.a2dp.arm-failed", SlotDetail::Raw(e.to_string())),
                     false,
                     false,
                 );
@@ -582,14 +709,20 @@ fn connect_internal(m: &mut Machine, rx: &Receiver<Msg>) {
                 OpOutcome::Aborted => return,
                 OpOutcome::Timeout => {
                     // 已 Cancel ⇒ 对象污染，必须重建
-                    fail(m, "ArmTimeout", "武装接收通道超时", false, false);
+                    fail(
+                        m,
+                        "ArmTimeout",
+                        TextSlot::plain("error.a2dp.arm-timeout"),
+                        false,
+                        false,
+                    );
                     return;
                 }
-                OpOutcome::Failed(e) => {
+                OpOutcome::Failed(detail) => {
                     fail(
                         m,
                         "ArmException",
-                        &format!("武装接收通道失败（{}）", e),
+                        TextSlot::with("error.a2dp.arm-failed", detail),
                         false,
                         false,
                     );
@@ -605,7 +738,7 @@ fn connect_internal(m: &mut Machine, rx: &Receiver<Msg>) {
             fail(
                 m,
                 "OpenException",
-                &format!("打开连接失败（{}）", e),
+                TextSlot::with("error.a2dp.open-failed", SlotDetail::Raw(e.to_string())),
                 false,
                 false,
             );
@@ -621,17 +754,17 @@ fn connect_internal(m: &mut Machine, rx: &Receiver<Msg>) {
                     fail(
                         m,
                         "OpenTimeout",
-                        "打开连接超时（手机可能未响应）",
+                        TextSlot::plain("error.a2dp.open-timeout"),
                         false,
                         false,
                     );
                     return;
                 }
-                OpOutcome::Failed(e) => {
+                OpOutcome::Failed(detail) => {
                     fail(
                         m,
                         "OpenException",
-                        &format!("打开连接失败（{}）", e),
+                        TextSlot::with("error.a2dp.open-failed", detail),
                         false,
                         false,
                     );
@@ -639,21 +772,30 @@ fn connect_internal(m: &mut Machine, rx: &Receiver<Msg>) {
                 }
                 OpOutcome::Done => {
                     let Some(result) = result else {
-                        fail(m, "OpenException", "打开连接结果缺失", false, false);
+                        fail(
+                            m,
+                            "OpenException",
+                            TextSlot::plain("error.a2dp.open-result-missing"),
+                            false,
+                            false,
+                        );
                         return;
                     };
                     match result.Status() {
                         Ok(AudioPlaybackConnectionOpenResultStatus::Success) => {}
                         Ok(other) => {
                             // ✓ 这类失败不是超时，对象未被 Cancel 污染 ⇒ 保留复用
-                            fail(m, "OpenStatus", open_status_text(other), true, false);
+                            fail(m, "OpenStatus", open_status_slot(other), true, false);
                             return;
                         }
                         Err(e) => {
                             fail(
                                 m,
                                 "OpenException",
-                                &format!("读取打开结果失败（{}）", e),
+                                TextSlot::with(
+                                    "error.a2dp.open-status-read-failed",
+                                    SlotDetail::Raw(e.to_string()),
+                                ),
                                 false,
                                 false,
                             );
@@ -669,7 +811,13 @@ fn connect_internal(m: &mut Machine, rx: &Receiver<Msg>) {
     match wait_stable_opened(m, rx, &conn) {
         None => return, // 已打断落 Idle
         Some(false) => {
-            fail(m, "NotOpened", "连接未能保持打开状态", true, false);
+            fail(
+                m,
+                "NotOpened",
+                TextSlot::plain("error.a2dp.not-opened"),
+                true,
+                false,
+            );
             return;
         }
         Some(true) => {}
@@ -683,8 +831,8 @@ fn connect_internal(m: &mut Machine, rx: &Receiver<Msg>) {
     m.link_hinted = false;
     set_snapshot(|s| {
         s.state = A2dpState::Armed;
-        s.detail = "已就绪，等待手机播放".to_string();
-        s.hint = "请在手机上播放音乐以开始传输".to_string();
+        s.detail = TextSlot::plain("error.a2dp.armed");
+        s.hint = TextSlot::plain("error.a2dp.advice.play-music");
         s.attempt = 0;
     });
     crate::config::with_config_mut(|c| c.a2dp_last_device = id.clone());
@@ -697,13 +845,15 @@ fn on_connect(m: &mut Machine, rx: &Receiver<Msg>, id: String, name_hint: Option
     if !supported() {
         set_detail(
             A2dpState::Unsupported,
-            "此系统版本不支持蓝牙音频接收（需 Win10 2004+）",
-            "",
+            TextSlot::plain("error.a2dp.unsupported"),
+            NO_TEXT,
         );
         return;
     }
     // ✗ 连接路径不得回查枚举取名（控制器线程会多一次整表 COM 枚举）：
     // 名字用前端现成 hint，仅启动恢复路径无 hint 时才回查。
+    // ⚠ 兜底名「设备」是通用标签、不是错误文案 ⇒ 本轮不建 `error.*` 键，
+    //   归通用标签键（Task 11 一并收）。
     let name = name_hint
         .filter(|s| !s.is_empty())
         .or_else(|| device_name_by_id(&id))
@@ -735,7 +885,7 @@ fn on_disconnect(m: &mut Machine) {
     m.armed_at = None;
     m.link_since = None;
     m.drop_conn("user disconnect");
-    set_detail(A2dpState::Idle, "未连接", "");
+    set_detail(A2dpState::Idle, TextSlot::plain("error.a2dp.idle"), NO_TEXT);
     verbose_log!("[a2dp] 用户断开");
 }
 
@@ -748,7 +898,13 @@ fn on_link_closed(m: &mut Machine) {
         return;
     }
     m.drop_conn("remote closed");
-    fail(m, "RemoteClosed", "连接被手机或系统断开", false, false);
+    fail(
+        m,
+        "RemoteClosed",
+        TextSlot::plain("error.a2dp.remote-closed"),
+        false,
+        false,
+    );
 }
 
 /// 每 tick 执行：退避到期重试优先，其次链路层采样推进 Armed/LinkReady。
@@ -792,7 +948,11 @@ fn step(m: &mut Machine, rx: &Receiver<Msg>) {
             m.link_since = Some(Instant::now());
             m.link_hinted = false;
         }
-        set_detail(A2dpState::LinkReady, "音频链路已建立", "");
+        set_detail(
+            A2dpState::LinkReady,
+            TextSlot::plain("error.a2dp.link-ready"),
+            NO_TEXT,
+        );
     } else {
         if m.link_since.is_some() {
             m.link_since = None;
@@ -809,11 +969,15 @@ fn step(m: &mut Machine, rx: &Receiver<Msg>) {
         // ✗ 提示一经触发就持续保留（link_hinted 只在下次武装复位）：判重真正
         // 生效后，else 支路若回空 hint，下一 tick 就会把上一 tick 的提示清掉
         let hint = if m.link_hinted && now_state == A2dpState::Armed {
-            "若手机正在播放却听不到声音，请检查手机蓝牙输出是否指向本电脑"
+            TextSlot::plain("error.a2dp.advice.no-sound")
         } else {
-            ""
+            NO_TEXT
         };
-        set_detail(A2dpState::Armed, "等待手机播放", hint);
+        set_detail(
+            A2dpState::Armed,
+            TextSlot::plain("error.a2dp.waiting-play"),
+            hint,
+        );
     }
     // 取证哨兵：闩锁后的 step 是零日志静默区，闪退日志在此后的静默期里
     // 「最后一行 = 见流行」其实只证明「死亡在静默期」。每 tick 一行 verbose
@@ -849,7 +1013,7 @@ fn controller_main(rx: Receiver<Msg>) {
     // 支持性已在 init() 同步探测（判据见 init 注释），此处只读
     let supported = supported();
     // 初始 idle 落「未连接」（空 detail 无意义）
-    set_detail(A2dpState::Idle, "未连接", "");
+    set_detail(A2dpState::Idle, TextSlot::plain("error.a2dp.idle"), NO_TEXT);
     standard_log!("[a2dp] 控制器启动 supported={}", supported);
 
     let mut m = Machine::default();
@@ -892,7 +1056,7 @@ fn controller_main(rx: Receiver<Msg>) {
     }
 
     m.drop_conn("shutdown");
-    set_detail(A2dpState::Idle, "未连接", "");
+    set_detail(A2dpState::Idle, TextSlot::plain("error.a2dp.idle"), NO_TEXT);
     standard_log!("[a2dp] 控制器退出");
 }
 
@@ -908,6 +1072,8 @@ fn ensure_mta() {
 
 /// 枚举当前系统内「可被本机接收音频」的设备（手机等音频源）。
 /// 命令层经 run_blocking 调用（枚举 + join 阻塞数百毫秒，禁入主线程）。
+/// ✓ 本函数的错误串**写时出串**（`tf` 直接生成成品）即可：它们只经命令
+///   `Err` 一次性到达前端信息条，不进 `SNAPSHOT`，没有「存下来」这份负担。
 pub fn enumerate_devices() -> Result<Vec<A2dpDevice>, String> {
     // ✗ 不得在调用线程直接 ensure_mta：命令层经 run_blocking（tokio
     //   spawn_blocking 共享池）调用，MTA 会**永久污染**池线程，此后复用该
@@ -918,7 +1084,12 @@ pub fn enumerate_devices() -> Result<Vec<A2dpDevice>, String> {
         .join()
         // ⚠ panic→Err 映射仅 dev/test 可达：release 为 panic="abort"，
         //    工作线程 panic 直接终止进程（与既有全局语义一致，非回归）
-        .unwrap_or_else(|e| Err(format!("枚举线程异常退出：{e:?}")))
+        .unwrap_or_else(|e| {
+            Err(i18n::tf(
+                "error.a2dp.enumerate-panicked",
+                &[("detail", &format!("{e:?}"))],
+            ))
+        })
 }
 
 /// `enumerate_devices` 本体：**只能在专用线程调用**（WinRT 异步操作需 MTA
@@ -926,24 +1097,31 @@ pub fn enumerate_devices() -> Result<Vec<A2dpDevice>, String> {
 fn enumerate_devices_mta() -> Result<Vec<A2dpDevice>, String> {
     ensure_mta();
     let selector = AudioPlaybackConnection::GetDeviceSelector()
-        .map_err(|e| format!("获取选择器失败：{}", e))?;
+        .map_err(|e| i18n::tf("error.a2dp.selector-failed", &[("detail", &e.to_string())]))?;
     let coll = DeviceInformation::FindAllAsyncAqsFilter(&selector)
-        .map_err(|e| format!("设备枚举请求失败：{}", e))?
+        .map_err(|e| {
+            i18n::tf(
+                "error.a2dp.enumerate-request-failed",
+                &[("detail", &e.to_string())],
+            )
+        })?
         .join()
-        .map_err(|e| format!("设备枚举失败：{}", e))?;
+        .map_err(|e| i18n::tf("error.a2dp.enumerate-failed", &[("detail", &e.to_string())]))?;
     let size = coll
         .Size()
-        .map_err(|e| format!("读取设备数量失败：{}", e))?;
+        .map_err(|e| i18n::tf("error.a2dp.count-failed", &[("detail", &e.to_string())]))?;
     let mut out = Vec::with_capacity(size as usize);
     for i in 0..size {
-        let d = coll.GetAt(i).map_err(|e| format!("读取设备失败：{}", e))?;
+        let d = coll
+            .GetAt(i)
+            .map_err(|e| i18n::tf("error.a2dp.item-failed", &[("detail", &e.to_string())]))?;
         let id = d
             .Id()
-            .map_err(|e| format!("读取设备 id 失败：{}", e))?
+            .map_err(|e| i18n::tf("error.a2dp.id-failed", &[("detail", &e.to_string())]))?
             .to_string();
         let name = d
             .Name()
-            .map_err(|e| format!("读取设备名失败：{}", e))?
+            .map_err(|e| i18n::tf("error.a2dp.name-failed", &[("detail", &e.to_string())]))?
             .to_string();
         let mac = a2dp_id_mac(&id).unwrap_or_default();
         out.push(A2dpDevice { id, name, mac });
@@ -991,35 +1169,36 @@ fn a2dp_id_mac(id: &str) -> Option<String> {
 
 // ── 对外命令入口 ────────────────────────────────────────────────────────
 
-/// 当前状态快照（纯内存读，同步命令直呼）。
+/// 当前状态快照（纯内存读 + 出串，同步命令直呼）。
+/// 出口②：出串口径同 `publish()`（见 `RawStatus::localized`）。
 pub fn get_status() -> A2dpStatus {
-    lock_unpoisoned(&SNAPSHOT).clone()
+    lock_unpoisoned(&SNAPSHOT).localized()
 }
 
 /// 请求连接指定设备（同步命令直呼：仅通道投递，零阻塞）。
 /// `name_hint` = 前端现成显示名，None 时控制器回查枚举（仅启动恢复路径）。
 pub fn request_connect(id: &str, name: Option<&str>) -> Result<(), String> {
     if !supported() {
-        return Err("此系统版本不支持蓝牙音频接收（需 Win10 2004+）".to_string());
+        return Err(i18n::t("error.a2dp.unsupported"));
     }
     let Some(tx) = A2DP_TX.get() else {
-        return Err("蓝牙音频接收尚未就绪".to_string());
+        return Err(i18n::t("error.a2dp.not-ready"));
     };
     verbose_log!("[a2dp] 请求连接 {}", id);
     tx.send(Msg::Connect {
         id: id.to_string(),
         name: name.filter(|s| !s.is_empty()).map(str::to_string),
     })
-    .map_err(|_| "蓝牙音频接收控制器已退出".to_string())
+    .map_err(|_| i18n::t("error.a2dp.controller-exited"))
 }
 
 /// 请求断开当前连接（同步命令直呼）。
 pub fn request_disconnect() -> Result<(), String> {
     let Some(tx) = A2DP_TX.get() else {
-        return Err("蓝牙音频接收尚未就绪".to_string());
+        return Err(i18n::t("error.a2dp.not-ready"));
     };
     tx.send(Msg::Disconnect)
-        .map_err(|_| "蓝牙音频接收控制器已退出".to_string())
+        .map_err(|_| i18n::t("error.a2dp.controller-exited"))
 }
 
 /// 请求控制器退出（应用退出路径调用；连接对象由控制器收尾）。
@@ -1034,14 +1213,14 @@ pub fn request_shutdown() {
 /// 发起连接。匹配不上 ⇒ 该设备没有 A2DP Sink 能力。
 pub fn connect_from_popup_device(popup_device_id: &str, popup_name: &str) -> Result<(), String> {
     if !supported() {
-        return Err("此系统版本不支持蓝牙音频接收（需 Win10 2004+）".to_string());
+        return Err(i18n::t("error.a2dp.unsupported"));
     }
     let Some(mac) = crate::bluetooth::normalize_mac(popup_device_id) else {
-        return Err("无法解析该设备的蓝牙地址".to_string());
+        return Err(i18n::t("error.a2dp.mac-unparsable"));
     };
     let devices = enumerate_devices()?;
     let Some(target) = devices.iter().find(|d| d.mac.eq_ignore_ascii_case(&mac)) else {
-        return Err("该设备不支持音频接收（手机需与本机配对且支持蓝牙音频）".to_string());
+        return Err(i18n::t("error.a2dp.no-sink"));
     };
     request_connect(&target.id, Some(popup_name))
 }
@@ -1072,6 +1251,22 @@ pub fn init(app: &tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::{BTreeSet, HashMap};
+
+    /// 内嵌包按指定语言解析（不走 `t()`：`CURRENT` 在测试期固定为 en-US，
+    /// 两包都得能单独查到，否则「另一语言漏键」永远测不到）。
+    fn pack_of(loc: i18n::Locale) -> HashMap<String, String> {
+        serde_json::from_str(i18n::raw_pack(loc)).expect("内嵌包必须是合法 JSON")
+    }
+
+    /// 指定语言包里的取值，缺键即失败（锚点未命中不得静默通过）。
+    fn value_in(loc: i18n::Locale, key: &str) -> String {
+        let pack = pack_of(loc);
+        match pack.get(key) {
+            Some(v) => v.clone(),
+            None => panic!("{} 包缺键 {key}", loc.as_str()),
+        }
+    }
 
     #[test]
     fn a2dp_id_mac_extracts_12_hex_before_c00000000() {
@@ -1125,7 +1320,7 @@ mod tests {
     }
 
     #[test]
-    fn build_hint_always_actionable() {
+    fn hint_slot_always_actionable() {
         for code in [
             "OpenStatus",
             "OpenTimeout",
@@ -1135,8 +1330,129 @@ mod tests {
             "RemoteClosed",
             "Weird",
         ] {
-            assert!(!build_hint(code).is_empty(), "code={} 提示为空", code);
+            assert!(!hint_slot(code).text(1).is_empty(), "code={code} 提示为空");
         }
+    }
+
+    /// 槽位存的是**语言键**，而 `tools/check-i18n.mjs` 判据 5 只扫 `t("…")` 字面量
+    /// ⇒ 键写在 `TextSlot` 里时闸门对「键是否存在于包」完全失明，本用例补这条防线。
+    /// ✓ 判据从源码文本里提取键（不手抄清单：手抄的那份会与代码各自漂移）。
+    #[test]
+    fn every_slot_key_resolves_in_both_packs() {
+        let src = include_str!("a2dp_sink.rs");
+        let mut keys: BTreeSet<&str> = BTreeSet::new();
+        for (pos, _) in src.match_indices("\"error.") {
+            let rest = &src[pos + 1..];
+            if let Some(end) = rest.find('"') {
+                let key = &rest[..end];
+                // 剔除以点开尾的形态（`error.` / `error.a2dp.`）：本行检索词自身与
+                // 断言里的键前缀都会被扫到，而真键必须带名字段、不会以点结束
+                if key.ends_with('.') {
+                    continue;
+                }
+                keys.insert(key);
+            }
+        }
+        assert!(
+            keys.len() > 20,
+            "键提取本身失效（只提到 {} 条，锚点未命中）",
+            keys.len()
+        );
+        for loc in [i18n::Locale::ZhCn, i18n::Locale::EnUs] {
+            for key in &keys {
+                assert!(!value_in(loc, key).is_empty(), "{key} 空值");
+            }
+        }
+    }
+
+    /// 读时物化的参数替换：期望值一律由**当前语言的包**派生（测试期 `CURRENT`
+    /// 固定为 en-US，断言不含任何单一语言字面量）。
+    #[test]
+    fn slot_text_substitutes_params() {
+        let cur = i18n::current();
+        let retrying = value_in(cur, "error.a2dp.retrying");
+        assert!(retrying.contains("{attempt}"), "包文本缺占位符");
+        assert_eq!(
+            TextSlot::plain("error.a2dp.retrying").text(3),
+            retrying.replace("{attempt}", "3"),
+            "`{{attempt}}` 未取快照的重试计数"
+        );
+        // 明文诊断值原样进 `{detail}`
+        let open_failed = value_in(cur, "error.a2dp.open-failed");
+        assert_eq!(
+            TextSlot::with("error.a2dp.open-failed", SlotDetail::Raw("0x8007".into())).text(0),
+            open_failed.replace("{detail}", "0x8007")
+        );
+        // 嵌套诊断值出成当前语言的串 —— ✗ 键名不得漏到界面文本里
+        let nested = TextSlot::with(
+            "error.a2dp.open-failed",
+            SlotDetail::Key("error.a2dp.wait-thread-exited"),
+        );
+        assert_eq!(
+            nested.text(0),
+            open_failed.replace("{detail}", &value_in(cur, "error.a2dp.wait-thread-exited"))
+        );
+        assert!(
+            !nested.text(0).contains("error.a2dp."),
+            "内层键漏进界面文本"
+        );
+        // 空槽位出空串（前端按空不渲染提示行）
+        assert_eq!(NO_TEXT.text(7), "");
+    }
+
+    /// 出口出串的字段映射（防 detail/hint 接错、防漏拷贝 attempt）。
+    #[test]
+    fn localized_maps_every_wire_field() {
+        let raw = RawStatus {
+            supported: true,
+            state: A2dpState::Backoff,
+            device_id: "d1".to_string(),
+            device_name: "n1".to_string(),
+            device_mac: "aabb".to_string(),
+            detail: TextSlot::plain("error.a2dp.retrying"),
+            hint: TextSlot::plain("error.a2dp.idle"),
+            attempt: 2,
+        };
+        let out = raw.localized();
+        assert!(out.supported);
+        assert_eq!(out.state, A2dpState::Backoff);
+        assert_eq!(out.device_id, "d1");
+        assert_eq!(out.device_name, "n1");
+        assert_eq!(out.device_mac, "aabb");
+        assert_eq!(out.attempt, 2);
+        let cur = i18n::current();
+        assert_eq!(
+            out.detail,
+            value_in(cur, "error.a2dp.retrying").replace("{attempt}", "2")
+        );
+        assert_eq!(out.hint, value_in(cur, "error.a2dp.idle"));
+    }
+
+    /// 判重口径：**键 + 参数**相等即判等，与当前语言无关。
+    /// ⚠ 随之而来的行为变化（写进提交 body）：切语言不再推 `a2dp-changed`
+    ///   —— 出串已移到读时，事件本来就不必为语言而发。
+    #[test]
+    fn slot_equality_tracks_key_and_params() {
+        assert_eq!(
+            TextSlot::plain("error.a2dp.retrying"),
+            TextSlot::with("error.a2dp.retrying", SlotDetail::Raw(String::new())),
+            "同键同参数必须判等"
+        );
+        assert_ne!(
+            TextSlot::plain("error.a2dp.retrying"),
+            TextSlot::with("error.a2dp.retrying", SlotDetail::Raw("x".into())),
+            "参数不同必须判不等"
+        );
+        assert_ne!(
+            TextSlot::plain("error.a2dp.retrying"),
+            TextSlot::plain("error.a2dp.stopped"),
+            "键不同必须判不等"
+        );
+        assert_ne!(
+            SlotDetail::Raw("error.a2dp.wait-thread-exited".to_string()),
+            SlotDetail::Key("error.a2dp.wait-thread-exited"),
+            "明文与键不得混为一谈"
+        );
     }
 
     #[test]
