@@ -408,16 +408,13 @@ pub fn update_config(app: tauri::AppHandle, base: Option<Config>, mut new_config
     let config_snapshot = config::with_config(|c| c.clone());
     // 语言换了就在本命令内把生效链走完（无需重启）：置后端当前语言 → 就地改托盘菜单
     // 文案与 tooltip → 让任务栏重绘 → 广播 locale-changed 让两个页面重渲染。
-    // ✓ 比较取「套用前后」的真值，口径同上面的 `retention_before`：patch 没带 language
-    //   时该字段压根不会被写，拿 `new_config.language` 比会误判。
     // ✓ `i18n::set` 必须排在下面 `config-changed` 广播**之前**：该广播的托盘监听会在
     //   子线程整棵重建菜单，语言置晚了那一轮拿到的还是旧文案。
     // ✓ 本命令是同步命令，这里只做纯内存赋值与 `set_text`；✗ 不得现查设备
     //   （WMI 单轮实测 517~684ms，见 `state.rs::DEVICES_CACHE`；架构纪律 6）。
-    let lang_after = config::with_config(|c| c.language.clone());
-    if lang_after != lang_before {
-        let next =
-            crate::i18n::Locale::parse(&lang_after).unwrap_or_else(crate::i18n::resolve_system);
+    if config_snapshot.language != lang_before {
+        let next = crate::i18n::Locale::parse(&config_snapshot.language)
+            .unwrap_or_else(crate::i18n::resolve_system);
         crate::i18n::set(next);
         crate::tray::rebuild_menu_texts(&app);
         crate::tray::update_tooltip();

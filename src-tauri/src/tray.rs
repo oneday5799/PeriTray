@@ -794,7 +794,7 @@ fn update_auto_text() {
 ///   主线程」时就地执行闭包，不入队等待。
 /// ✓ 这里的文案键必须与 `build_full_menu` 建项时的键同批：只改一侧会让切换后的菜单
 ///   停在旧文案或裸键名（`check-i18n.mjs` 判据 5 只兜「旧键已从语言包删掉」那一半）。
-/// ⚠ 本函数读 `i18n::current()`：调用方没有先 `i18n::set()` 就是白刷一遍旧文案。
+/// ✗ 调用方没有先 `i18n::set()` 就不要调本函数：本函数读 `i18n::current()`，否则只会白刷一遍旧文案。
 pub fn rebuild_menu_texts(_app: &tauri::AppHandle) {
     let Some(slot) = MENU_TEXTS.get() else {
         return;
@@ -812,12 +812,10 @@ pub fn rebuild_menu_texts(_app: &tauri::AppHandle) {
     for (item, key, suffix) in &texts.win_sound_items {
         apply_text(item, &win_sound_label(key, *suffix));
     }
-    // 开机自启项的文案带 ✓ 状态，唯一实现点在 update_auto_text，✗ 不在这里重拼
+    // ✗ 不在这里重拼自启项文案：它自带选中态对勾，唯一实现点在 update_auto_text
     update_auto_text();
-    // 音频设备子菜单的条目是数据行，只有整棵子菜单重建才会翻新（空态那条文案就在其中）。
-    // ✓ 走既有单飞入口并下放子线程：COM 枚举 + 建树是重活，且单飞守卫归它自己所属的
-    //   域（菜单重建域），✗ 不得另起一套标志（架构纪律 12）。
-    std::thread::spawn(update_audio_devices_menu);
+    // ✗ 本函数不触发整棵菜单重建：只就地 set_text，重建会覆盖刚刷好的文案；
+    //   音频子菜单的动态条目（空态那条）只有整棵重建才翻新，交由 app.listen("config-changed") 里的 update_audio_devices_menu() 做
 }
 
 /// 根据默认打开页面与系统深色模式更新托盘图标

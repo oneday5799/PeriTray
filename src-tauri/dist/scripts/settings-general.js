@@ -59,7 +59,9 @@ function initGeneralTab() {
 
   // 只写配置：切语言的即时生效链在后端（置当前语言 → 重建托盘文案 → 广播 locale-changed），
   // 本页由该广播整页重载，判据见 settings.js 的同名监听
-  initComboBox("combo-language", config.language || "zh-CN", async (val) => {
+  // ✓ 本组合框按钮的初值由 bindComboBox 在绑定期抄写选中项 `.win-combo-item-content` 文本，
+  //   非本行的 config 值 ⇒ applyI18n() 必须先于本装配落文本，否则就地重渲染会把按钮钉在简体中文
+  initComboBox("combo-language", config.language || i18nLocale(), async (val) => {
     config.language = val;
     await saveConfig();
   });

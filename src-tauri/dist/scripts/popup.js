@@ -311,12 +311,26 @@ onTauriEvent("switch-tab", (e) => {
   switchToTab(e.payload);
 });
 
-// 语言切换：强制重取语言包 + 重落静态标记 + 重渲染设备卡片。
-// ✓ 三段缺一不可——`i18nLoad(true)` 的 `force` 是绕开「已加载就不取」的短路，
+// 语言切换：强制重取语言包 + 重落静态标记 + 重渲染设备卡片与音量面板。
+// ✓ 缺一不可——`i18nLoad(true)` 的 `force` 是绕开「已加载就不取」的短路，
 //   不重取则 `applyI18n()` 仍用旧包；设备卡片由渲染期 `t()` 取名，不重渲染则残留旧语言。
+// ✓ 音量面板文案同为渲染期 `t()` 产出，且 `switchToTab` 在目标==当前 tab 时早退，
+//   故停在音量 tab 时必须在此显式重取，否则残留旧语言。
 // ✓ `notify: false`：本轮是文案刷新，不是用户点「刷新」，不该报「已刷新」。
 onTauriEvent("locale-changed", async () => {
   await i18nLoad(true);
   applyI18n();
-  loadDevices(false, { notify: false });
+  // ✗ 失败不得留成未处理的 Promise rejection：本路径失败后界面只停在旧文案，
+  //   不产生「状态与用户操作不一致」，故 catch 后仅记日志即可
+  try {
+    await loadDevices(false, { notify: false });
+    if (document.getElementById("tab-volume").classList.contains("active")) {
+      await loadAudioDevices();
+      if (selectedDeviceId) {
+        await loadAudioSessions(selectedDeviceId);
+      }
+    }
+  } catch (e) {
+    console.error("locale-changed refresh failed:", e);
+  }
 });
