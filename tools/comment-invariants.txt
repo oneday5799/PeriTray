@@ -861,6 +861,8 @@ src-tauri/src/wmi_query.rs	fn query_devices_with	✗	2
 tools/cdp-eval.mjs	<file>	✗	1
 tools/check-comment-invariants.mjs	<file>	✓	1
 tools/check-comment-invariants.mjs	<file>	✗	9
+tools/check-i18n.mjs	<file>	✓	23
+tools/check-i18n.mjs	<file>	✗	7
 tools/check-rust-warnings.mjs	<file>	✗	1
 tools/check.mjs	<file>	✓	3
 tools/check.mjs	<file>	✗	1

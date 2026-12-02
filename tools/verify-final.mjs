@@ -18,7 +18,8 @@
 //     其中文档体检（第 2 段）**已单独接入 CI**——它是可长期承重的闸门，见 `.github/workflows/ci.yml`。
 //
 // 四段：
-//   1) 闸门段 —— §8.3 第 1 条的四道回归闸门 + clippy（§8.3 第 5 条）
+//   1) 闸门段 —— §8.3 第 1 条的四道回归闸门 + clippy（§8.3 第 5 条）+ i18n 闸门
+//      （i18n 闸门为多语言计划的常驻第 2 道，见 tools/check-i18n.mjs 头部判据）
 //   2) 文档段 —— §8.3 第 15 / 18 条，并**自测这两条判据是否仍然承重**
 //   3) 脚本段 —— 四批验收脚本的语法机检 + 第四批实跑
 //   4) MANUAL —— 评审类 / 需真实进程的端到端项（脚本不做，会误报）
@@ -70,12 +71,13 @@ console.log("== 收尾验收 ==");
 
 // ── 1) 闸门段 ────────────────────────────────────────────────────────
 console.log("");
-console.log("-- 1) 闸门段（§8.3 第 1 条的四道回归闸门 + §8.3 第 5 条的 clippy）--");
+console.log("-- 1) 闸门段（§8.3 第 1 条的四道回归闸门 + §8.3 第 5 条的 clippy + i18n 闸门）--");
 
-gate("闸门 1/5：前端完整性（node tools/check.mjs）", ".", "node tools/check.mjs");
-gate("闸门 2/5：cargo fmt --check", "src-tauri", "cargo fmt --check");
+gate("闸门 1/6：前端完整性（node tools/check.mjs）", ".", "node tools/check.mjs");
+gate("闸门 2/6：语言包一致性与裸中文棘轮（node tools/check-i18n.mjs）", ".", "node tools/check-i18n.mjs");
+gate("闸门 3/6：cargo fmt --check", "src-tauri", "cargo fmt --check");
 
-// 第 3 道：cargo check 零告警。⚠ **判据机制必须与 `tools/pre-commit` 一致**：
+// 第 4 道：cargo check 零告警。⚠ **判据机制必须与 `tools/pre-commit` 一致**：
 // 裸 `cargo check` 有告警也返回 0，故须**解析输出里的 `^warning`**（钩子用的就是这个），
 // **不要改用 `RUSTFLAGS=-D warnings`**——那会因指纹变化触发**全量重编**（实测 >4 分钟），
 // 而本机钩子路径只要约 3s。零告警要求见 AGENTS.md「提交自动闸门」。
@@ -89,11 +91,11 @@ gate("闸门 2/5：cargo fmt --check", "src-tauri", "cargo fmt --check");
   const out = `${r.stdout ?? ""}${r.stderr ?? ""}`;
   const lines = out.split("\n");
   if (r.status !== 0) {
-    console.log("FAIL  闸门 3/5：cargo check --no-default-features --all-targets 失败");
+    console.log("FAIL  闸门 4/6：cargo check --no-default-features --all-targets 失败");
     console.log(lines.slice(-25).join("\n"));
     fail = 1;
   } else if (lines.some((l) => /^warning/.test(l))) {
-    console.log("FAIL  闸门 3/5：cargo check 存在 warning（要求零告警）");
+    console.log("FAIL  闸门 4/6：cargo check 存在 warning（要求零告警）");
     console.log(
       lines
         .map((l, i) => [i + 1, l])
@@ -104,14 +106,14 @@ gate("闸门 2/5：cargo fmt --check", "src-tauri", "cargo fmt --check");
     );
     fail = 1;
   } else {
-    console.log("PASS  闸门 3/5：cargo check --no-default-features --all-targets（零告警）");
+    console.log("PASS  闸门 4/6：cargo check --no-default-features --all-targets（零告警）");
   }
 }
 
-// 第 4 道：clippy（§8.3 第 5 条，单一来源在 tools/check-clippy.mjs；本地带 --optional）
-gate("闸门 4/5：cargo clippy（node tools/check-clippy.mjs --optional）", ".", "node tools/check-clippy.mjs --optional");
+// 第 5 道：clippy（§8.3 第 5 条，单一来源在 tools/check-clippy.mjs；本地带 --optional）
+gate("闸门 5/6：cargo clippy（node tools/check-clippy.mjs --optional）", ".", "node tools/check-clippy.mjs --optional");
 
-// 第 5 道：测试套件。逐行取 `test result: ok. N passed` 求和（套件含多个测试二进制）。
+// 第 6 道：测试套件。逐行取 `test result: ok. N passed` 求和（套件含多个测试二进制）。
 {
   const r = spawnSync("cargo test --no-default-features", {
     cwd: join(ROOT, "src-tauri"),
@@ -122,7 +124,7 @@ gate("闸门 4/5：cargo clippy（node tools/check-clippy.mjs --optional）", ".
   const RESULTS = `${r.stdout ?? ""}${r.stderr ?? ""}`;
   const lines = RESULTS.split("\n");
   if (RESULTS.includes("FAILED")) {
-    console.log("FAIL  闸门 5/5：测试套件有失败用例");
+    console.log("FAIL  闸门 6/6：测试套件有失败用例");
     console.log(
       lines
         .filter((l) => /FAILED|test result:/.test(l))
@@ -136,7 +138,7 @@ gate("闸门 4/5：cargo clippy（node tools/check-clippy.mjs --optional）", ".
       const m = /.*result: ok\. (\d+) passed.*/.exec(l);
       if (m) total += Number(m[1]);
     }
-    chkGe("闸门 5/5：cargo test --no-default-features 通过数", total, 176);
+    chkGe("闸门 6/6：cargo test --no-default-features 通过数", total, 176);
   }
 }
 

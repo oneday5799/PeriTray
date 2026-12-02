@@ -1,6 +1,12 @@
 #!/bin/sh
 node tools/check.mjs || exit 1
 
+# 语言包一致性与「UI 不硬编码中文」棘轮
+# 触发路径含闸门自身：只改判定逻辑的提交若不在本地复跑，就会带着「CI 红、本地绿」落地。
+if git diff --cached --name-only -- src-tauri/locales src-tauri/dist src-tauri/src tools/i18n-debt.txt tools/check-i18n.mjs | grep -q .; then
+  node tools/check-i18n.mjs || exit 1
+fi
+
 # 承重注释不变量（见 AGENTS.md「代码与注释风格」→ 注释体例）
 # ⚠ 只在 Rust / tools 的**注释**有暂存改动时才跑：注释体例改动不该被
 #    前端文件的提交卡住，反之亦然；而每次都跑会让纯文档提交平白多花一次全仓扫描。

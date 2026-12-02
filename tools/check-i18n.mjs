@@ -1,0 +1,880 @@
+// check-i18n.mjs — 语言包完整性与「UI 不许硬编码中文」的机械判据（AGENTS.md 验收纪律）
+// 用法：node tools/check-i18n.mjs [--budget-write|--selftest]
+// 依赖：仅 Node 标准库；✗ 不 exec Rust——locale_codes() 口径靠读
+//   `src-tauri/src/i18n.rs` 里的字符串字面量对账（读不到 ⇒ 红，脚本需同步）。
+//
+// ── 「非日志中文串」识别口径（唯一实现点：isUiLiteral + fileLiterals + testModMask）──
+// ✓ 一条中文字面量算 UI 串，当且仅当：不在测试模块区间、不在注释、
+//   且所在行或前两行不含 append_log / append_verbose_log / _log!( / println! / assert! / assert_ / panic!。
+// ✓ 测试模块区间从 `#[cfg(test)]` / `#[cfg(all(test, …))]` 属性行起，到紧随的
+//   `mod … {` 闭合花括号行止；✗ 不得截断到文件尾——嵌套测试模块之后还接着大段生产代码。
+// ✓ 单条目 `#[cfg(test)] fn` 不豁免（其后的生产区域仍要计数）。
+// ✓ 取字面量走逐字符行扫描：行注释 / 块注释状态跨行携带，rs 的 `"` 与 js 的
+//   `"` `'` `` ` `` 都算字面量定界符，HTML 另分标签段 / 文本段，CSS 只取引号内的值。
+//   ✗ 别在别的脚本里再写一份同口径实现。
+// ⚠ 已知盲区一：日志宏窗口只回溯两行，跨三行以上的日志调用会把中文误判成 UI 串。
+//   正解是判「上一行的调用括号是否仍未闭合」，未实现；判据宁可假红（收紧预算表或
+//   改写成单行日志），不可假绿。
+// ⚠ 已知盲区二：跨行模板字符串不计——未闭合的反引号按普通代码字符处理。
+//   现仓库里成对的跨行反引号全部出现在中文注释里（反引号被当引号用），
+//   引入跨行态会让一个游离反引号把后续整行吞进字符串段。
+// ⚠ 已知盲区三：Rust 字符字面量（`'中'`）与 CJK Ext B 起（U+20000+）不计——
+//   UI 文案不走这两个通道，出现即按评审处理。
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const CJK = /[\u3400-\u9fff\uf900-\ufaff]/;
+const PACKS = ["src-tauri/locales/zh-CN.json", "src-tauri/locales/en-US.json"];
+const KEY_RE = /^[a-z0-9]+(-[a-z0-9]+)*(\.[a-z0-9]+(-[a-z0-9]+)*){1,4}$/;
+// ✓ `lang.` 是唯一豁免命名空间：末段是 ISO 语言码原形（大小写敏感），与
+//   `i18n::locale_codes()` 逐字相同——前端靠 `"lang." + code` 拼键，✗ 不改键名迁就通用文法。
+const LANG_KEY_RE = /^lang\.[a-z]{2}-[A-Z]{2}$/;
+const LANG_CODES = ["zh-CN", "en-US"]; // 与 src-tauri/src/i18n.rs 的 locale_codes() 文本对账
+// ⚠ 匹配占位符时一律 `new RegExp(PLACEHOLDER.source, "g")` 现取新对象：带 `g` 的
+//   共享正则在 `test`/`exec` 之间保留 `lastIndex`，复用常量会漏判同一 key 的第二个占位符。
+const PLACEHOLDER = /\{([a-z][a-z0-9_]*)\}/g;
+const DEBT_FILE = "tools/i18n-debt.txt";
+const I18N_RS = "src-tauri/src/i18n.rs";
+// ✓ 日志关键字必须带边界形态（`assert!` / `assert_`）：裸 `assert` 会让任意含该子串的
+//   行连带豁免其后两行，把真正的 UI 文案藏进窗口里。
+const LOG_HINTS = ["append_log", "append_verbose_log", "_log!(", "println!", "assert!", "assert_", "panic!"];
+// UI 文件口径 = 下面每条 glob 的全部命中（✗ 不维护白名单常量：新文件必须自动进表）。
+const UI_GLOBS = [
+  ["src-tauri/dist", /\.html$/],
+  ["src-tauri/dist/scripts", /\.js$/],
+  ["src-tauri/dist/styles", /\.css$/],
+  ["src-tauri/src", /\.rs$/],
+];
+// ✓ 已闭的文案通道后缀：`content: "中文"` 一类的 CSS 通道、模板字符串通道都靠各自那条
+//   glob 在册；删掉一条 glob 时 --selftest 的口径体检按这张表兜底。
+const REQUIRED_EXT = [".html", ".js", ".css", ".rs"];
+
+const ROOT = path.resolve(import.meta.dirname, "..");
+
+// ── 文件清单与词法扫描 ──────────────────────────────────────────────
+
+/** UI 文件口径：逐条 glob 递归读目录、按后缀筛、拼仓库根相对路径、排序去重。
+ *  ✓ 按 UI_GLOBS 顺序分组返回，--selftest 的口径体检直接读每组条数（写坏一条 glob
+ *    会让整类文件静默脱离监管，样本用例看不见）。 */
+function listUiFilesByGlob(root) {
+  const groups = [];
+  for (const [dir, re] of UI_GLOBS) {
+    const hits = [];
+    const abs = path.join(root, dir);
+    if (fs.existsSync(abs)) {
+      for (const e of fs.readdirSync(abs, { recursive: true })) {
+        const relInside = String(e).replace(/\\/g, "/");
+        if (!re.test(relInside)) continue;
+        const absFile = path.join(abs, relInside);
+        if (!fs.statSync(absFile).isFile()) continue;
+        hits.push(`${dir}/${relInside}`);
+      }
+    }
+    groups.push(hits.sort());
+  }
+  return groups;
+}
+
+const listUiFiles = (root) => [...new Set(listUiFilesByGlob(root).flat())].sort();
+
+const kindOf = (rel) => (rel.endsWith(".rs") ? "rs" : rel.endsWith(".js") ? "js" : rel.endsWith(".css") ? "css" : "html");
+const readLines = (abs) => fs.readFileSync(abs, "utf-8").split(/\r?\n/);
+
+/** 从 start 处的引号读到配对闭引号；未闭合返回 null（本行余下按普通代码处理）。 */
+function readQuoted(line, start, q) {
+  let i = start + 1;
+  while (i < line.length) {
+    if (line[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    if (line[i] === q) return { content: line.slice(start + 1, i), end: i + 1 };
+    i += 1;
+  }
+  return null;
+}
+
+/** js/rs 单行扫描：返回代码段（非注释）内的字符串字面量与该行的花括号净增量。
+ *  ✓ 括号配对必须走这条同一个分词器：字符串里的 `{}`、Rust 字符字面量 `'{'`、
+ *    行注释 / 块注释里的 `{}` 都会让朴素 strip 版算出假闭合点。 */
+function scanCodeLine(line, st, kind) {
+  const out = [];
+  let depth = 0;
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i];
+    if (st.block) {
+      if (ch === "*" && line[i + 1] === "/") {
+        st.block = false;
+        i += 2;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && line[i + 1] === "/") return { literals: out, depth }; // 行注释到行尾
+    if (ch === "/" && line[i + 1] === "*") {
+      st.block = true;
+      i += 2;
+      continue;
+    }
+    const inJs = kind === "js";
+    // ✓ 反引号只对 js 生效：rs 无反引号语法，HTML 走 scanHtmlLine 另一条扫描器。
+    if (ch === '"' || ((ch === "'" || ch === "`") && inJs)) {
+      const r = readQuoted(line, i, ch);
+      if (r) {
+        out.push(r.content);
+        i = r.end;
+        continue;
+      }
+    }
+    // Rust 字符字面量 `'{'`：整体跳过，既不取字面量也不计括号（生命周期 `'a` 不匹配）。
+    if (kind === "rs" && ch === "'") {
+      const close = i + 1 < line.length ? line.indexOf("'", i + 1) : -1;
+      if (close === i + 2 || (line[i + 1] === "\\" && close > i + 2)) {
+        i = close + 1;
+        continue;
+      }
+    }
+    if (ch === "{") depth += 1;
+    else if (ch === "}") depth -= 1;
+    i += 1;
+  }
+  return { literals: out, depth };
+}
+
+/** html 单行扫描：标签外文本段 + 标签内带引号的属性值；st 携带 <!-- --> 与标签态。 */
+function scanHtmlLine(line, st) {
+  const out = [];
+  let text = "";
+  let i = 0;
+  const flush = () => {
+    if (text.trim() !== "") out.push(text);
+    text = "";
+  };
+  while (i < line.length) {
+    const ch = line[i];
+    if (st.block) {
+      const e = line.indexOf("-->", i);
+      if (e < 0) return out;
+      st.block = false;
+      i = e + 3;
+      continue;
+    }
+    if (ch === "<") {
+      flush();
+      if (line.startsWith("<!--", i)) {
+        st.block = true;
+        i += 4;
+        continue;
+      }
+      st.tag = true;
+      i += 1;
+      continue;
+    }
+    if (st.tag) {
+      if (ch === ">") {
+        st.tag = false;
+        i += 1;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        const r = readQuoted(line, i, ch);
+        if (r) {
+          out.push(r.content);
+          i = r.end;
+          continue;
+        }
+      }
+      i += 1;
+      continue;
+    }
+    text += ch;
+    i += 1;
+  }
+  flush();
+  return out;
+}
+
+/** css 单行扫描：只取引号内的值——`content: "中文"` 是 CSS 唯一的用户可见文案通道；
+ *  CSS 块注释跨行携带并豁免，选择器 / 属性名 / 未加引号的字体名一律不计。 */
+function scanCssLine(line, st) {
+  const out = [];
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i];
+    if (st.block) {
+      if (ch === "*" && line[i + 1] === "/") {
+        st.block = false;
+        i += 2;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && line[i + 1] === "*") {
+      st.block = true;
+      i += 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const r = readQuoted(line, i, ch);
+      if (r) {
+        out.push(r.content);
+        i = r.end;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  return out;
+}
+
+/** 判据 6 的行窗口口径：所在行或前两行含日志宏 / assert / panic 关键字 ⇒ 不算 UI 串。 */
+function isUiLiteral(lines, idx0) {
+  for (let i = Math.max(0, idx0 - 2); i <= idx0; i++) {
+    if (LOG_HINTS.some((h) => lines[i].includes(h))) return false;
+  }
+  return true;
+}
+
+/** 顶层逗号切分 cfg 条件（括号内的逗号不算分隔）。 */
+function splitCfgTerms(inner) {
+  const terms = [];
+  let depth = 0;
+  let cur = "";
+  for (const ch of inner) {
+    if (ch === "(") depth += 1;
+    if (ch === ")") depth -= 1;
+    if (ch === "," && depth === 0) {
+      terms.push(cur.trim());
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  terms.push(cur.trim());
+  return terms;
+}
+
+/** cfg 条件是否「只在测试构建里成立」：`test`，或 `all(…, test, …)`（递归展开）。
+ *  ✓ `any(test, …)` 与 `not(test)` 都不算——前者在非测试构建里同样编译，后者是生产分支。 */
+function isTestCond(inner) {
+  const terms = splitCfgTerms(inner);
+  if (terms.length === 1) {
+    const m = /^all\((.*)\)$/.exec(terms[0]);
+    if (m) return isTestCond(m[1]);
+    return terms[0] === "test";
+  }
+  return terms.some((t) => t === "test");
+}
+
+/** 属性行是否 `#[cfg(test)]` / `#[cfg(all(test, …))]` 形态。 */
+function isTestAttrLine(line) {
+  const m = /^\s*#\[cfg\((.*)\)\]\s*$/.exec(line);
+  return m ? isTestCond(m[1]) : false;
+}
+
+const MOD_OPEN_RE = /^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z0-9_]+\s*\{/;
+
+/** 属性行之后 `mod … {` 的行号：中间只允许属性行 / 文档行 / 空行，最远 4 行；否则返回 -1。
+ *  ✓ 只认「属性 + 模块」这一种形态：`#[cfg(test)] fn` 单条目返回 -1，其后的生产区域不受豁免。 */
+function findTestModLine(lines, i) {
+  if (!isTestAttrLine(lines[i])) return -1;
+  for (let j = i + 1; j <= Math.min(lines.length - 1, i + 4); j++) {
+    const l = lines[j];
+    if (l.trim() === "" || /^\s*(\/\/\/|#!?\[)/.test(l)) continue;
+    return MOD_OPEN_RE.test(l) ? j : -1;
+  }
+  return -1;
+}
+
+/** Rust 测试模块豁免掩码：mask[i] 为真 ⇒ 第 i 行落在「属性行 … 模块闭合花括号行」区间内。
+ *  ✓ 闭合点由 scanCodeLine 的花括号净增量推出，从 `mod … {` 行累计回到该行的起始深度为止；
+ *  ⚠ 全仓花括号不配对（未闭合 raw string 等）时区间延伸到文件尾，与截断口径同向：宁严不松。 */
+function testModMask(lines) {
+  const mask = new Array(lines.length).fill(false);
+  const st = { block: false };
+  let depth = 0;
+  let open = null;
+  for (let i = 0; i < lines.length; i++) {
+    if (!open) {
+      const j = findTestModLine(lines, i);
+      if (j >= 0) open = { modLine: j, base: depth };
+    }
+    if (open) mask[i] = true;
+    depth += scanCodeLine(lines[i], st, "rs").depth;
+    if (open && i >= open.modLine && depth <= open.base) open = null;
+  }
+  return mask;
+}
+
+/** 扫一个 UI 文件，返回「非日志中文字面量」清单 [{no, text}]（判据 6 的计数来源）。 */
+function fileLiterals(rel, lines) {
+  const kind = kindOf(rel);
+  const st = { block: false, tag: false };
+  const mask = kind === "rs" ? testModMask(lines) : null;
+  const items = [];
+  for (let i = 0; i < lines.length; i++) {
+    // ✓ 豁免行照样过分词器：块注释状态要跨行携带，跳过会让其后的代码被当注释吞掉。
+    const segs = kind === "html"
+      ? scanHtmlLine(lines[i], st)
+      : kind === "css"
+        ? scanCssLine(lines[i], st)
+        : scanCodeLine(lines[i], st, kind).literals;
+    if (mask && mask[i]) continue;
+    for (const seg of segs) {
+      if (!CJK.test(seg)) continue;
+      if (!isUiLiteral(lines, i)) continue;
+      items.push({ no: i + 1, text: seg });
+    }
+  }
+  return items;
+}
+
+// ── 判据实现（每条打印命中的文件与行）────────────────────────────────
+
+const placeholdersOf = (s) => {
+  const re = new RegExp(PLACEHOLDER.source, "g");
+  const set = new Set();
+  for (const m of s.matchAll(re)) set.add(m[1]);
+  return set;
+};
+
+function checkPacks(cfg, errors) {
+  // 判据 1：包可解析 + 键命名合规 + `lang.` 键集自洽 + 与 locale_codes() 字面量对账
+  const packs = {};
+  const keyLines = {};
+  for (const role of ["zh", "en"]) {
+    const rel = cfg.packs[role];
+    const abs = path.join(cfg.root, rel);
+    let obj;
+    keyLines[role] = [];
+    try {
+      keyLines[role] = readLines(abs);
+      obj = JSON.parse(fs.readFileSync(abs, "utf-8"));
+    } catch (e) {
+      errors.push({ rule: 1, where: rel, msg: `JSON 解析失败：${e.message}`, fix: "修复语言包语法" });
+      obj = null;
+    }
+    packs[role] = obj && typeof obj === "object" ? obj : null;
+    if (!packs[role]) continue;
+    const lineOf = (k) => {
+      const i = keyLines[role].findIndex((l) => l.includes(`"${k}"`));
+      return i >= 0 ? `${rel}:${i + 1}` : rel;
+    };
+    for (const [k, v] of Object.entries(packs[role])) {
+      const isLang = k.startsWith("lang.");
+      if (isLang ? !LANG_KEY_RE.test(k) : !KEY_RE.test(k)) {
+        errors.push({ rule: 1, where: lineOf(k), msg: `键 ${k} 违反文法（lang. 前缀只能走 LANG_KEY_RE）`, fix: "改成小写点分段，或恢复语言码原形" });
+      }
+      if (typeof v !== "string" || v.trim() === "") {
+        errors.push({ rule: 1, where: lineOf(k), msg: `键 ${k} 的值必须是非空字符串`, fix: "补齐译文或删键" });
+      }
+    }
+    const langKeys = Object.keys(packs[role]).filter((k) => LANG_KEY_RE.test(k)).sort();
+    const want = LANG_CODES.map((c) => `lang.${c}`).sort();
+    if (JSON.stringify(langKeys) !== JSON.stringify(want)) {
+      errors.push({ rule: 1, where: rel, msg: `lang. 键集 ${JSON.stringify(langKeys)} ≠ LANG_CODES 映射 ${JSON.stringify(want)}`, fix: "lang. 键必须与 locale_codes() 一一对应" });
+    }
+  }
+
+  // 判据 1 对账：脚本不 exec Rust，靠读 i18n.rs 里 locale_codes() 的字面量
+  const srcAbs = path.join(cfg.root, cfg.localeSrc);
+  let codes = null;
+  try {
+    const m = /fn\s+locale_codes\s*\(\s*\)[^{]*\{([\s\S]*?)\}/.exec(fs.readFileSync(srcAbs, "utf-8"));
+    if (m) codes = [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]);
+  } catch {
+    codes = null;
+  }
+  if (!codes || JSON.stringify([...codes].sort()) !== JSON.stringify([...LANG_CODES].sort())) {
+    errors.push({ rule: 1, where: cfg.localeSrc, msg: `locale_codes() 口径变了（源码 ${JSON.stringify(codes)} vs 脚本 ${JSON.stringify(LANG_CODES)}），脚本需同步`, fix: "同步本脚本 LANG_CODES / PACKS" });
+  }
+
+  if (!packs.zh || !packs.en) return packs;
+
+  // 判据 2：两包键集完全一致（对称差分别列出）
+  const zhKeys = new Set(Object.keys(packs.zh));
+  const enKeys = new Set(Object.keys(packs.en));
+  const lineOf = (role, k) => {
+    const i = keyLines[role].findIndex((l) => l.includes(`"${k}"`));
+    return i >= 0 ? `${cfg.packs[role]}:${i + 1}` : cfg.packs[role];
+  };
+  for (const k of [...zhKeys].sort()) {
+    if (!enKeys.has(k)) errors.push({ rule: 2, where: lineOf("zh", k), msg: `missing in en: ${k}`, fix: "在 en-US.json 补齐该键" });
+  }
+  for (const k of [...enKeys].sort()) {
+    if (!zhKeys.has(k)) errors.push({ rule: 2, where: lineOf("en", k), msg: `missing in zh: ${k}`, fix: "在 zh-CN.json 补齐该键" });
+  }
+
+  // 判据 3：同一 key 两包占位符集合一致（顺序无关）
+  for (const k of [...zhKeys].sort()) {
+    if (!enKeys.has(k)) continue;
+    const vz = packs.zh[k];
+    const ve = packs.en[k];
+    if (typeof vz !== "string" || typeof ve !== "string") continue;
+    const sz = placeholdersOf(vz);
+    const se = placeholdersOf(ve);
+    const diff = [...sz].filter((x) => !se.has(x)).concat([...se].filter((x) => !sz.has(x)));
+    if (diff.length) {
+      errors.push({ rule: 3, where: `${lineOf("zh", k)} / ${lineOf("en", k)}`, msg: `${k} 占位符集合不一致 zh{${[...sz].sort().join(",")}} vs en{${[...se].sort().join(",")}}，差集 {${diff.sort().join(",")}}`, fix: "两包同一键的占位符名必须相同" });
+    }
+  }
+
+  // 判据 4：en-US 不含 CJK；例外只有 `lang.*` 自指键
+  for (const [k, v] of Object.entries(packs.en)) {
+    if (LANG_KEY_RE.test(k)) continue;
+    if (typeof v === "string" && CJK.test(v)) {
+      errors.push({ rule: 4, where: lineOf("en", k), msg: `en-US 键 ${k} 的值含中文（例外只有 lang. 自指键）`, fix: "翻成英文" });
+    }
+  }
+  return packs;
+}
+
+const REF_I18N_QUALIFIED = /\bi18n::t(?:f)?\(\s*"([^"]+)"/g;
+const REF_BARE = /(?<![\w.:])t(?:f)?\(\s*"([^"]+)"/g;
+const REF_DATA_I18N = /data-i18n[a-zA-Z-]*="([^"]+)"/g;
+
+function checkRefs(cfg, packs, errors) {
+  if (!packs.zh || !packs.en) return;
+  // 判据 5：所有取文案的引用键必须存在于两份包
+  for (const rel of cfg.uiFiles) {
+    const kind = kindOf(rel);
+    const lines = readLines(path.join(cfg.root, rel));
+    const mask = kind === "rs" ? testModMask(lines) : null;
+    for (let i = 0; i < lines.length; i++) {
+      if (mask && mask[i]) continue;
+      // CSS 没有取文案的语法（值走判据 6 的裸中文口径），✗ 不得套用 js 的裸 `t(` 模式。
+      const patterns = kind === "html"
+        ? [REF_DATA_I18N]
+        : kind === "rs"
+          ? [REF_I18N_QUALIFIED, REF_BARE]
+          : kind === "js"
+            ? [REF_BARE]
+            : [];
+      for (const re of patterns) {
+        for (const m of lines[i].matchAll(new RegExp(re.source, "g"))) {
+          const k = m[1];
+          if (!(k in packs.zh) || !(k in packs.en)) {
+            errors.push({ rule: 5, where: `${rel}:${i + 1}`, msg: `引用键 ${k} 不在两份语言包`, fix: "补键或改引用" });
+          }
+        }
+      }
+    }
+  }
+}
+
+/** 预算表取数：行格式必须严格是 `<路径>\t<非负整数>`。
+ *  ✓ 非法行必须红并报到行号：`Number(" ")` 一类的静默 NaN 会让该文件同时躲过
+ *    「超出」与「低于」两条比较，直接推翻表头「✗ 手改数字一律无效」。 */
+function parseDebt(cfg, errors) {
+  const abs = path.join(cfg.root, cfg.debt);
+  if (!fs.existsSync(abs)) return null;
+  const map = new Map();
+  const rows = fs.readFileSync(abs, "utf-8").split(/\r?\n/);
+  for (let i = 0; i < rows.length; i++) {
+    const raw = rows[i];
+    if (raw === "" || raw.startsWith("#")) continue;
+    const m = /^([^\t]+)\t(\d+)$/.exec(raw);
+    if (!m) {
+      errors.push({ rule: 6, where: `${cfg.debt}:${i + 1}`, msg: `预算行格式非法（须为 <路径> TAB <非负整数>）：${JSON.stringify(raw)}`, fix: "node tools/check-i18n.mjs --budget-write 重生成" });
+      continue;
+    }
+    map.set(m[1], Number(m[2]));
+  }
+  return map;
+}
+
+function checkBudget(cfg, errors) {
+  // 判据 6：裸中文预算棘轮——超出红，低于也红（防「悄悄少翻」）
+  const budget = parseDebt(cfg, errors);
+  if (!budget) {
+    errors.push({ rule: 6, where: cfg.debt, msg: "预算表不存在", fix: "node tools/check-i18n.mjs --budget-write" });
+    return;
+  }
+  const seen = new Set();
+  for (const rel of cfg.uiFiles) {
+    const items = fileLiterals(rel, readLines(path.join(cfg.root, rel)));
+    seen.add(rel);
+    const limit = budget.get(rel);
+    if (limit === undefined) {
+      errors.push({ rule: 6, where: rel, msg: `不在预算表（现状 ${items.length} 条）`, fix: "node tools/check-i18n.mjs --budget-write 入表" });
+      continue;
+    }
+    if (items.length > limit) {
+      errors.push({ rule: 6, where: rel, msg: `裸中文 ${items.length} 条 > 预算 ${limit}，超出的每一串：`, fix: "迁入语言包，或确属非 UI 文案再 --budget-write", items: items.map((it) => ({ where: `${rel}:${it.no}`, text: it.text })) });
+    } else if (items.length < limit) {
+      errors.push({ rule: 6, where: rel, msg: `裸中文 ${items.length} 条 < 预算 ${limit}`, fix: "node tools/check-i18n.mjs --budget-write 收紧（防「悄悄少翻」）" });
+    }
+  }
+  for (const rel of budget.keys()) {
+    if (!seen.has(rel)) {
+      errors.push({ rule: 6, where: cfg.debt, msg: `预算表残留已不存在的文件 ${rel}`, fix: "node tools/check-i18n.mjs --budget-write 重生成" });
+    }
+  }
+}
+
+function collectViolations(cfg) {
+  const errors = [];
+  const packs = checkPacks(cfg, errors);
+  checkRefs(cfg, packs, errors);
+  checkBudget(cfg, errors);
+  return errors;
+}
+
+const fmt = (e) => {
+  const head = `[i18n] ${e.where} [判据${e.rule}] ${e.msg} → ${e.fix}`;
+  if (!e.items) return head;
+  const shown = e.items.slice(0, 30).map((it) => `[i18n] ${it.where} [判据6] ${JSON.stringify(it.text).slice(0, 60)} → 迁入语言包`);
+  const more = e.items.length > 30 ? [`[i18n]   …… 另有 ${e.items.length - 30} 条`] : [];
+  return [head, ...shown, ...more].join("\n");
+};
+
+// ── 主流程与子命令 ──────────────────────────────────────────────────
+
+const prodCfg = () => ({
+  root: ROOT,
+  packs: { zh: PACKS[0], en: PACKS[1] },
+  localeSrc: I18N_RS,
+  uiFiles: listUiFiles(ROOT),
+  debt: DEBT_FILE,
+});
+
+/** 收预算表：✓ 必须先过一致性判据 1–5——语言包已损坏时收表会把「引用键缺失」一类
+ *    真问题一并冻进预算，后续提交就再也看不见它。 */
+function budgetWrite() {
+  const cfg = prodCfg();
+  const errors = [];
+  const packs = checkPacks(cfg, errors);
+  checkRefs(cfg, packs, errors);
+  if (errors.length) {
+    for (const e of errors) console.log(fmt(e));
+    console.log(`[i18n] ✗ 判据 1–5 有 ${errors.length} 项不通过，拒绝写预算表`);
+    process.exit(1);
+  }
+  const rows = cfg.uiFiles.map((rel) => [rel, fileLiterals(rel, readLines(path.join(ROOT, rel))).length]);
+  const total = rows.reduce((s, [, n]) => s + n, 0);
+  const header = [
+    "# 裸中文预算棘轮表 —— 由 tools/check-i18n.mjs（判据 6）消费。",
+    "# 格式：<仓库根相对路径>\t<允许的非日志中文串条数>",
+    "# ✗ 手改数字一律无效：复跑全量校验时实际条数与表内任何方向不一致都会转红。",
+    "#   翻译落地后跑 `node tools/check-i18n.mjs --budget-write` 收紧（后续翻译的棘轮方向只降不升）。",
+  ].join("\n");
+  fs.writeFileSync(path.join(ROOT, DEBT_FILE), `${header}\n${rows.map(([f, n]) => `${f}\t${n}`).join("\n")}\n`);
+  console.log(`[i18n] 已写 ${DEBT_FILE}：${rows.length} 个文件，裸中文合计 ${total} 条`);
+}
+
+// ── selftest：判据的常驻注入用例 ───────────────────────────────────
+// ✓ 每个样本声明期望命中的「判据编号 + 消息子串」：锚点粒度必须细到子分支——
+//   只按编号匹配时，删掉某个子检查仍会以同一编号命中，锚点照报 OK。
+// ✓ 期望落空必须打印 ANCHOR MISS；只报「几红几绿」而不指认判据，等于没自测。
+// ✓ 期望全绿的样本同样受锚点保护：该分支的豁免逻辑一旦失效，多出的违规同样报 MISS。
+const zhGood = { "app.name": "外设监控", "common.count": "共 {n} 项", "lang.zh-CN": "简体中文", "lang.en-US": "English" };
+const enGood = { "app.name": "Peripherals", "common.count": "{n} items", "lang.zh-CN": "简体中文", "lang.en-US": "English" };
+const I18N_FAKE = 'pub const fn locale_codes() -> [&\'static str; 2] {\n    ["zh-CN", "en-US"]\n}\n';
+const I18N_DRIFT = 'pub const fn locale_codes() -> [&\'static str; 1] {\n    ["zh-CN"]\n}\n';
+const clone = (o) => JSON.parse(JSON.stringify(o));
+
+/** 样本的共同底座：语言包正常、两个 UI 文件各 0 条中文。 */
+function sampleBase() {
+  return {
+    "locales/zh-CN.json": clone(zhGood),
+    "locales/en-US.json": clone(enGood),
+    "src/i18n.rs": I18N_FAKE,
+    "src/app.js": "const x = 1;\n",
+  };
+}
+
+/** rs 样本片段：测试模块（内含中文）+ 模块闭合之后的一条生产 UI 串。
+ *  ✓ Rust 行逐条成串、不得行首裸排：注释登记表的锚点提取认 Rust 文法，行首出现
+ *    `mod … {` / `fn …` 会把样本当真实符号，本文件后半段的判据就被记到幻影锚点上。 */
+function rsTestModThenProd(attr) {
+  return [
+    attr,
+    "mod tests {",
+    "    #[test]",
+    "    fn covers_something() {",
+    '        let s = "测试模块内部文案";',
+    "        let _ = s;",
+    "    }",
+    "}",
+    "",
+    "pub fn label() -> String {",
+    '    "模块闭合后的生产文案".to_string()',
+    "}",
+    "",
+  ].join("\n");
+}
+
+const SAMPLES = [
+  {
+    name: "S1 键名文法违规",
+    files: () => {
+      const s = sampleBase();
+      s["locales/zh-CN.json"]["Common.Bad"] = "x";
+      s["locales/en-US.json"]["Common.Bad"] = "x";
+      return s;
+    },
+    expect: [{ rule: 1, msg: "违反文法" }],
+  },
+  {
+    name: "S1b lang. 键集多出语言码",
+    files: () => {
+      const s = sampleBase();
+      s["locales/zh-CN.json"]["lang.fr-FR"] = "Français";
+      s["locales/en-US.json"]["lang.fr-FR"] = "Français";
+      return s;
+    },
+    expect: [{ rule: 1, msg: "lang. 键集" }],
+  },
+  {
+    name: "S1c locale_codes() 口径漂移",
+    files: () => {
+      const s = sampleBase();
+      s["src/i18n.rs"] = I18N_DRIFT;
+      return s;
+    },
+    expect: [{ rule: 1, msg: "locale_codes() 口径变了" }],
+  },
+  {
+    name: "S2 en 缺键",
+    files: () => {
+      const s = sampleBase();
+      delete s["locales/en-US.json"]["app.name"];
+      return s;
+    },
+    expect: [{ rule: 2, msg: "missing in en: app.name" }],
+  },
+  {
+    name: "S2b zh 缺键",
+    files: () => {
+      const s = sampleBase();
+      delete s["locales/zh-CN.json"]["common.count"];
+      return s;
+    },
+    expect: [{ rule: 2, msg: "missing in zh: common.count" }],
+  },
+  {
+    name: "S3 占位符改名",
+    files: () => {
+      const s = sampleBase();
+      s["locales/zh-CN.json"]["common.count"] = "共 {num} 项";
+      return s;
+    },
+    expect: [{ rule: 3, msg: "common.count 占位符集合不一致" }],
+  },
+  {
+    name: "S4 en 值含中文",
+    files: () => {
+      const s = sampleBase();
+      s["locales/en-US.json"]["app.name"] = "外设监控";
+      return s;
+    },
+    expect: [{ rule: 4, msg: "en-US 键 app.name 的值含中文" }],
+  },
+  {
+    name: "S5 js 裸 t() 引用缺键",
+    files: () => {
+      const s = sampleBase();
+      s["src/app.js"] = 'const a = t("no.key.js");\nconst b = tf("no.key.js2");\n';
+      return s;
+    },
+    expect: [{ rule: 5, msg: "引用键 no.key.js 不在两份语言包" }, { rule: 5, msg: "引用键 no.key.js2" }],
+  },
+  {
+    name: "S5b rs 限定名 i18n::t() 引用缺键",
+    files: () => {
+      const s = sampleBase();
+      s["src/widget.rs"] = 'let s = i18n::t("no.key.rs");\nlet u = i18n::tf("no.key.rs2", &[]);\n';
+      return s;
+    },
+    expect: [{ rule: 5, msg: "引用键 no.key.rs" }, { rule: 5, msg: "引用键 no.key.rs2" }],
+  },
+  {
+    name: "S5c HTML data-i18n* 引用缺键",
+    files: () => {
+      const s = sampleBase();
+      s["index.html"] = '<span data-i18n="no.key.html">x</span>\n<i data-i18n-title="no.key.attr">y</i>\n';
+      return s;
+    },
+    expect: [{ rule: 5, msg: "引用键 no.key.html" }, { rule: 5, msg: "引用键 no.key.attr" }],
+  },
+  {
+    name: "S6 裸中文超出预算",
+    files: () => {
+      const s = sampleBase();
+      s["src/app.js"] = 'const a = "确定";\nconst b = "取消";\n';
+      return s;
+    },
+    expect: [{ rule: 6, msg: "裸中文 2 条 > 预算 0" }],
+  },
+  {
+    name: "S7 预算虚高不收紧",
+    files: () => ({ ...sampleBase(), __debt: [["src/i18n.rs", 0], ["src/app.js", 2]] }),
+    expect: [{ rule: 6, msg: "裸中文 0 条 < 预算 2" }],
+  },
+  {
+    name: "S8 JS 模板字符串中文",
+    files: () => {
+      const s = sampleBase();
+      s["src/app.js"] = "const el = document.body;\nel.textContent = `已保存`;\n";
+      return s;
+    },
+    expect: [{ rule: 6, msg: "裸中文 1 条 > 预算 0" }, { rule: 6, msg: "已保存" }],
+  },
+  {
+    name: "S9 测试模块闭合后恢复计数",
+    files: () => {
+      const s = sampleBase();
+      s["src/widget.rs"] = rsTestModThenProd("#[cfg(test)]");
+      return s;
+    },
+    // ⚠ 期望条数是 1 而不是 2：模块内那条中文必须被豁免，只算闭合之后的生产串。
+    expect: [{ rule: 6, msg: "裸中文 1 条 > 预算 0" }, { rule: 6, msg: "模块闭合后的生产文案" }],
+  },
+  {
+    name: "S10 cfg(all(test, …)) 测试模块豁免",
+    files: () => {
+      const s = sampleBase();
+      const rs = rsTestModThenProd('#[cfg(all(test, target_os = "windows"))]')
+        .replace('    "模块闭合后的生产文案".to_string()\n', '    "ok"\n');
+      s["src/widget.rs"] = rs;
+      return s;
+    },
+    expect: [],
+  },
+  {
+    name: "S11 文件不在预算表",
+    files: () => ({ ...sampleBase(), __debt: [["src/i18n.rs", 0]] }),
+    expect: [{ rule: 6, msg: "不在预算表" }],
+  },
+  {
+    name: "S12 预算表残留已不存在的文件",
+    files: () => ({ ...sampleBase(), __debt: [["src/i18n.rs", 0], ["src/app.js", 0], ["src/gone.js", 3]] }),
+    expect: [{ rule: 6, msg: "预算表残留已不存在的文件 src/gone.js" }],
+  },
+  {
+    name: "S13 预算表计数非整数",
+    files: () => ({ ...sampleBase(), __debt: [["src/i18n.rs", 0], ["src/app.js", "x"]] }),
+    expect: [{ rule: 6, msg: "预算行格式非法" }],
+  },
+  {
+    name: "GOOD 全绿基线",
+    files: () => {
+      const s = sampleBase();
+      s["src/app.js"] = 'const s = t("app.name");\n';
+      return s;
+    },
+    expect: [],
+  },
+];
+
+/** 真实仓库的 UI 口径体检：每条 glob 必须都有命中，且四类通道都在扩展名集合里。
+ *  ✓ 样本全在临时目录里跑，看不见 UI_GLOBS 本身——路径打错会让整类真实文件静默
+ *    脱离监管；「删掉一条 glob」比写坏更隐蔽（剩下的每条仍 >0 命中），故再按扩展名
+ *    钉一遍：新增一类文案通道时这里与 UI_GLOBS 必须一起改。 */
+function checkGlobCoverage() {
+  const groups = listUiFilesByGlob(ROOT);
+  const exts = new Set(groups.flat().map((f) => path.extname(f)));
+  let fail = 0;
+  for (let i = 0; i < UI_GLOBS.length; i++) {
+    const [dir, re] = UI_GLOBS[i];
+    if (groups[i].length > 0) {
+      console.log(`OK  UI 口径 ${dir} ${re}：${groups[i].length} 个文件`);
+    } else {
+      console.log(`ANCHOR MISS  UI 口径 ${dir} ${re}：真实仓库 0 命中（路径或后缀写坏）`);
+      fail = 1;
+    }
+  }
+  for (const ext of REQUIRED_EXT) {
+    if (exts.has(ext)) continue;
+    console.log(`ANCHOR MISS  UI 口径缺少 ${ext} 通道（真实仓库该后缀 0 命中）`);
+    fail = 1;
+  }
+  return fail;
+}
+
+/** 落盘一个样本并跑全量判据；wantDebt 为 null 时按「每个 UI 文件预算 0」生成表。 */
+function runSample(dir, spec, wantDebt) {
+  const uiFiles = [];
+  for (const [rel, content] of Object.entries(spec)) {
+    if (rel.startsWith("__")) continue;
+    const abs = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, typeof content === "string" ? content : `${JSON.stringify(content, null, 2)}\n`);
+    if (!rel.startsWith("locales/")) uiFiles.push(rel);
+  }
+  const rows = wantDebt || uiFiles.map((f) => [f, 0]);
+  fs.writeFileSync(path.join(dir, "debt.txt"), `${rows.map(([f, n]) => `${f}\t${n}`).join("\n")}\n`);
+  return collectViolations({
+    root: dir,
+    packs: { zh: "locales/zh-CN.json", en: "locales/en-US.json" },
+    localeSrc: "src/i18n.rs",
+    uiFiles: uiFiles.sort(),
+    debt: "debt.txt",
+  });
+}
+
+function selftest() {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), "i18n-selftest-"));
+  let fail = 0;
+  try {
+    fail = checkGlobCoverage();
+    for (const s of SAMPLES) {
+      const dir = path.join(parent, s.name.replace(/[^\w-]+/g, "_"));
+      const spec = s.files();
+      let errors;
+      try {
+        errors = runSample(dir, spec, spec.__debt);
+      } catch (e) {
+        console.log(`ANCHOR MISS  ${s.name}：样本执行抛异常 ${e.message}`);
+        fail = 1;
+        continue;
+      }
+      const fired = [...new Set(errors.map((e) => e.rule))].sort();
+      const missed = s.expect.filter((w) => !errors.some((e) => e.rule === w.rule
+        && (e.msg.includes(w.msg) || (e.items || []).some((it) => it.text.includes(w.msg)))));
+      if (missed.length) {
+        console.log(`ANCHOR MISS  ${s.name}：期望 ${JSON.stringify(s.expect)}，实发判据 ${JSON.stringify(fired)}（${errors.length} 条）`);
+        fail = 1;
+      } else if (s.expect.length === 0 && errors.length > 0) {
+        console.log(`ANCHOR MISS  ${s.name}：期望全绿，实发 ${errors.length} 条（判据 ${JSON.stringify(fired)}）`);
+        fail = 1;
+      } else {
+        console.log(`OK  ${s.name}：命中判据 ${JSON.stringify(fired)}（${errors.length} 条违规）`);
+      }
+    }
+  } finally {
+    // ✓ temp 目录在 finally 里清：中途抛异常时既不留残留，退出码也仍是失败。
+    fs.rmSync(parent, { recursive: true, force: true });
+  }
+  const bad = SAMPLES.filter((s) => s.expect.length > 0).length;
+  console.log(fail === 0
+    ? `[i18n] selftest：通过（${bad} 坏 ${SAMPLES.length - bad} 好，锚点全命中）`
+    : "[i18n] selftest：不通过");
+  process.exit(fail);
+}
+
+const ALLOWED_FLAGS = ["--selftest", "--budget-write"];
+const flags = process.argv.slice(2);
+const unknown = flags.filter((f) => !ALLOWED_FLAGS.includes(f));
+// ✓ 未知参数必须红：`--budgetwrite` 这类拼写若静默走全量分支，会以「通过」收场。
+if (unknown.length || flags.length > 1) {
+  console.log(`[i18n] ✗ 参数不识别：${JSON.stringify(flags)}（只支持 ${ALLOWED_FLAGS.join(" / ")}，且只能给一个）`);
+  process.exit(1);
+}
+
+if (flags[0] === "--selftest") selftest();
+else if (flags[0] === "--budget-write") budgetWrite();
+else {
+  const cfg = prodCfg();
+  const errors = collectViolations(cfg);
+  for (const e of errors) console.log(fmt(e));
+  if (errors.length) {
+    console.log(`[i18n] ✗ ${errors.length} 项不通过（判据 ${[...new Set(errors.map((e) => e.rule))].sort().join("/")}）`);
+    process.exit(1);
+  }
+  console.log("[i18n] 通过：六条判据全绿");
+}

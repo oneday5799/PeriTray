@@ -73,6 +73,12 @@ jobs:
       - name: Frontend integrity checks
         run: node tools/check.mjs
 
+      # 语言包一致性与「UI 不硬编码中文」棘轮（CI 硬失败，无跳过开关）。
+      # selftest 是同一条脚本的判据锚点用例，只挂 CI 不挂 pre-commit：pre-commit 要守住
+      # AGENTS 的 1s 预算（本机实测：全量 233ms、selftest 263ms，而 check.mjs 单条已 916ms）。
+      - name: i18n consistency and hardcoded-CJK ratchet
+        run: node tools/check-i18n.mjs && node tools/check-i18n.mjs --selftest
+
       # §8.3 第 15/18 条：文档表格列数体检 + 自指型断言体检
       # （单一来源见该脚本；本地收尾验收由 tools/verify-final.mjs 调用同一条命令）
       - name: Docs audit (tables + self-referential pointers)
