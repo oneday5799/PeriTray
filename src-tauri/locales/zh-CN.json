@@ -3,7 +3,9 @@
   "common.unknown": "未知",
   "common.not-available": "N/A",
   "common.count": "共 {n} 项，剩 {left}",
+  "common.close": "关闭",
   "settings.title": "设置 - 外设监控",
+  "settings.nav.device": "设备信息",
   "settings.btn.minimize": "最小化",
   "lang.zh-CN": "简体中文",
   "lang.en-US": "English"

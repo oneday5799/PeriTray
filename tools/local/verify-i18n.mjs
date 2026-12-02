@@ -20,6 +20,12 @@
  *   `settings.title` 保留中文原文当首帧占位 ⇒ 只有 en-US 那次跑才能区分
  *   「翻译过」与「什么都没做」，故 `--lang en-US` 这一遍不是可选项。
  * ✓ 替换数必须等于标记数，且标记数必须 >0（否则等式在零标记时恒真）。
+ * ✓ 断言必须**按形态**说话：Win11（build ≥ 22000）默认走原生标题栏 ⇒ URL 带 `?ntb`
+ *   ⇒ settings.js 整块移除 `.settings-title-bar`，挂在标题栏里的宿主随之消失。
+ * ✓ 标题栏专属宿主走**条件断言**：原生标题栏形态下标 `SKIP（宿主不在）`，
+ *   ✗ 不得把宿主缺席当 PASS，也不得靠 dev 开关换形态来让断言变绿。
+ * ✓ 稳定宿主（侧栏导航标签 + 信息条关闭按钮）不在 `.settings-title-bar` 内，
+ *   两种形态下都必须 PASS —— 「标记数 >0」由此在用户默认形态下也成立。
  * ✗ 不写死标记条数：后续翻译批次会往同页加标记，写死会让本脚本在下一批落地后假红。
  * ✓ `--inject` 不是可选装饰：它把「漏掉一条属性通道」的破损函数在页面里现搭一遍，
  *   证明上一条判据**真的会红**，而不是恒真式。
@@ -91,7 +97,7 @@ function evalInPage(page, expr) {
 /** 取一个「只数标记、不写死数量」的表达式：把标记数注入到后续断言里。 */
 const countMarkers = (page) => evalInPage(page, `document.querySelectorAll("${MARKERS}").length`);
 
-function buildCases(locale, expectTitle) {
+function buildCases(locale, expectTitle, ntb) {
   const p = packs[locale];
   return [
     {
@@ -117,16 +123,39 @@ function buildCases(locale, expectTitle) {
     { page: "settings", name: "当前语言码", expr: "i18nLocale()", want: locale, note: "" },
     {
       page: "settings",
-      name: "aria-label 通道端到端",
+      name: "标题栏宿主在位（形态自证）",
+      expr: '!!document.querySelector(".settings-title-bar")',
+      want: !ntb,
+      note: "取值必须与 location.search 里的 ntb 相反 ⇒ 形态判定不是猜的",
+    },
+    {
+      page: "settings",
+      name: "aria-label 通道·稳定宿主",
+      expr: 'document.getElementById("infobar-close").getAttribute("aria-label")',
+      want: p["common.close"],
+      note: "HTML 不留静态 aria-label ⇒ 非 null 只能来自语言包；宿主在 tab 页内，两种形态都在",
+    },
+    {
+      page: "settings",
+      name: "textContent 通道·稳定宿主",
+      expr: `document.querySelector('[data-i18n="settings.nav.device"]').textContent`,
+      want: p["settings.nav.device"],
+      note: "侧栏导航标签不在 .settings-title-bar 内；zh 下与首帧原文同值，区分度靠 --lang en-US 遍",
+    },
+    {
+      page: "settings",
+      name: "aria-label 通道·标题栏",
       expr: 'document.getElementById("btn-titlebar-min").getAttribute("aria-label")',
       want: p["settings.btn.minimize"],
+      only: "frameless",
       note: "HTML 无静态中文 ⇒ 非 null 只能来自语言包（两种语言下都有区分度）",
     },
     {
       page: "settings",
-      name: "textContent 通道端到端",
+      name: "textContent 通道·标题栏",
       expr: 'document.querySelector(".settings-title-text").textContent',
       want: expectTitle,
+      only: "frameless",
       note: locale === "en-US" ? "en 下与首帧原文不同 ⇒ 真正区分「翻译过」" : "zh 下与首帧原文同值 ⇒ 无区分度，必须再跑 --lang en-US",
     },
     {
@@ -192,13 +221,23 @@ async function main() {
     process.exit(1);
   }
   const expectTitle = packs[locale]["settings.title"];
-  const cases = buildCases(locale, expectTitle);
+  const search = String(evalInPage("settings", "location.search") ?? "");
+  const ntb = new URLSearchParams(search).has("ntb");
+  const cases = buildCases(locale, expectTitle, ntb);
 
-  console.log(`\n[verify-i18n] 实例语言 = ${locale}（期望值取自 src-tauri/locales/${locale}.json）\n`);
+  console.log(`\n[verify-i18n] 实例语言 = ${locale}（期望值取自 src-tauri/locales/${locale}.json）`);
+  console.log(`[verify-i18n] 标题栏形态 = ${ntb ? "原生（?ntb ⇒ 自绘标题栏整块移除）" : "自绘无框"}`
+    + `，location.search = ${JSON.stringify(search)}\n`);
   console.log("页面      判据                        期望                              实得                              结果");
   console.log("─".repeat(100));
   let fail = 0;
+  let skip = 0;
   for (const c of cases) {
+    if (c.only === "frameless" && ntb) {
+      skip += 1;
+      console.log(`${c.page.padEnd(9)} ${c.name.padEnd(25)} ${"宿主不在".padEnd(33)} ${"".padEnd(33)} SKIP`);
+      continue;
+    }
     let got;
     try {
       got = evalInPage(c.page, c.expr);
@@ -220,12 +259,14 @@ async function main() {
   const m = countMarkers("settings");
   console.log(`[verify-i18n] settings 标记数 = ${m}，popup 标记数 = ${countMarkers("popup")}`);
   if (locale === "zh-CN") {
-    console.log("[verify-i18n] ⚠ zh-CN 这一遍里 titleContent 与 lang 两条与首帧原文同值，**不构成**"
-      + "「语言包驱动界面」的证据；必须把 config 的 language 改成 en-US 重启后再跑 --lang en-US。");
+    console.log("[verify-i18n] ⚠ zh-CN 这一遍里两条 textContent 与 lang 与首帧原文同值，**不构成**"
+      + "「语言包驱动界面」的证据；两条 aria-label 无静态原文，在 zh 下已构成区分。"
+      + "仍须把 config 的 language 改成 en-US 重启后再跑 --lang en-US。");
   }
   console.log(fail === 0
-    ? `[verify-i18n] 通过（${cases.length}${inject ? " + 注入" : ""} 条，注入项：${inject || "未跑"}）`
-    : `[verify-i18n] ✗ ${fail} 条不通过`);
+    ? `[verify-i18n] 通过（${cases.length - skip}${inject ? " + 注入" : ""} 条，`
+      + `跳过 ${skip} 条标题栏宿主，注入项：${inject || "未跑"}）`
+    : `[verify-i18n] ✗ ${fail} 条不通过（跳过 ${skip} 条标题栏宿主）`);
   process.exit(fail === 0 ? 0 : 1);
 }
 
