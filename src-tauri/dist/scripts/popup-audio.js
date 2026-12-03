@@ -3,7 +3,9 @@
  * 加载序 3/5 · 提供：loadAudioDevices()/loadAudioSessions()（render* 为内部函数）
  * 依赖：common.js(getInvoke/onTauriEvent/describeShortcutError/attachSessionTooltip/showToast/createSubmenuShell/
  *       formatDeviceName/registerContextMenu/clampMenuPosition/hideAllContextMenus/
- *       showDeviceInfoDialog/createDialog/closeDialog/bindShortcutRecorder/attachTooltip) */
+ *       showDeviceInfoDialog/createDialog/closeDialog/bindShortcutRecorder/attachTooltip)
+ *       / i18n.js（t/tf）/ popup-devices.js(showListPlaceholder，仅运行时调用：本文件加载序在前，
+ *       ✗ 顶层不得调用） */
 let audioDevices = [];
 let audioSessions = [];
 let selectedDeviceId = null;
@@ -189,8 +191,10 @@ function updateSliderValue(slider, volume) {
   }
 }
 
+// 静音态提示：✗ 只作显示文本，不得当比较键（`updateMuteButton` 的幂等比较两侧
+// 都取自本函数 ⇒ 切语言后旧文本必然不等、会被新语言的词覆盖）
 function muteStateText(isMuted, volume) {
-  return (isMuted || !(volume > 0)) ? "已静音" : "未静音";
+  return (isMuted || !(volume > 0)) ? t("popup.volume.muted") : t("popup.volume.unmuted");
 }
 
 function updateMuteButton(muteBtn, isMuted, volume, permanent) {
@@ -313,7 +317,7 @@ async function showAudioContextMenu(x, y, device) {
 
   const renameItem = document.createElement("div");
   renameItem.className = "context-menu-item";
-  renameItem.textContent = "修改信息";
+  renameItem.textContent = t("dialog.device.edit-info");
   renameItem.addEventListener("click", () => {
     hideAllContextMenus();
     showDeviceInfoDialog({
@@ -337,7 +341,7 @@ async function showAudioContextMenu(x, y, device) {
 
   const hideItem = document.createElement("div");
   hideItem.className = "context-menu-item";
-  hideItem.textContent = "隐藏";
+  hideItem.textContent = t("popup.device.hide");
   hideItem.addEventListener("click", async () => {
     await invoke("toggle_audio_device_hidden", { name: device.name });
     const config = await invoke("get_config");
@@ -349,7 +353,7 @@ async function showAudioContextMenu(x, y, device) {
 
   const shortcutItem = document.createElement("div");
   shortcutItem.className = "context-menu-item";
-  shortcutItem.textContent = "快捷键";
+  shortcutItem.textContent = t("popup.volume.shortcut");
   shortcutItem.addEventListener("click", () => {
     hideAllContextMenus();
     showDeviceShortcutDialog(device);
@@ -365,7 +369,7 @@ async function showAudioContextMenu(x, y, device) {
     } else {
       const fallbackItem = document.createElement("div");
       fallbackItem.className = "context-menu-item";
-      fallbackItem.textContent = "空间音效（系统设置）";
+      fallbackItem.textContent = t("popup.volume.spatial-system");
       fallbackItem.addEventListener("click", () => {
         hideAllContextMenus();
         const isDefault = audioDevices.find(d => d.id === device.id)?.is_default;
@@ -393,8 +397,8 @@ async function showAudioContextMenu(x, y, device) {
   // ✓ 音量页按**端点 id** 判（不是名字）：卡片的 `device.name` 是音频端点名，
   //    与 `PhysicalDevice.name` 不是同一个字符串 ⇒ 按名字判文案永远不变。
   pinItem.textContent = window.isTaskbarPinnedAudioId(device.id)
-    ? "移出任务栏"
-    : "钉到任务栏";
+    ? t("popup.device.unpin-taskbar")
+    : t("popup.device.pin-taskbar");
   pinItem.addEventListener("click", async () => {
     try {
       await invoke("toggle_taskbar_device_pin", {
@@ -436,7 +440,7 @@ function showDeviceShortcutDialog(device) {
   deviceLabel.textContent = deviceDisplayName(device.name);
   wrap.appendChild(deviceLabel);
 
-  const DEFAULT_HINT = "点击输入框后按下键盘组合键，用于快速切换到此设备。在设置中开启共享开关后，多个设备可共用同一快捷键，按下时按设备列表顺序循环切换。";
+  const DEFAULT_HINT = t("popup.volume.shortcut-hint");
 
   const row = document.createElement("div");
   row.className = "shortcut-dialog-row";
@@ -444,7 +448,7 @@ function showDeviceShortcutDialog(device) {
   const input = document.createElement("input");
   input.type = "text";
   input.className = "shortcut-key-input dialog-input";
-  input.placeholder = "点击录制快捷键";
+  input.placeholder = t("common.shortcut.record");
   input.readOnly = true;
 
   const hint = document.createElement("div");
@@ -463,7 +467,7 @@ function showDeviceShortcutDialog(device) {
     deviceShortcuts[device.id] = { name: device.name, shortcut: null };
     savedShortcut = null;
     input.value = "";
-    input.placeholder = "点击录制快捷键";
+    input.placeholder = t("common.shortcut.record");
     if (clearBtn) clearBtn.disabled = true;
     hint.textContent = DEFAULT_HINT;
     hint.style.color = "#999";
@@ -471,12 +475,12 @@ function showDeviceShortcutDialog(device) {
 
   const buttons = [];
   buttons.push({
-    text: "清除",
+    text: t("common.clear"),
     className: "danger",
     onClick: clearShortcut,
   });
   buttons.push({
-    text: "取消",
+    text: t("common.cancel"),
     className: "cancel",
     onClick: () => {
       if (recorderDispose) recorderDispose();
@@ -484,7 +488,7 @@ function showDeviceShortcutDialog(device) {
     },
   });
   buttons.push({
-    text: "完成",
+    text: t("common.done"),
     className: "confirm",
     onClick: () => {
       if (recorderDispose) recorderDispose();
@@ -493,7 +497,7 @@ function showDeviceShortcutDialog(device) {
   });
 
   const overlay = createDialog({
-    title: "设置设备快捷键",
+    title: t("popup.volume.shortcut-title"),
     content: [wrap],
     buttons,
   });
@@ -512,7 +516,7 @@ function showDeviceShortcutDialog(device) {
           deviceShortcuts[device.id] = { name: device.name, shortcut };
           savedShortcut = shortcut;
           if (clearBtn) clearBtn.disabled = false;
-          hint.textContent = `快捷键 "${display}" 已保存`;
+          hint.textContent = tf("toast.shortcut.saved", { key: display });
           hint.style.color = "#4caf50";
           setTimeout(() => {
             hint.textContent = DEFAULT_HINT;
@@ -551,12 +555,8 @@ async function loadAudioDevices() {
     }
   } catch (e) {
     if (list.querySelectorAll(".card.audio-device").length === 0) {
-      // 错误对象文本不拼进 innerHTML：以 textContent 写入，避免其被当标记解析
-      list.innerHTML = "";
-      const failEl = document.createElement("div");
-      failEl.className = "loading";
-      failEl.textContent = `加载失败: ${e}`;
-      list.appendChild(failEl);
+      // 错误对象文本走 textContent 通道（判据见 popup-devices.js 的 showListPlaceholder）
+      showListPlaceholder(list, tf("popup.load.failed", { detail: e }));
     }
   }
 }
@@ -565,9 +565,11 @@ function renderAudioDevices() {
   const list = document.getElementById("audio-device-list");
   const visibleDevices = audioDevices.filter(d => !hiddenAudioDevices.includes(d.name));
   if (visibleDevices.length === 0) {
-    list.innerHTML = audioDevices.length === 0
-      ? '<div class="loading">没有检测到音频设备</div>'
-      : '<div class="loading">所有音频设备已隐藏</div>';
+    // 空列表两态：一个音频设备都没有 / 有但全被隐藏。前者与设置页音量列表
+    // 同一句 ⇒ 复用 `settings.audio.device-list.empty`（✗ 不建第二枚同值键）
+    showListPlaceholder(list, audioDevices.length === 0
+      ? t("settings.audio.device-list.empty")
+      : t("popup.load.audio-all-hidden"));
     return;
   }
 
@@ -577,14 +579,20 @@ function renderAudioDevices() {
     createAudioDeviceCard, updateAudioDeviceCard);
 }
 
-// 确保"(默认)"角标存在（幂等，已存在则跳过）
+// 确保"(默认)"角标存在（幂等：已存在则只跟上当前语言，不重复挂）
+// ✓ 复用路径（`reconcileCards` 走 update 而非 create）也要刷文本，否则切语言后
+//   角标停在旧语言 —— 词条在渲染期取，只有这里再取一次才跟得上
 function ensureDefaultBadge(nameEl) {
-  if (!nameEl.querySelector(".default-badge")) {
-    const badge = document.createElement("span");
-    badge.className = "default-badge";
-    badge.textContent = "(默认)";
-    nameEl.appendChild(badge);
+  const text = t("common.badge.default");
+  const existing = nameEl.querySelector(".default-badge");
+  if (existing) {
+    if (existing.textContent !== text) existing.textContent = text;
+    return;
   }
+  const badge = document.createElement("span");
+  badge.className = "default-badge";
+  badge.textContent = text;
+  nameEl.appendChild(badge);
 }
 
 function createAudioDeviceCard(device) {
@@ -742,12 +750,8 @@ async function loadAudioSessions(deviceId) {
     refreshSessionDeviceNames(invoke);
   } catch (e) {
     if (list.querySelectorAll(".card.session").length === 0) {
-      // 同上：失败文案以 textContent 写入
-      list.innerHTML = "";
-      const failEl = document.createElement("div");
-      failEl.className = "loading";
-      failEl.textContent = `加载失败: ${e}`;
-      list.appendChild(failEl);
+      // 同上：失败文案走 textContent 通道
+      showListPlaceholder(list, tf("popup.load.failed", { detail: e }));
     }
   }
 }
@@ -787,7 +791,7 @@ async function refreshSessionDeviceNames(invoke) {
 function renderAudioSessions() {
   const list = document.getElementById("audio-session-list");
   if (audioSessions.length === 0) {
-    list.innerHTML = '<div class="loading">没有正在播放的应用</div>';
+    showListPlaceholder(list, t("popup.load.no-playing"));
     return;
   }
 
@@ -799,8 +803,9 @@ function renderAudioSessions() {
 
 function buildSessionTooltipText(session) {
   let tipText = session.name;
-  if (session.outputDevice) tipText += `\n输出设备：${deviceDisplayName(session.outputDevice)}`;
-  if (session.inputDevice) tipText += `\n输入设备：${deviceDisplayName(session.inputDevice)}`;
+  // 换行是排版不是文案：`\n` 留在调用点，词条只装「标签：值」这一句（冒号随语言变）
+  if (session.outputDevice) tipText += "\n" + tf("popup.volume.tip-output", { device: deviceDisplayName(session.outputDevice) });
+  if (session.inputDevice) tipText += "\n" + tf("popup.volume.tip-input", { device: deviceDisplayName(session.inputDevice) });
   return tipText;
 }
 
@@ -935,11 +940,11 @@ async function showSessionContextMenu(x, y, session) {
   if (token !== sessionMenuToken) return;
 
   const visibleOutDevices = audioDevices.filter(d => !hiddenAudioDevices.includes(d.name));
-  buildSessionSubmenu(menu, "输出设备", visibleOutDevices, audioDevices, curOut, (deviceId) => {
+  buildSessionSubmenu(menu, t("popup.volume.output"), visibleOutDevices, audioDevices, curOut, (deviceId) => {
     setSessionDevice(session, "output", deviceId);
   });
   const visibleInDevices = inDevices.filter(d => !hiddenAudioDevices.includes(d.name));
-  buildSessionSubmenu(menu, "输入设备", visibleInDevices, inDevices, curIn, (deviceId) => {
+  buildSessionSubmenu(menu, t("popup.volume.input"), visibleInDevices, inDevices, curIn, (deviceId) => {
     setSessionDevice(session, "input", deviceId);
   });
 
@@ -956,22 +961,24 @@ function buildSessionSubmenu(menu, label, devices, allDevices, currentId, onSele
   // 未设置，或所设设备已断开（跟随系统默认），都视为「系统默认」
   const isDefault = !currentId || !connected;
 
-  shell.addItem("系统默认", isDefault, () => onSelect(""));
+  shell.addItem(t("popup.volume.system-default"), isDefault, () => onSelect(""));
   for (const dev of devices) {
     shell.addItem(deviceDisplayName(dev), dev.id === currentId, () => onSelect(dev.id));
   }
   // 覆盖设备连接中但被隐藏（不在可见列表）：补「设备已隐藏」已选提示
   if (currentId && !listed && connected) {
-    shell.addItem("设备已隐藏", true, () => {});
+    shell.addItem(t("popup.volume.device-hidden"), true, () => {});
   }
 
   shell.finish();
 }
 
 function buildSpatialSoundSubmenu(menu, device, state) {
-  const shell = createSubmenuShell(menu, "空间音效");
+  // 功能名与设置页那一行开关是同一所指 ⇒ 复用同一枚键（✗ 不建第二枚「空间音效」）
+  const shell = createSubmenuShell(menu, t("settings.audio.spatial-sound.title"));
 
-  const entries = [{ guid: "", name: "关" }].concat(state.supported);
+  // ✓ 空 `guid` 才是「关闭」的身份值（后端按它下 null），`name` 只作显示
+  const entries = [{ guid: "", name: t("popup.volume.spatial-off") }].concat(state.supported);
   for (const format of entries) {
     const checked = (state.current || "") === format.guid;
     shell.addItem(format.name, checked, async () => {
@@ -980,7 +987,7 @@ function buildSpatialSoundSubmenu(menu, device, state) {
       try {
         await invoke("set_spatial_sound", { deviceId: device.id, formatGuid: format.guid || null });
       } catch (e) {
-        showToast("设置空间音效失败：" + e, null, true);
+        showToast(tf("popup.volume.spatial-failed", { detail: e }), null, true);
       }
     });
   }
@@ -996,7 +1003,7 @@ async function setSessionDevice(session, direction, deviceId) {
     loadAudioSessions(selectedDeviceId);
   } catch (e) {
     console.error("Failed to set session device:", e);
-    showToast("设置设备失败：" + e, null, true);
+    showToast(tf("popup.volume.set-device-failed", { detail: e }), null, true);
   }
 }
 

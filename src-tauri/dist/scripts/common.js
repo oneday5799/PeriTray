@@ -34,7 +34,7 @@
 const invoke = (...args) => {
   const core = window.__TAURI__ && window.__TAURI__.core;
   if (!core || typeof core.invoke !== "function") {
-    return Promise.reject(new Error("Tauri API 未就绪"));
+    return Promise.reject(new Error(t("common.tauri-not-ready")));
   }
   return core.invoke(...args);
 };
@@ -910,7 +910,7 @@ window.showDeviceInfoDialog = function ({
   input.type = "text";
   input.className = "dialog-input";
   input.value = displayName;
-  input.placeholder = "输入新名称";
+  input.placeholder = t("dialog.device.name-placeholder");
 
   const typeCombo = createComboBox({ options: enumOptions("device-type", DEVICE_TYPE_OPTIONS), value: deviceType || "" });
   const connCombo = createComboBox({ options: enumOptions("conn-kind", CONN_KIND_OPTIONS), value: connKind || "" });
@@ -938,8 +938,8 @@ window.showDeviceInfoDialog = function ({
   nameRow.className = "card-item";
   nameRow.appendChild(input);
   fields.appendChild(nameRow);
-  fields.appendChild(makeFieldRow("设备类型", typeCombo.root));
-  fields.appendChild(makeFieldRow("连接方式", connCombo.root));
+  fields.appendChild(makeFieldRow(t("dialog.device.type"), typeCombo.root));
+  fields.appendChild(makeFieldRow(t("dialog.device.conn-kind"), connCombo.root));
 
   const buttons = [];
 
@@ -952,7 +952,7 @@ window.showDeviceInfoDialog = function ({
 
   // 「恢复默认」= 三项全部清空：命名清空走后端归并删除，类型/连接清空走覆盖表删键
   buttons.push({
-    text: "恢复默认",
+    text: t("common.restore-default"),
     className: "danger",
     onClick: async () => {
       const invoke = getInvoke();
@@ -973,13 +973,13 @@ window.showDeviceInfoDialog = function ({
   });
 
   buttons.push({
-    text: "取消",
+    text: t("common.cancel"),
     className: "cancel",
     onClick: () => close(),
   });
 
   buttons.push({
-    text: "确定",
+    text: t("common.confirm"),
     className: "confirm",
     onClick: async () => {
       const newName = input.value.trim();
@@ -1001,7 +1001,7 @@ window.showDeviceInfoDialog = function ({
   });
 
   const overlay = createDialog({
-    title: "修改信息",
+    title: t("dialog.device.edit-info"),
     content: [fields],
     buttons,
   });
@@ -1030,16 +1030,19 @@ window.showDeviceInfoDialog = function ({
 // ── 快捷键（共享工具） ───────────────────────────────────
 
 // 快捷键保存失败文案归一：后端错误串 -> 用户可读提示（toast/hint 呈现方式由调用方决定）
+// ✓ 下面两个 `includes` 的中文是**后端错误串的分类值**，✗ 不得 `t()` 化：占用错误串
+//   在 `commands.rs` 里被明确判为「不得迁入语言包」，后端恒发中文，包一化后比较恒假
+//   ⇒ 三种占用/不支持塌成同一条提示，且只在英文界面下犯。
 window.describeShortcutError = function (err, display) {
   const msg = String(err);
   // 顺序要紧：「已被其他程序占用」不含「已被占用」子串，但仍显式先判，
   // 以免日后有人把文案改成含该子串而落到下面那条更含糊的提示上。
   if (msg.includes("被其他程序占用")) {
-    return `"${display}" 已被其他程序占用，请换一个快捷键。`;
+    return tf("toast.shortcut.occupied-by-other", { key: display });
   }
   return msg.includes("已被占用")
-    ? `"${display}" 已被其他功能占用，请选择其他快捷键。`
-    : "暂不支持该快捷键。";
+    ? tf("toast.shortcut.occupied-in-app", { key: display })
+    : t("toast.shortcut.unsupported");
 };
 
 // ── 快捷键录制（共享工具） ────────────────────────────────
@@ -1147,7 +1150,7 @@ window.bindShortcutRecorder = function (input, clearBtn, getSavedKey, onSaved, o
     recording = false;
     keys.clear();
     input.classList.remove("recording");
-    input.placeholder = "点击录制快捷键";
+    input.placeholder = t("common.shortcut.record");
     setRecordingFlag(false);
   }
 
@@ -1164,7 +1167,7 @@ window.bindShortcutRecorder = function (input, clearBtn, getSavedKey, onSaved, o
     keys.clear();
     input.value = "";
     input.classList.add("recording");
-    input.placeholder = "请按下组合键...";
+    input.placeholder = t("common.shortcut.press-keys");
     setRecordingFlag(true);
   });
 
@@ -1211,7 +1214,7 @@ window.bindShortcutRecorder = function (input, clearBtn, getSavedKey, onSaved, o
       keys.add({ display: code[3], key: code });
     } else {
       restoreSaved();
-      if (onError) onError("暂不支持该快捷键。");
+      if (onError) onError(t("toast.shortcut.unsupported"));
       return;
     }
 
@@ -1221,7 +1224,7 @@ window.bindShortcutRecorder = function (input, clearBtn, getSavedKey, onSaved, o
       recording = false;
       input.value = display;
       input.classList.remove("recording");
-      input.placeholder = "点击录制快捷键";
+      input.placeholder = t("common.shortcut.record");
       // 延迟释放录制标志，确保本次按键的全局快捷键分发已被抑制
       setTimeout(() => setRecordingFlag(false), 300);
       if (onSaved) onSaved(display, shortcut.replace("Win", "Super"));
@@ -1244,7 +1247,7 @@ window.bindShortcutRecorder = function (input, clearBtn, getSavedKey, onSaved, o
     keys.clear();
     input.value = display;
     input.classList.remove("recording");
-    input.placeholder = "点击录制快捷键";
+    input.placeholder = t("common.shortcut.record");
     // 延迟释放录制标志，确保本次按键的全局快捷键分发已被抑制
     setTimeout(() => setRecordingFlag(false), 300);
     if (onSaved) onSaved(display, canonicalKey);
@@ -1346,6 +1349,19 @@ window.showToast = function (msg, onClick, isError, durationMs) {
   }, durationMs || 5000);
 };
 
+// ── 设备快捷键注册失败提示（唯一取词点）────────────────────
+// ✓ 整句与列表分隔符只在这里取词：启动拉取与 `shortcut-register-failed` 监听两条路径
+//   都要播报同一句话，✗ 不得在调用点各写一份中文（必然只改到一处）。
+//   `common.list-separator` 是**排版**不是文案：zh 用顿号「、」，en 必须用「, 」。
+function showShortcutRegisterError(keys, durationMs) {
+  window.showToast(
+    tf("toast.shortcut.register-failed", { keys: keys.join(t("common.list-separator")) }),
+    null,
+    true,
+    durationMs
+  );
+}
+
 // ── 启动时配置解析失败提示───────────────────────
 // 后端解析 config.toml 失败时会回退默认值，并把磁盘原文备份为 config.toml.bak。
 // 不提示的话，用户只会看到「设置全变回默认」，容易误判成静默丢数据。
@@ -1372,12 +1388,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   try {
     const keys = await invoke("get_shortcut_register_failed");
     if (Array.isArray(keys) && keys.length) {
-      window.showToast(
-        `快捷键 ${keys.join("、")} 注册失败：可能已被其他程序占用`,
-        null,
-        true,
-        15000
-      );
+      showShortcutRegisterError(keys, 15000);
       invoke("frontend_log", {
         tag: "shortcut-register-failed",
         msg: `启动拉取 ${keys.join(",")}`,
@@ -1396,12 +1407,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 onTauriEvent("shortcut-register-failed", (event) => {
   const keys = Array.isArray(event.payload) ? event.payload : [];
   if (!keys.length) return;
-  window.showToast(
-    `快捷键 ${keys.join("、")} 注册失败：可能已被其他程序占用`,
-    null,
-    true,
-    8000
-  );
+  showShortcutRegisterError(keys, 8000);
   // 留一条后端记录：证明提示链路真的走到了前端（否则异常会被静默吞掉，
   // 而「用户到底有没有被告知」将无从查证）——与 config 提示同一手法。
   const invoke = getInvoke();
@@ -1419,12 +1425,12 @@ onTauriEvent("update-available", (event) => {
   const isStore = info.release_url && info.release_url.startsWith("ms-windows-store://");
   if (isStore) {
     window.showToast(
-      "Microsoft Store 有新版本可用\n点击前往更新",
+      t("toast.update.store-found"),
       () => invoke("open_url", { url: info.release_url })
     );
   } else {
     window.showToast(
-      `发现新版本 ${info.latest_version}（当前 ${info.current_version}）\n点击前往下载`,
+      tf("toast.update.found", { latest: info.latest_version, current: info.current_version }),
       () => invoke("open_url", { url: info.release_url })
     );
   }
