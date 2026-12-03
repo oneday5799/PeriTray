@@ -40,8 +40,8 @@ const WIKI_DIR = path.resolve(ROOT, "..", "PeriTray.wiki");
 //   所以它能覆盖 `src-tauri/dist` 而登记表不能（i18n 这轮大量改前端注释，正需要它兜底）。
 // ✓ 符号禁则按**语言**生效，不按后缀名生效 ⇒ 每新增一种带注释的文件形态都必须同批登记
 //   进下面三个符号集之一（目录 / 后缀 / 无后缀文件），漏一种就是那种文件的注释完全脱保。
-// 依据：以下四类注释今天合规，但扩名单前**一枚符号都扫不到**（按白名单四枚字符做
-//   `grep -rE … | wc -l` 即可复跑核对）：`src-tauri/dist/styles/*.css` 5 行 /
+// 依据：以下四类注释今天合规，但扩名单前**一枚符号都扫不到**（按 `GLYPH_WHITELIST`
+//   里的字符做 `grep -rE … | wc -l` 即可复跑核对）：`src-tauri/dist/styles/*.css` 5 行 /
 //   `tools/local/*.py` 267 行 / `src-tauri/msix/*.ps1` 2 行 / `tools/pre-commit` 4 行。
 // 位置：文件集口径只在这五个常量里，`--write` 与断言⑤ 都从它们派生；
 //   ✗ 不得在别处再拼一份文件列表（判据与名单分两处 = 必然漂移）。
@@ -654,6 +654,8 @@ if (fs.existsSync(WIKI_DIR)) {
 //   `tools/local/*.py`）——它与锚点无关，多覆盖一处只会多报，
 //   不会像登记表那样把粒度稀释成 `<file>`。
 const GLYPH_WHITELIST = new Set([0x2713, 0x2717, 0x26a0, 0x2194]);
+// 报错文案里的清单从常量派生：手抄一份字符清单，常量改了它不会转红。
+const GLYPH_WHITELIST_TEXT = [...GLYPH_WHITELIST].map((c) => String.fromCodePoint(c)).join(" ");
 const STACK_RE = /✓\s*✓|✗\s*✗|⚠\s*⚠|✗\s*✓|✓\s*✗/;
 for (const rec of symbolScanned.values()) {
   for (const { no, text } of rec.commentLines) {
@@ -666,7 +668,7 @@ for (const rec of symbolScanned.values()) {
         break;
       }
       if (/\p{Extended_Pictographic}/u.test(ch) && !GLYPH_WHITELIST.has(cp)) {
-        problems.push(`${rec.rel}:${no} 注释含未放行符号 U+${cp.toString(16)}（白名单仅 ✓ ✗ ⚠ ↔）`);
+        problems.push(`${rec.rel}:${no} 注释含未放行符号 U+${cp.toString(16)}（只拦 emoji 呈现类；白名单 ${GLYPH_WHITELIST_TEXT}）`);
         reported = true;
         break;
       }
