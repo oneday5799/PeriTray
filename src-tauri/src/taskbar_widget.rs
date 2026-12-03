@@ -1993,7 +1993,7 @@ fn taskbar_dpi() -> u32 {
 /// ✓ 供 `taskbar_tooltip` 复用 ⇒ tooltip 的字号/宽度与 widget 的文字**同一尺度**。
 /// ✗ **必须是内容口径、不是系统 DPI**（误用 `taskbar_dpi()` 时 125% 下得 14px）：
 /// widget 上的文字按**内容**口径解析（`Default` 档 = 96 DPI 基准 ⇒ 11px），
-/// 而底衬/任务栏按系统 DPI（125% ⇒ 50px）。两者是**故意**分开的（`E14` 的硬红线）。
+/// 而底衬/任务栏按系统 DPI（125% ⇒ 50px）。两者是**故意**分开的（口径不同不是疏漏）。
 /// 误用系统 DPI ⇒ 125% 下 tooltip 文字 14px 而 widget 文字 11px
 /// ⇒ **提示比它所描述的内容还大**，与 实测「tooltip 与 widget 文字等大」相反。
 ///
@@ -7915,7 +7915,7 @@ fn resolve_widget_labels(devices: &[crate::device_identity::PhysicalDevice]) -> 
 ///
 /// ✗ **只被 `#[cfg(test)]` 使用**（生产路径走 [`resolve_widget_labels`]）。
 /// ✗ 因此**必须**带 `#[cfg(test)]`：test-only 包装函数不加
-///    `cfg(test)` ⇒ 触发 `dead_code` ⇒ 警告闸门拦提交（→ Wiki 08 §3）。
+///   `cfg(test)` ⇒ 触发 `dead_code` ⇒ 警告闸门拦提交（→ Wiki 08 §3）。
 /// 加上后既满足闸门，也让「生产不走这条」变成**可编译期验证**的事实。
 #[cfg(all(target_os = "windows", test))]
 fn build_items(devices: &[crate::device_identity::PhysicalDevice]) -> Vec<WidgetItem> {
@@ -8504,7 +8504,7 @@ pub fn start_refresh_loop(app: &tauri::AppHandle) {
                 let alive = widget_alive();
                 let taskbar = taskbar_hwnd();
                 // ✓ 「任务栏换了」= Explorer 重建。**这是唯一能立刻重建的触发条件**；
-                //    同一个任务栏上挂不上只能等 30s 节拍（见 `plan_tick` 与 §E3）。
+                //    同一个任务栏上挂不上只能等 30s 节拍（见 `plan_tick`）。
                 let changed = taskbar != MOUNTED_TASKBAR.load(Ordering::SeqCst);
                 // ── 矩形签名轮询兜底（钩子装不上 / 被环境拦截时仍能重排）──────
                 // ✓ 判据：签名变了 ⇒ 置 `FORCE_REPAINT` + `mark_slot_stale` + `refresh_async`。

@@ -723,7 +723,7 @@ fn fold_pinned_alias_into_device_names(config: &mut Config) -> bool {
 /// 才能 `emit`，直接单测代价高；而这段归并逻辑恰恰**必须**被单测钉住（它是静默失效的来源）。
 /// 抽成纯函数后既可直接测，也与本仓 `normalize_config` 的既有风格一致。
 pub fn apply_device_rename(config: &mut Config, original: &str, new_name: &str) -> bool {
-    // ✓ **后端也要 trim**（P4）：前端 `showDeviceInfoDialog` 虽有 `input.value.trim()`，
+    // ✓ **后端也要 trim**：前端 `showDeviceInfoDialog` 虽有 `input.value.trim()`，
     //   但命令是公开入口，直接调用可存进 `"  "` ⇒ 各表面的 `if (custom)` 判空
     //   失败、静默回落原名，表现为「改名没生效」且无处可查。
     let new_name = new_name.trim();
@@ -3212,7 +3212,7 @@ pinned_taskbar_devices = [{ key = \"c:abc\" }]
             cfg.device_names
         );
 
-        // ① 已有全局条目 ⇒ alias 仍要清：留着它会让任务栏继续显示旧名（P0）
+        // ① 已有全局条目 ⇒ alias 仍要清：留着它会让任务栏继续显示旧名
         assert_eq!(
             cfg.pinned_taskbar_devices[0].alias, None,
             "alias 必须退休，否则它作为更高优先级把任务栏拉回旧名"

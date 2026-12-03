@@ -1819,7 +1819,7 @@ mod tests {
         assert_eq!(mac_from_bluetooth_instance(r"ROOT\DEV_UNKNOWN\0000"), None);
     }
 
-    // ── 分组（批 5）────────────────────────────────────────
+    // ── 分组 ───────────────────────────────────────────────
 
     fn dev(
         name: &str,
