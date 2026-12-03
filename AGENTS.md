@@ -36,8 +36,10 @@ body 只留
 
 - 发版版本号 bump **单独成提交**：`chore(release): vX.Y.Z`
   （bump 后必须让 `src-tauri/dist/` 与之同步——完整判据见「Release Notes 风格规范」）
-- 提交闸门（pre-commit 跑什么 / Rust 三闸门 / `check.mjs` 九类）**只写一份**，
+- 提交闸门（pre-commit 跑什么 / Rust 三闸门 / `check.mjs` 十类）**只写一份**，
   见下文「提交自动闸门」
+- ✓ **用户可见文案是单一口径的硬约束**：新增/修改一句界面文案必须走语言包，
+  完整判据见下文「界面文案纪律（多语言）」
 
 ## 代码与注释风格
 
@@ -104,13 +106,17 @@ OpenRazer / `ck/` …）。这些一律进 Wiki，代码里最多留一句 `→ 
 ⚠ 等于**脱离保护**）。判定方法：
 **删掉这个符号后，这句话是否仍是判据？仍是 ⇒ 事实类留 ⚠；不是 ⇒ 要求改 ✓、禁止改 ✗。**
 ✗ **符号连用一律禁止**（`✓✓` / `✗✗` / `⚠⚠` / `✗✓`，含仅隔空格的形态）；
-一行写多条判据时各占一行——登记表按「含符号的注释行」计数，连用与同行多符号
-会让计数与实际判据数脱节。`⚠` 用裸字符（U+26A0）、不带变体选择符——
+一行写多条判据时各占一行——登记表按「含符号的注释行」计数，**同一行同一符号只记一次**，
+连用与同行多符号会让计数与实际判据数脱节。`⚠` 用裸字符（U+26A0）、不带变体选择符——
 `⚠️` 是 emoji 呈现，会被闸门拦截。
-✗ **代码注释里**禁用白名单（`✓` `✗` `⚠` `↔`；↔ 与 → ⇒ 同为排版箭头、文字字形）
-之外的**一切符号与 emoji**：`✅` / `❌` / `✔` / `★` / `⚡` / `📌` 这类
-「已完成 / 对错 / 强调 / 批注」符号无一对应机械语义；状态直接写「有缓存 / 无缓存」。⚠ **运行时字符串不受此限**（菜单文本 /
+✗ **代码注释里**禁用白名单之外的**一切符号与 emoji**（白名单的唯一口径 =
+`tools/check-comment-invariants.mjs` 的 `GLYPH_WHITELIST` 常量，此处不抄第二份）：
+`✅` / `❌` / `✔` / `★` / `⚡` / `📌` 这类「已完成 / 对错 / 强调 / 批注」符号
+无一对应机械语义；状态直接写「有缓存 / 无缓存」。⚠ **运行时字符串不受此限**（菜单文本 /
 日志 / assert 消息里的对勾是产品文本，如 `tray.rs` 的「开机自启 ✓」）。
+⚠ **机械防线比禁则窄**：符号体检只拦「属 `Extended_Pictographic`（emoji 呈现）**且**不在
+白名单」的字形，故 `★` / `※` / `✔` 一类非 emoji 装饰符号**闸门不红**（注入实测：`✅` 红、
+`★` 绿）——禁则照样覆盖它们，只是靠评审兜底（→ Wiki 17 §9.2）。
 全文见 Wiki 13 §24.5。
 ✓ **降级与简化是注释的日常维护动作，不是专项工程**（判据如下，随每次改码顺手执行）：
 - **降级**（去掉 `✓`、文字保留）：首句**不是生产行为要求**的一律降级——API / 变量 /
@@ -126,7 +132,8 @@ OpenRazer / `ck/` …）。这些一律进 Wiki，代码里最多留一句 `→ 
 ✓ 判据由 `node tools/check-comment-invariants.mjs` 兜底：登记表
 `tools/comment-invariants.txt` 锚定了每个承重判据的**位置符号**与 `✗`/`✓` 计数，
 删注释 / 改符号名 / 删锚点都会转红；同一闸门还机械检出注释里的白名单外符号与
-连用（登记表头部断言④）。
+连用（断言清单与条数的**唯一口径在实现里**，登记表头只留一句总述——`--write` 不改头，
+抄一份清单在头里等于放一份永不转红的副本）。
 ✓ 本节「必要三问 / 四种最该删 / 验收手段 / 六个角度」的判据全文见
 **Wiki 13 §24.2.1**（配套验收见 Wiki 13 §24.4.1）——**只读一份**，别在此处另立一套。
 
@@ -192,17 +199,52 @@ beta 跳过 Wiki 校准轮，正式版必做。**详见 Wiki 09。**
 
 ## 提交自动闸门（强制）
 
-`.git/hooks/pre-commit` 依次跑：`node tools/check.mjs`（<1s）→
-（Rust 或 `tools/` 有暂存改动时）`check-comment-invariants.mjs` →
+`.git/hooks/pre-commit` 依次跑：`node tools/check.mjs` →
+（`src-tauri/locales` / `src-tauri/dist` / `src-tauri/src` / `tools/i18n-debt.txt` /
+`tools/check-i18n.mjs` 有暂存改动时）`check-i18n.mjs` →
+（`src-tauri/src` / `src-tauri/dist` / `tools` 有暂存改动时）`check-comment-invariants.mjs` →
 （Rust 暂存改动时）`cargo fmt --check` + `check-rust-warnings.mjs` + `check-clippy.mjs --optional`。
+✗ **触发路径不得漏 `src-tauri/dist`**：符号体检管的就是 dist 注释，漏列 ⇒ 纯前端提交一次都不跑。
 CI 另跑 `tools/doc-table-audit.mjs`（**pre-commit 不接**：文档变更频率低，
-且 pre-commit 要守住 <1s + 3s + 14s 预算）。
+且 pre-commit 要守住增量预算），并把 `check-comment-invariants.mjs` 与
+`check-i18n.mjs --selftest` **全量复跑**（本地只在对应路径有暂存改动时跑）。
+⚠ 耗时基线（本机实测，含 Node 启动）：check.mjs ≈1.2s / check-comment-invariants ≈0.4s /
+check-i18n ≈0.36s（`--selftest` ≈0.57s）/ doc-table-audit ≈0.2s；原写的「<1s」已不成立。
 
-**`check.mjs` 的九类校验**：HTML 引用与磁盘文件双向一致（含孤立文件）/ 跨文件调用审计 /
+**`check.mjs` 的十类校验**：HTML 引用与磁盘文件双向一致（含孤立文件）/ 跨文件调用审计 /
 跨文件同名全局函数遮蔽 / 全量 JS `node --check` / BOM 扫描 / 五处版本号一致 /
 Toast 契约成对 / **GDI 文本入口必须有空串闸**（Rust 侧唯一一条）/
-**已安装钩子不得落后于 `tools/pre-commit`**（纯本地闸门）。
-**九条的判据细节与踩坑史见 Wiki 08 §2。**
+**已安装钩子不得落后于 `tools/pre-commit`**（纯本地闸门）/
+**验收脚本不得按用户可见文案定位窗口**（`tools/local/*.py` 按窗口标题 `FindWindow`
+= 界面翻成英文后整批验收脚本静默失效，须按类名 / PID / 控件 id 定位）。
+**十条的判据细节与踩坑史见 Wiki 08 §2。**
+
+**`check-i18n.mjs` 的九条**（1–6 致命、7–9 提示）：包可解析与键名文法 / 双包键集一致 /
+占位符集合一致 / en 包不含中文 / 引用的键必须双包都存在 / 裸中文预算棘轮，加三条**提示**
+（同值重复 / 翻译漂移 / 包值含尖括号）。
+✗ **提示级不影响 exit 码**，「提示 0 条」不是新硬要求——出现提示的正确动作是按理由
+入名单（`tools/i18n-dup-allow.txt`，六列 TAB：键A / 键B / zh 快照 / A 的 en 值 /
+B 的 en 值 / 理由），✗ 不是把不同 surface 的文案合并成一键。
+✓ 致命/提示归属只在 `ADVISORY_RULES` 一处，且 `--selftest` 样本里按**冻结裁定**逐条声明；
+✗ 不得改成由常量现算（现算 = 用被守护的常量证明自己）。改归属必须同批改样本声明。
+✓ 四个开关：`check-i18n.mjs --selftest` / `--budget-write` / `--dup-allow-write`、
+`check-comment-invariants.mjs --lex-selftest`（词法器自检，每次常规校验先跑它，
+拦的是「判据被词法器吃掉」而非「判据被删」）。
+✓ 动了 `tools/` 或 `src-tauri/` 里任何注释（哪怕只改注释）→ 同批跑
+`check-comment-invariants.mjs --write`，并把登记表变更**并入同一个提交**。
+✓ `--write` 打印的计数下降（`↓`）必须先确认「确实删了判据」而不是**「词法器没扫到」**
+——后者真实发生过：嵌套反引号模板让一个文件尾部 5 行判据凭空消失。
+⚠ `--write` 只重写行数据与 FLOOR、**保留登记表头注释原样** ⇒ 头永不因实现变化转红，
+所以头部只许写一句总述 + 指针，✗ 不得抄断言清单与白名单（双源口子，细节 → Wiki 17 §10.5）。
+
+**符号集覆盖纪律**：
+✓ 新增一种带注释的文件形态 ⇒ 必须同批登记进 `check-comment-invariants.mjs` 的
+`SYMBOL_DIRS` / `SYMBOL_EXTS` / `SYMBOL_FILES` 三个常量之一，漏一种就是那种文件的注释完全脱保。
+⚠ 两类文件的**保护强度不同**：登记锚点靠 Rust 符号正则，只有 `.rs` / `.mjs` 享受
+「删判据转红」；`.js` / `.html` / `.css` / `.py` / `.ps1` 只过符号体检
+（写错符号 / 用 emoji 会红，删一条判据不会）。
+⚠ **验收脚本不是闸门**：`tools/verify-batch-*.mjs` / `verify-final.mjs` 是一次性验收，
+既不进 pre-commit 也不进 CI ⇒ 改语言包口径后必须手动复跑（清单与结论见 Wiki 17 §8）。
 
 **防护边界**（⚠ 闸门**拦不住**下面这几类，改动后**必须人工回归**）：
 
@@ -234,6 +276,11 @@ Toast 契约成对 / **GDI 文本入口必须有空串闸**（Rust 侧唯一一�
 MSIX/AppX 打包链保持 PowerShell（MakeAppx/signtool 母语；**含非 ASCII 注释就必须带 BOM**
 ——无 BOM 的 UTF-8 会被 Windows PowerShell 5.1 按 GBK 解码，行尾多字节字符可吞掉换行、
 把下一行并进注释）。全文见 Wiki 08。
+✓ 新增一支闸门 = `.mjs` + **同批改齐三处**：`.git/hooks/pre-commit` 的触发路径、
+`.github/workflows/ci.yml`、`tools/README.md` 的清单——只进一处就是「本地绿 CI 红」或反之。
+⚠ 闸门里的**写回开关**（`check-comment-invariants.mjs --write`、
+`check-i18n.mjs --budget-write` / `--dup-allow-write`）改的是**仓库内的账本文件**
+⇒ 跑完必须把账本变更与代码并入同一个提交；i18n 四个开关的完整清单见「提交自动闸门」。
 
 ## 验收与回归纪律（修复类改动强制）
 
@@ -273,6 +320,23 @@ MSIX/AppX 打包链保持 PowerShell（MakeAppx/signtool 母语；**含非 ASCII
   **别把「两页默认名不同」当 bug 去统一**
 - 完整判据与两侧对称要求见 Wiki 13 §15。
 
+## 界面文案纪律（多语言）
+
+✓ **用户可见文案只许来自 `src-tauri/locales/{zh-CN,en-US}.json`**；
+✗ 不得在 JS / Rust / HTML 里写死界面中文（棘轮 = `check-i18n.mjs` 的裸中文预算判据）。
+
+- ✓ 后端取文案只走 `i18n::t` / `i18n::tf`，前端只走 `t()` / `tf()` 与 `data-i18n` 四通道
+- ✓ 回落链是 current → en-US → **键名本身**，✗ 不是「未命中显示中文」；新代码不得假设
+  缺键时界面仍是中文（判据全文 → Wiki 17 §2）
+- ✓ 界面语言是**立即生效**口径：新增一块会被用户看见的表面，必须把它的刷新补进
+  `commands::update_config` 那条切换链，不能另开「重启生效」通道（→ Wiki 17 §4）
+- ✓ 加键前先查同值——**复用优先于新增**；确有不同 surface 才各留一键并写进豁免名单说明理由
+  （提示级不等于硬要求，判据边界 → Wiki 17 §10.3、§10.4）
+- ✓ 双包键序逐字一致是刻意的（翻译 PR 的 diff 要对齐），✗ 不得只改值不管顺序
+- ✗ 系统语言只参与**默认值解析**（`resolve_system` 三处参与点，无「自动」档位），
+  把它当第四种语言值写进配置是错的（→ Wiki 17 §5）
+- ⚠ 闸门全绿 ≠ 界面正确：交付前英文分支必须真机双语走查，走查项与未验项清单见 Wiki 17 §8
+
 ## 前端架构备忘
 
 - popup / settings 双页体系，脚本「分区在前、入口最后」，命名镜像，全部 JS 带四要素头注释
@@ -284,6 +348,9 @@ MSIX/AppX 打包链保持 PowerShell（MakeAppx/signtool 母语；**含非 ASCII
   `registerContextMenu`，popup 顶层就调 `initTheme()` / `loadDevices()`）；
   **闸门看不见加载序**（实测反例见「提交自动闸门」防护边界）。重排加载序或
   迁移文件时须保持各自语义。
+- ✓ 界面文案的声明式入口只有 `data-i18n` 四通道——文本 / `-placeholder` / `-aria-label` /
+  `-tip`；✗ **禁用 `data-i18n-html`**（翻译 PR 直接把外来的 HTML 灌进 DOM 是注入口子，
+  需要富文本就拆成结构 + 纯文本键）。四通道与首帧占位语义见 Wiki 17 §3。
 - 结构、命名镜像规则、模块清单见 Wiki 04。
 
 ## 任务栏内嵌纪律（`taskbar_widget.rs`）
@@ -322,7 +389,8 @@ MSIX/AppX 打包链保持 PowerShell（MakeAppx/signtool 母语；**含非 ASCII
   模块增删 → 03 · 命令/事件增删 → 05 · 架构决策 → 02 · 重大踩坑 → 06/07 ·
   否决路线状态 → 09 · 工具链变化 → 08 · 新前端页面 → 04 ·
   **新增/修订架构纪律 → 13** · **验收方法论新教训 → 14** ·
-  **任务栏机制 → 15** · **设备身份 → 16**。AGENTS.md 与 Wiki 双处以 AGENTS.md 为准回改。
+  **任务栏机制 → 15** · **设备身份 → 16** · **语言包 / 本地化闸门 → 17**。
+  AGENTS.md 与 Wiki 双处以 AGENTS.md 为准回改。
 - **新增页面四处同步**（漏一处即产生双源漂移）：正文交叉引用、`Home.md` 导航表、
   `_Sidebar.md`、本文件「现有页面」清单
 - 发版走「发布流程」的校准轮（正式版必做）
@@ -333,7 +401,8 @@ MSIX/AppX 打包链保持 PowerShell（MakeAppx/signtool 母语；**含非 ASCII
 **现有页面**：`01` 项目概览 · `02` 架构总览 · `03` Rust 后端模块 · `04` 前端架构 ·
 `05` 命令与事件参考 · `06` 踩坑复盘·假死 · `07` 踩坑复盘·高频回归 · `08` 工程化与工具链 ·
 `09` 开发指南 · `11` 支持设备列表 · `12` 代码审查与整改复盘 · `13` 架构决策与纪律 ·
-`14` 工程实践与验收方法论 · `15` 任务栏内嵌与自绘 · `16` 物理设备身份 · `Wiki-维护规范` ·
+`14` 工程实践与验收方法论 · `15` 任务栏内嵌与自绘 · `16` 物理设备身份 ·
+`17` 多语言与本地化 · `Wiki-维护规范` ·
 `F99-Pro-排障过程`（单机设备排障流水，非常设章节）
 
 ## 开发与调试
@@ -344,7 +413,8 @@ MSIX/AppX 打包链保持 PowerShell（MakeAppx/signtool 母语；**含非 ASCII
   且压缩后 grep 二进制查不到新标识符，**别用 grep 下结论**）。
   ✓ **交付用户复测前**用 `node tools/cdp-eval.mjs popup "typeof window.<新符号>"`
   确认新符号在运行时确实存在（闸门全绿 ≠ 用户能看见）。
-- **调试开关**：环境变量 `PM_DEV_OPEN_SETTINGS=1` 启动时延迟 1.5s 自动打开设置窗口
+- **调试开关**：环境变量 `PM_DEV_OPEN_SETTINGS=1` 启动时延迟 1.5s 自动打开设置窗口；
+  `PM_DEV_CDP_PORT=1` 开 WebView2 远程调试（上一条 cdp-eval 的前置）
 - ✗ **tao 是本地 fork**（入库于 `src-tauri/tao-fork/`，`[patch.crates-io]` 指向）：
   无框顶层窗不产 `WS_CAPTION|WS_SYSMENU` + Win11 topmost 无框窗保留 caption 位
   （判据链 → Wiki 08 §6.7 / 07 §17.1 / §17.6）。fork 随仓 checkout，CI 与
