@@ -1,7 +1,14 @@
 /* settings-shortcut.js — 设置页·快捷键 tab：基础快捷键录制绑定/设备快捷键共享切换/设备快捷键列表
- * 加载序 4/9 · 提供：initShortcutSettings() / initDeviceShortcutSettings()
+ * 加载序 4/9 · 提供：initShortcutSettings() / initDeviceShortcutSettings() / shortcutRecordHint()
  * 依赖：common.js(invoke/bindShortcutRecorder/describeShortcutError/attachTooltip) /
  *       settings.js(config/bindToggle/saveConfig/showToast) */
+
+// ✓ 「点击录制快捷键」的三个写点共用一枚键、共用本取词点：同一句中文在全文件只允许
+//    出现一次，散写 `t("…")` 会让键名出现三份来源。
+// ✗ common.js 录制器与 popup-audio.js 的另外五处同名占位必须复用 `common.shortcut.record`，
+//    不得另建近义键（那五处尚未入包，交互后仍可能把占位写回中文）。
+const shortcutRecordHint = () => t("common.shortcut.record");
+
 function initShortcutSettings() {
   bindToggle("toggle-shortcut-switch-notify", {
     get: () => config.shortcut_switch_notify,
@@ -36,7 +43,7 @@ function initShortcutSettings() {
               config[keyField] = null;
               input.value = "";
               clearBtn.style.display = "none";
-              input.placeholder = "点击录制快捷键";
+              input.placeholder = shortcutRecordHint();
             })
             .catch((err) => {
               showToast(describeShortcutError(err, display), null, true);
@@ -48,7 +55,7 @@ function initShortcutSettings() {
             config[keyField] = shortcut;
             clearBtn.style.display = "";
             await saveConfig();
-            showToast(`快捷键 "${display}" 已保存`);
+            showToast(tf("toast.shortcut.saved", { key: display }));
           })
           .catch((err) => {
             config[keyField] = null;
@@ -81,7 +88,7 @@ function initDeviceShortcutSettings() {
     if (ids.length === 0) {
       const empty = document.createElement("div");
       empty.className = "shortcut-hint";
-      empty.textContent = "暂无设备切换快捷键。可在「音量控制」页右键设备选择「快捷键」进行设置。";
+      empty.textContent = t("settings.shortcut.device.empty");
       listEl.appendChild(empty);
       return;
     }
@@ -119,18 +126,18 @@ function initDeviceShortcutSettings() {
       const input = document.createElement("input");
       input.type = "text";
       input.className = "shortcut-key-input";
-      input.placeholder = "点击录制快捷键";
+      input.placeholder = shortcutRecordHint();
       input.readOnly = true;
 
       const clearBtn = document.createElement("button");
       clearBtn.className = "shortcut-clear-btn";
       clearBtn.textContent = "×";
-      window.attachTooltip(clearBtn, "清除快捷键", "end");
+      window.attachTooltip(clearBtn, t("settings.shortcut.clear.tip"), "end");
 
       const deleteBtn = document.createElement("button");
       deleteBtn.className = "shortcut-delete-btn";
-      deleteBtn.textContent = "删除";
-      window.attachTooltip(deleteBtn, "删除此设备快捷键", "end");
+      deleteBtn.textContent = t("common.delete");
+      window.attachTooltip(deleteBtn, t("settings.shortcut.delete.tip"), "end");
       deleteBtn.addEventListener("click", async () => {
         try {
           await invoke("remove_device_shortcut", { deviceId: id });
@@ -164,7 +171,7 @@ function initDeviceShortcutSettings() {
             config.device_shortcuts[id] = { ...config.device_shortcuts[id], shortcut: null };
             input.value = "";
             clearBtn.style.display = "none";
-            input.placeholder = "点击录制快捷键";
+            input.placeholder = shortcutRecordHint();
             return;
           }
           invoke("set_device_shortcut", { deviceId: id, name: entry.name, key: shortcut })

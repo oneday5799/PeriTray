@@ -466,15 +466,15 @@
 
     <!-- Tab: Shortcut -->
     <div class="tab-content" id="tab-shortcut">
-      <div class="section-title">基础快捷键</div>
+      <div class="section-title" data-i18n="settings.shortcut.basic.section">基础快捷键</div>
       <div class="card">
         <div class="card-left">
-          <span class="card-title">打开设备信息</span>
+          <span class="card-title" data-i18n="settings.shortcut.devices.title">打开设备信息</span>
         </div>
         <div class="card-actions">
           <div class="shortcut-input-wrap">
             <div class="shortcut-key-box">
-              <input type="text" class="shortcut-key-input" id="shortcut-devices" placeholder="点击录制快捷键" readonly>
+              <input type="text" class="shortcut-key-input" id="shortcut-devices" data-i18n-placeholder="common.shortcut.record" placeholder="点击录制快捷键" readonly>
               <button class="shortcut-clear-btn" id="clear-shortcut-devices">&times;</button>
             </div>
           </div>
@@ -482,12 +482,12 @@
       </div>
       <div class="card">
         <div class="card-left">
-          <span class="card-title">打开音量控制</span>
+          <span class="card-title" data-i18n="settings.shortcut.volume.title">打开音量控制</span>
         </div>
         <div class="card-actions">
           <div class="shortcut-input-wrap">
             <div class="shortcut-key-box">
-              <input type="text" class="shortcut-key-input" id="shortcut-volume" placeholder="点击录制快捷键" readonly>
+              <input type="text" class="shortcut-key-input" id="shortcut-volume" data-i18n-placeholder="common.shortcut.record" placeholder="点击录制快捷键" readonly>
               <button class="shortcut-clear-btn" id="clear-shortcut-volume">&times;</button>
             </div>
           </div>
@@ -495,12 +495,12 @@
       </div>
       <div class="card">
         <div class="card-left">
-          <span class="card-title">提高音量</span>
+          <span class="card-title" data-i18n="settings.shortcut.volume-up.title">提高音量</span>
         </div>
         <div class="card-actions">
           <div class="shortcut-input-wrap">
             <div class="shortcut-key-box">
-              <input type="text" class="shortcut-key-input" id="shortcut-volume-up" placeholder="点击录制快捷键" readonly>
+              <input type="text" class="shortcut-key-input" id="shortcut-volume-up" data-i18n-placeholder="common.shortcut.record" placeholder="点击录制快捷键" readonly>
               <button class="shortcut-clear-btn" id="clear-shortcut-volume-up">&times;</button>
             </div>
           </div>
@@ -508,12 +508,12 @@
       </div>
       <div class="card">
         <div class="card-left">
-          <span class="card-title">降低音量</span>
+          <span class="card-title" data-i18n="settings.shortcut.volume-down.title">降低音量</span>
         </div>
         <div class="card-actions">
           <div class="shortcut-input-wrap">
             <div class="shortcut-key-box">
-              <input type="text" class="shortcut-key-input" id="shortcut-volume-down" placeholder="点击录制快捷键" readonly>
+              <input type="text" class="shortcut-key-input" id="shortcut-volume-down" data-i18n-placeholder="common.shortcut.record" placeholder="点击录制快捷键" readonly>
               <button class="shortcut-clear-btn" id="clear-shortcut-volume-down">&times;</button>
             </div>
           </div>
@@ -521,22 +521,22 @@
       </div>
       <div class="card">
         <div class="card-left">
-          <span class="card-title">设备静音</span>
+          <span class="card-title" data-i18n="settings.shortcut.volume-mute.title">设备静音</span>
         </div>
         <div class="card-actions">
           <div class="shortcut-input-wrap">
             <div class="shortcut-key-box">
-              <input type="text" class="shortcut-key-input" id="shortcut-volume-mute" placeholder="点击录制快捷键" readonly>
+              <input type="text" class="shortcut-key-input" id="shortcut-volume-mute" data-i18n-placeholder="common.shortcut.record" placeholder="点击录制快捷键" readonly>
               <button class="shortcut-clear-btn" id="clear-shortcut-volume-mute">&times;</button>
             </div>
           </div>
         </div>
       </div>
 
-      <div class="section-title">设备快捷键</div>
+      <div class="section-title" data-i18n="settings.shortcut.device.section">设备快捷键</div>
       <div class="card">
         <div class="card-left">
-          <span class="card-title">切换设备时弹出通知</span>
+          <span class="card-title" data-i18n="settings.shortcut.switch-notify.title">切换设备时弹出通知</span>
         </div>
         <label class="toggle">
           <input type="checkbox" id="toggle-shortcut-switch-notify">
@@ -545,9 +545,9 @@
       </div>
       <div class="card">
         <div class="card-left">
-          <span class="card-title">设备快捷键共享切换
+          <span class="card-title"><span data-i18n="settings.shortcut.cycle.title">设备快捷键共享切换</span>
             <span class="tooltip-trigger">?
-              <span class="tooltip-content">开启后，多个设备可共用同一快捷键，按下时按设备列表顺序循环切换默认输出设备；关闭时每个快捷键仅能分配给一个设备。</span>
+              <span class="tooltip-content" data-i18n="settings.shortcut.cycle.tip">开启后，多个设备可共用同一快捷键，按下时按设备列表顺序循环切换默认输出设备；关闭时每个快捷键仅能分配给一个设备。</span>
             </span>
           </span>
         </div>
