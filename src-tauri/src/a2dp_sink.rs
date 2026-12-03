@@ -1339,16 +1339,32 @@ mod tests {
     /// ✓ 锚点取**构造调用本身**：前缀锚对非 `error.*` 命名空间的槽位键整批失明，
     ///   还得靠「剔尾点」的形态 hack 躲开检索词自身与断言里的前缀。
     /// ✗ 不得改回以命名空间前缀做锚点（两个失效面见上一条）。
+    /// ✓ 扫描区间截到首个 `#[cfg(test)]` 属性行之前，站点与提键只算生产区：本模块自己
+    ///   也在调构造器，实测全文站点 [35,11,5]、生产区 [28,7,3] ⇒ 51 个站点里 13 个来自
+    ///   测试区，而两口径的唯一键同为 31 —— 测试区站点不带来任何校验，只会让「整批生产
+    ///   槽位键被删空」时「站点 > 0」仍然成立。
     /// ✓ 每条通道的**站点数与提键数必须各自 > 0**：只断言「提到过若干键」证明不了扫全
     ///   （旧口径 `keys.len() > 20` 的两个静默失效面），锚点名写错也要能转红。
-    /// ⚠ 非字面量实参计站点不计键 —— 现仓唯一一例是 match 分支的解构绑定。
-    ///   站点数、提键数与站点明细一并进断言消息 ⇒ 锚点命中情况肉眼可读。
+    /// ✓ 键数下界按生产区实测取（棘轮：新增槽位键同步上调，下调须在评审里说明理由）。
+    /// ✓ 非字面量实参计站点不计键 ⇒ 其条数上限必须钉成 1：首参一旦改成变量传入，该键
+    ///   同时脱离判据 5（只认字面量）与本用例，只有这条上限抓得住。依据：现仓唯一一例
+    ///   是 match 分支的解构绑定（本文件 `text()` 里对 `SlotDetail::Key` 取出的 `k`）。
+    ///   站点数、提键数、键数与非字面量明细一并进断言消息 ⇒ 锚点命中情况肉眼可读。
     /// ⚠ 盲区：直填结构体字面量（`TextSlot` 的 key 字段）不在锚点内 —— 现仓只有 NO_TEXT
     ///   走这条且键留空，新增槽位必须经构造器，否则本用例与闸门都看不见。
-    /// ✗ 本注释提到构造器时不得紧跟左括号：紧跟就被自己当成调用点。
+    /// ✗ 生产区注释里提到构造器时不得紧跟左括号：区间内的注释同样会被当成调用点
+    ///   （测试模块已随扫描区间截断排除，本段的写法不受该限制）。
     #[test]
     fn every_slot_key_resolves_in_both_packs() {
-        let src = include_str!("a2dp_sink.rs");
+        let full = include_str!("a2dp_sink.rs");
+        // 扫描区间 = 首个 `#[cfg(test)]` 属性行之前（判据与依据见本用例文档块）。
+        let cut = match full.find("\n#[cfg(test)]") {
+            Some(i) => i + 1,
+            None => panic!("找不到 `#[cfg(test)]` 属性行 ⇒ 生产区无法界定，站点口径判据失效"),
+        };
+        let src = &full[..cut];
+        // 31 = 生产区实测的唯一键数，棘轮取值口径见本用例文档块。
+        const KEY_FLOOR: usize = 31;
         const ANCHORS: [(&str, &str); 3] = [
             ("TextSlot::plain", "TextSlot::plain("),
             ("TextSlot::with", "TextSlot::with("),
@@ -1363,7 +1379,8 @@ mod tests {
             while let Some(rel) = src[from..].find(anchor) {
                 let at = from + rel;
                 from = at + anchor.len();
-                // 锚点串出现在本测试自己的字面量里（前一字符是引号）⇒ 不是调用点。
+                // 锚点串出现在字符串字面量里（前一字符是引号）⇒ 不是调用点；扫描区间已
+                // 截到测试模块之前，本条只护生产区的同形写法。
                 if at > 0 && matches!(src.as_bytes()[at - 1], b'"' | b'\'') {
                     continue;
                 }
@@ -1380,8 +1397,9 @@ mod tests {
                 }
             }
         }
+        let key_count = keys.len();
         let stats = format!(
-            "站点=[{}] 提键=[{}] 非字面量=[{}]",
+            "站点=[{}] 提键=[{}] 键数={key_count} 非字面量=[{}]",
             sites
                 .iter()
                 .enumerate()
@@ -1406,6 +1424,15 @@ mod tests {
                 sites[ai]
             );
         }
+        assert!(
+            key_count >= KEY_FLOOR,
+            "生产区只提到 {key_count} 枚键 < 下界 {KEY_FLOOR} ⇒ 截断点退化或锚点漏提；{stats}"
+        );
+        assert!(
+            nonliteral.len() <= 1,
+            "非字面量首参 {} 条 > 上限 1 ⇒ 有槽位键被改成变量传入，该键同时脱离判据 5 与本用例；{stats}",
+            nonliteral.len()
+        );
         for loc in [i18n::Locale::ZhCn, i18n::Locale::EnUs] {
             for key in &keys {
                 assert!(!value_in(loc, key).is_empty(), "{key} 空值；{stats}");
