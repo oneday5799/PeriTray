@@ -417,9 +417,9 @@ fn start_theme_watcher() {
                         std::thread::spawn(update_tray_icon);
                     }
                     // ⚠ 系统主题走**独立**判据；任务栏重绘本身是异步投递，
-                    //    不阻塞这个监听线程（`notify_system_theme_changed` 只置标志 + 投递）。
+                    //    不阻塞这个监听线程（`notify_render_params_changed` 只置标志 + 投递）。
                     if theme_changed_for_taskbar(&mut sys_state) {
-                        crate::taskbar_widget::notify_system_theme_changed();
+                        crate::taskbar_widget::notify_render_params_changed();
                     }
                     registered =
                         RegNotifyChangeKeyValue(hkey, 0, REG_NOTIFY_CHANGE_LAST_SET, event, 1) == 0;
@@ -433,7 +433,7 @@ fn start_theme_watcher() {
                 // 见上：系统主题独立判据 ⇒ 通知任务栏重绘（✗ 只刷托盘图标是不够的：
                 // 任务栏要等到 hover 才会更新）。
                 if theme_changed_for_taskbar(&mut sys_state) {
-                    crate::taskbar_widget::notify_system_theme_changed();
+                    crate::taskbar_widget::notify_render_params_changed();
                 }
                 // 事件已被消费（手动重置事件 + 上轮等待返回后需重新注册）
                 registered =

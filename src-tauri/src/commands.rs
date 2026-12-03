@@ -428,7 +428,9 @@ pub fn update_config(app: tauri::AppHandle, base: Option<Config>, mut new_config
         }
         crate::tray::rebuild_menu_texts(&app);
         crate::tray::update_tooltip();
-        crate::taskbar_widget::refresh_async();
+        // 任务栏必须显式通知：换语言只改绘制期现取的文案，数据/槽位/FORCE 三判据全假，
+        // 裸 `refresh_async` 会被判「无需重绘」。统一入口见 `notify_render_params_changed`。
+        crate::taskbar_widget::notify_render_params_changed();
         let _ = app.emit("locale-changed", next.as_str());
     }
     let _ = app.emit("config-changed", config_snapshot);

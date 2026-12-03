@@ -2868,33 +2868,36 @@ static DRAG_ORIGIN_WIN_X: std::sync::atomic::AtomicI32 = std::sync::atomic::Atom
 #[cfg(target_os = "windows")]
 static FORCE_REPAINT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// 系统主题（深/浅）变更后，请求任务栏窗口重绘（**任意线程可调**）。
+/// 渲染参数（系统深/浅色、界面语言）变更后，请求任务栏窗口重绘（**任意线程可调**）。
 ///
 /// ── 为什么需要它（真机实测缺陷）─────────────────────────────────────
 /// `refresh_async` 的判据是「**数据变了** / **槽位移动了** / `FORCE_REPAINT`」三者之一。
-/// 系统切换深/浅模式时**三者全不满足**：设备数据没变、槽位没动，
-/// 只是**渲染参数**（底衬 alpha、内容明暗）变了 ⇒ 判据返回 `false` ⇒ 窗口不重绘。
-/// 表现就是「系统改了主题，任务栏窗口还是旧配色，**必须 hover 一下才更新**」——
+/// 系统切换深/浅模式、用户切换界面语言时**三者全不满足**：设备数据没变、槽位没动，
+/// 变的只是**渲染参数 / 渲染文本**（底衬 alpha、内容明暗、绘制与 tooltip 期现取的
+/// 本地化串）⇒ 判据返回 `false` ⇒ 窗口不重绘。
+/// 表现就是「系统改了主题 / 切了语言，任务栏窗口还是旧配色旧文案，**必须 hover 一下才更新**」——
 /// 因为 hover 的 50ms 轮询会走另一条重绘路径。
 ///
 /// ⇒ 与「改贴靠位置」是**同一类缺陷**（见 `FORCE_REPAINT` 的注释）：
 ///   渲染参数变化不会体现在数据判据里，必须**显式要求重绘**。
 ///
 /// ✓ 复用 `FORCE_REPAINT + refresh_async()` 这个**已经过实战验证**的组合，
-///   而不是新开一条重绘路径 —— 后者会绕过防抖与「未挂载早退」，制造第二套语义。
+///   ✗ 调用方不得各自抄这两行开第二条通道——后者会绕过防抖与「未挂载早退」，制造第二套语义。
 ///
-/// ⚠ 不直接调 `repaint_from_snapshot`：主题变更时窗口可能**尚未挂载**
+/// ⚠ 不直接调 `repaint_from_snapshot`：变更通知时窗口可能**尚未挂载**
 ///   （`should_show()` 为假），此时重绘请求应由 `refresh_async` 内部的
 ///   `widget_alive()` 早退掉，而不是在这里各判一次。
+/// ✓ 位置：换语言 / 换主题后置重绘的判据只写在**本函数**，调用点（`tray.rs` 主题监听、
+///   `commands::update_config` 语言分支）只调不复述。
 #[cfg(target_os = "windows")]
-pub fn notify_system_theme_changed() {
+pub fn notify_render_params_changed() {
     use std::sync::atomic::Ordering as O;
     FORCE_REPAINT.store(true, O::Release);
     refresh_async();
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn notify_system_theme_changed() {}
+pub fn notify_render_params_changed() {}
 
 /// 诊断用的 FFI 集合。集中在一处便于核对「到底调了哪些 API」。
 #[cfg(target_os = "windows")]
@@ -8508,7 +8511,7 @@ pub fn start_refresh_loop(app: &tauri::AppHandle) {
                 let changed = taskbar != MOUNTED_TASKBAR.load(Ordering::SeqCst);
                 // ── 矩形签名轮询兜底（钩子装不上 / 被环境拦截时仍能重排）──────
                 // ✓ 判据：签名变了 ⇒ 置 `FORCE_REPAINT` + `mark_slot_stale` + `refresh_async`。
-                //   与 `notify_system_theme_changed` 的组合不同：那条只有 `FORCE_REPAINT` +
+                //   与 `notify_render_params_changed` 的组合不同：那条只有 `FORCE_REPAINT` +
                 //   `refresh_async`，这里在其基础上多一个 `mark_slot_stale`（槽位也变了）。
                 //   朝向/尺寸变化不体现在数据判据里，必须显式要求重绘 → Wiki 15 §4。
                 //   取数有 10s 缓存（`DEVICE_CACHE_TTL_MS`），这一拍的代价可忽略。
