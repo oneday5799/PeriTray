@@ -3995,8 +3995,9 @@ enum RowContent {
     /// 音量文本（[`format_volume`] 产物；静音优先于百分比 ⇒ 静音词条；
     ///   同理 `None` / 无端点时排位让给连接类型 ⇒ `"N/A"` 到不了这里）
     Volume(String),
-    /// 连接类型：widget 画 `BT`/`2.4G`/`N/A`（语言中立），tooltip 画连接词条
-    ///   （`enum.conn-kind.*` / `common.unknown`，`2.4G` 除外）
+    /// 连接类型：widget 画语言中立徽章 `BT`/`2.4G`/`USB`/`N/A`（四档裸字面量直出
+    ///   → [`row_widget_text`]），tooltip 画连接词条（`enum.conn-kind.*` 三档全走包，
+    ///   证据全无走 `common.unknown` → [`row_tooltip_text`]）
     ///   （派生判据 → `device_identity::ConnKind`）
     Conn(crate::device_identity::ConnKind),
 }
@@ -4043,7 +4044,15 @@ fn item_row_texts(it: &WidgetItem, fine_adjust: bool) -> (String, String) {
     (row_widget_text(top), row_widget_text(bottom))
 }
 
-/// 单排 → widget 显示词：连接类型 = `BT`/`2.4G`/`USB`/`N/A`（语言中立），空排 = 空串。
+/// 单排 → widget 显示词：连接类型 = `BT`/`2.4G`/`USB`/`N/A`（语言中立徽章），空排 = 空串。
+/// ✓ 徽章四档是**有意的裸字面量**，✗ 不得改走 `enum.conn-kind.*` 词条：① 包里的连接词条是
+///   **词形**（zh「蓝牙」/ en「Bluetooth」），徽章要的是**缩写形**，语言包没有这一形态；
+///   ② 徽章统一宽 = 全帧行文本最大估算宽，`Bluetooth` 比 `BT` 宽四倍，走词条就是拿翻译
+///   去改任务栏布局；③ 本函数在逐帧绘制口径上（`draw_items_render` 的 `row_texts` 与
+///   `estimate_widget_width` 都走 [`item_row_texts`]），✗ 逐帧路径不得无条件 `t()` 分配
+///   （同 [`music_tip_text`] 的判据）。唯一与 tooltip 同形的是 `2.4G`（zh、en、徽章字形
+///   都是这一个串），它走包与直出显示完全一致 ⇒ 取词收敛到 tooltip 一处即可。
+/// 位置：徽章文案的唯一实现点。
 /// ✗ 用户指定 `Wired` 在**这里**显示 `USB`（用户点名）；tooltip 走 `enum.conn-kind.wired` 词条，
 ///   别跟着把徽章改成词条。弹窗卡片的连接标签同走 `enum.conn-kind.*`（前端唯一入口是
 ///   `common.js` 的 `enumLabel`，`CONN_TAG_OVERRIDES` 只剩配色）。
@@ -4064,8 +4073,12 @@ fn row_widget_text(c: RowContent) -> String {
 
 /// 单排 → tooltip 信息行的**带标签**段（设备名下方的信息行）。
 ///
-/// ✓ 标签与连接词条一律取语言包：`taskbar.tip.*` + `enum.conn-kind.*` /
-///   `common.unknown`，`2.4G` 语言中立直出。✓ 证据全无的连接类型显示**未知词条**
+/// ✓ 标签与连接词条一律取语言包：`taskbar.tip.*` + `enum.conn-kind.*` 三档（蓝牙 /
+///   有线 / 2.4G 同键，`2.4G` 不在例外之列——zh 与 en 包值都是 `2.4G`，走包不改变显示，
+///   只把连接显示名的来源收敛成一份）+ 证据全无走 `common.unknown`。
+///   ✗ 不得在本函数直出徽章字面量：徽章与词条是两套口径，徽章口径的唯一实现点是
+///   [`row_widget_text`]（切语言只刷新 tooltip，徽章保持语言中立）。
+///   ✓ 证据全无的连接类型显示**未知词条**
 ///   （tooltip 专用口径，与 widget 徽章的 `N/A` 有意不同，✗ 别统一）。
 ///   ✓ 电量/音量的 `N/A` **到不了**这里：值缺失时排位由连接类型占
 ///   （→ [`item_row_contents`] 的判据），所以「未知」只映射连接类型一处，
@@ -4082,7 +4095,9 @@ fn row_tooltip_text(c: RowContent) -> Option<String> {
                 crate::device_identity::ConnKind::Bluetooth => {
                     crate::i18n::t("enum.conn-kind.bluetooth")
                 }
-                crate::device_identity::ConnKind::Wireless24g => "2.4G".to_string(),
+                crate::device_identity::ConnKind::Wireless24g => {
+                    crate::i18n::t("enum.conn-kind.wireless-24g")
+                }
                 crate::device_identity::ConnKind::Wired => crate::i18n::t("enum.conn-kind.wired"),
                 crate::device_identity::ConnKind::Unknown => crate::i18n::t("common.unknown"),
             };
@@ -10099,7 +10114,7 @@ mod tests {
                 conn(&crate::i18n::t("enum.conn-kind.bluetooth"))
             ]),
         );
-        // 缺音量（无端点）：电量 + 2.4G（语言中立直出）
+        // 缺音量（无端点）：电量 + 连接词条（tooltip 走包，`2.4G` 与徽章同串）
         let it = conn_item(
             crate::device_identity::ConnKind::Wireless24g,
             Some(85),
@@ -10107,7 +10122,10 @@ mod tests {
         );
         assert_eq!(
             tooltip_item_text(&it, false),
-            line2(&[bat("85%"), conn("2.4G")])
+            line2(&[
+                bat("85%"),
+                conn(&crate::i18n::t("enum.conn-kind.wireless-24g"))
+            ])
         );
         // 都缺：只剩连接类型；Unknown ⇒ 未知词条，且不得残留 N/A
         let it = conn_item(crate::device_identity::ConnKind::Unknown, None, None);
