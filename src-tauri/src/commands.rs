@@ -543,7 +543,8 @@ pub fn set_device_info(
         //   只是命令层没有可返回的错误，丢弃 bool 并不是造成它的原因。
         // 依据：真正的丢失发生在更早的早退——`config::apply_kind_entry` 开头
         //   `key.is_empty() || !is_known_kind(..)` 即返回（拿不到身份键的设备无处可写），
-        //   此时 bool 已是「没变」，调用点收到什么都一样；落盘侧
+        //   该分支返回的是 `table.remove(key).is_some()`——报的是「清没清掉脏值」，
+        //   与「覆盖生没生效」不是同一件事，所以调用点拿到什么都不改变可观察行为；落盘侧
         //   `with_config_mut` 在**配置锁内**就调 `finalize_before_persist` 生成快照
         //   （`toml::to_string_pretty(..).ok()`），出锁后才 `enqueue_persist`，
         //   两条路都不读那三枚 bool（入队还只在序列化成功时发生）。
