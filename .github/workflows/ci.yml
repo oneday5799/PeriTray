@@ -84,7 +84,7 @@ jobs:
 
       # 语言包一致性与「UI 不硬编码中文」棘轮（CI 硬失败，无跳过开关）。
       # selftest 是同一条脚本的判据锚点用例，只挂 CI 不挂 pre-commit：pre-commit 要守住
-      # AGENTS 的 1s 预算（本机实测：全量 233ms、selftest 263ms，而 check.mjs 单条已 916ms）。
+      # AGENTS「提交自动闸门」的耗时基线是各闸门耗时的唯一口径（本机实测：全量 233ms、selftest 263ms）。
       - name: i18n consistency and hardcoded-CJK ratchet
         run: node tools/check-i18n.mjs && node tools/check-i18n.mjs --selftest
 

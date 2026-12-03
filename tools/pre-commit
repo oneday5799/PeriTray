@@ -12,7 +12,7 @@ fi
 #    注释，漏列它 ⇒ 纯前端提交一次都不跑这道闸，dist 的覆盖形同虚设（改前实测：
 #    dist 里注入一枚白名单外符号，钩子 exit=0，同一条闸门手动跑 exit=1）。
 # 依据：全量扫描本机实测 ≈0.33s（含 Node 启动；覆盖 .rs/.mjs/.js/.html/.css/.py），
-#   加进每次提交不挤占 AGENTS 给 pre-commit 定的 1s 预算。
+#   AGENTS「提交自动闸门」的耗时基线是各闸门耗时的唯一口径，本闸在其中。
 # 位置：「扫哪些文件」的唯一实现点是 check-comment-invariants.mjs 的五个文件集常量
 #    （REGISTRY_DIRS / REGISTRY_EXTS / SYMBOL_DIRS / SYMBOL_EXTS / SYMBOL_FILES），
 #    本处只决定「跑不跑」，不决定「跑什么」。
