@@ -331,9 +331,10 @@ function findTestModLine(lines, i) {
  *  ✓ 闭合点由 scanCodeLine 的花括号净增量推出，从 `mod … {` 行累计回到该行的起始深度为止；
  *  ⚠ 花括号不配对（未闭合 raw string 等）时区间延伸到文件尾，两条判据付出的代价**不对称**：
  *    判据 6 少计裸中文 ⇒ 撞上「条数 < 预算」分支当场转红，「宁严不松」只在这一侧成立；
+ *    转红以**既有预算表**为前提，同一变体顺手 `--budget-write` 会把错数冻进表里、红就此消失。
  *    判据 5 把该区间内的引用一并豁免 ⇒ 静默漏报，没有任何断言会红。
- *    自查：临时去掉 `checkRefs` 里按 `mask[no]` 跳过的那一行再跑判据 5，报错集合有增量
- *    就说明区间伸到了生产代码上。 */
+ *    自查：临时去掉 `checkRefs` 里按 `mask[no]` 跳过的那一行再跑判据 5——报错集合**必然**有增量
+ *    （测试区自己的引用被解开），只有新增报错的行号落在 `mod tests` 起点**之前**才算区间越界。 */
 function testModMask(lines) {
   const mask = new Array(lines.length).fill(false);
   const st = { block: false };
@@ -358,7 +359,9 @@ function fileLiterals(rel, lines) {
   const mask = kind === "rs" ? testModMask(lines) : null;
   const items = [];
   for (let i = 0; i < lines.length; i++) {
-    // ✓ 豁免行照样过分词器：块注释状态要跨行携带，跳过会让其后的代码被当注释吞掉。
+    // ✓ 豁免行照样过分词器：只跳「记账」，不跳「状态」——块注释状态跨行携带，连扫描一起跳过
+    //   会让其后的代码按注释算。⚠ 本行顺序**没有样本能钉**：触发它的夹具必须让块注释跨掩码
+    //   边界开合，而这样的形状会连带改变掩码区间自身（实测两种顺序计数相同 ⇒ 造不出可证伪样本）。
     const segs = kind === "html"
       ? scanHtmlLine(lines[i], st, lines[i].includes("data-i18n"))
       : kind === "css"
@@ -551,7 +554,8 @@ function checkRefs(cfg, packs, errors) {
     const mask = kind === "rs" ? testModMask(lines) : null;
     // ✓ 必须整文件匹配再回推行号：`\s` 含换行，逐行 `matchAll` 永远够不到 `i18n::tf(` 与
     //   `"` 之间的换行。盲区量级（口径：拿生产闸门本身当 oracle——把两份包传成空表跑判据 5，
-    //   逐键查有无「引用键 X 不在两份语言包」）：一批 70 枚新增键里判据 5 共 46 枚够不到，
+    //   逐键查有无「引用键 X 不在两份语言包」；集合取 `e45b7fa`→HEAD 的 zh 包键差集）：
+    //   该批 70 枚新增键里判据 5 共 46 枚够不到，
     //   跨行形态 16 枚由本口径全部捞回，余 30 枚走槽位构造器、不在任何 `t()` 调用点上
     //   （由 `a2dp_sink.rs` 的槽位用例补）。
     //   ✗ 报错定位不得退化成只有文件名——判据 5 的可执行性靠行号，行号语义由 selftest
@@ -994,12 +998,23 @@ const SAMPLES = [
     expect: [{ rule: 5, msg: "引用键 tf 不在两份语言包", where: "src/widget.rs:2" }],
   },
   {
-    // ✓ 整段落在块注释里的跨行示例不得转红（S15b 只钉了 `//` 两头）：文档注释写一段调用
-    //   样例是本仓常态，区间由 `st.block` 跨行携带，锚点行与键行都要被问一遍。
+    // ✓ 整段落在块注释里的跨行示例不得转红（S15b 只钉了 `//` 两头）：本样本的承重面是**锚点侧**
+    //   判定——`/*` 与 `i18n::tf(` 同行，锚点行的 `commentAt` 就把整条命中挡掉了，与跨行携带无关。
     name: "S16d 块注释区间内的跨行示例不计引用",
     files: () => {
       const s = sampleBase();
       s["src/widget.rs"] = '/* 用法示例：i18n::tf(\n    "no.key.docblock",\n    &[("n", "1")],\n)\n*/\nfn f() {\n    let s = t("app.name");\n}\n';
+      return s;
+    },
+    expect: [],
+  },
+  {
+    // ✓ `/*` 独占一行、调用整体写在**续行**上 ⇒ 锚点行与键行的注释身份只剩 `st.block` 跨行携带
+    //   这一条防线；逐行独立判定的变体必须在这里转红（携带机制唯一的可执行钉子）。
+    name: "S16f 块注释续行内的跨行示例不计引用",
+    files: () => {
+      const s = sampleBase();
+      s["src/widget.rs"] = '/*\ni18n::tf(\n    "no.key.block-cont",\n)\n*/\nfn f() {\n    let s = t("app.name");\n}\n';
       return s;
     },
     expect: [],
