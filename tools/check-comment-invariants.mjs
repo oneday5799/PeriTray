@@ -40,8 +40,8 @@ const WIKI_DIR = path.resolve(ROOT, "..", "PeriTray.wiki");
 //   所以它能覆盖 `src-tauri/dist` 而登记表不能（i18n 这轮大量改前端注释，正需要它兜底）。
 // ✓ 符号禁则按**语言**生效，不按后缀名生效 ⇒ 每新增一种带注释的文件形态都必须同批登记
 //   进下面三个符号集之一（目录 / 后缀 / 无后缀文件），漏一种就是那种文件的注释完全脱保。
-// 依据：以下四类注释今天合规，但扩名单前**一枚符号都扫不到**（`grep -rn` 按白名单那
-//   四枚字符计数即可复跑核对）：`src-tauri/dist/styles/*.css` 4 行 /
+// 依据：以下四类注释今天合规，但扩名单前**一枚符号都扫不到**（按白名单四枚字符做
+//   `grep -rE … | wc -l` 即可复跑核对）：`src-tauri/dist/styles/*.css` 5 行 /
 //   `tools/local/*.py` 267 行 / `src-tauri/msix/*.ps1` 2 行 / `tools/pre-commit` 4 行。
 // 位置：文件集口径只在这五个常量里，`--write` 与断言⑤ 都从它们派生；
 //   ✗ 不得在别处再拼一份文件列表（判据与名单分两处 = 必然漂移）。
@@ -151,17 +151,32 @@ function skipString(src, i, q) {
 
 /**
  * 判断 `src[i]` 处的 `/` 是正则字面量起始还是除法。
- * ✓ 只看**前一个有效字符**：标识符 / 数字 / `)` / `]` / 引号收尾的按除法处理，其余按正则。
- * 依据：本仓正则里出现引号与反引号（`tools/local/verify-enum-i18n.mjs:271` 的
- *   `/["'`]enum\./g`），把它当代码逐字符扫会让里面的反引号开一个「串」，一路吞到
- *   文件里下一个反引号 ⇒ 该文件 35 行判据从登记表消失。`)` 保守判成除法：
- *   `if (x) /re/` 形态本仓没有，而误判成正则的代价（吞掉后文）比误判成除法大得多。
+ * ✓ 按**前一个有效字符**分档：标识符 / 数字 / `)` / `]` / 引号 / `%` 收尾的按除法，
+ *   `++` `--` 后缀收尾的也按除法，**表达式关键词**（`return` / `typeof` / `case` …）
+ *   收尾的按正则——关键词后面是值上下文，`/` 只能是正则起点。
+ * 依据：`--lex-selftest` 把这几档各钉成一条用例（`node tools/check-comment-invariants.mjs
+ *   --lex-selftest`，全绿才算词法器没退化）；关键词档是实测必需的——`return /'/.test(s)`
+ *   若按除法处理，正则里的 `'` 会去配注释里的撇号，整条行尾注释从登记表隐身。
+ * ⚠ 残留代价（按除法处理、正则体又含引号的形态仍会漏）：`)` 之后接正则
+ *   （`if (x) /re'/.test(y)`）与 `]` 之后接正则——本仓零实例，且误判成正则的代价（吞掉
+ *   后文）比误判成除法大得多，故保守按除法。
  */
+const REGEX_AFTER_WORDS = new Set([
+  "return", "typeof", "instanceof", "in", "of", "case", "do", "else",
+  "void", "delete", "throw", "yield", "await", "new",
+]);
 function isRegexStart(src, i) {
   let j = i - 1;
   while (j >= 0 && (src[j] === " " || src[j] === "\t" || src[j] === "\r" || src[j] === "\n")) j--;
   if (j < 0) return true;
-  return !/[A-Za-z0-9_$)\]"'`%]/.test(src[j]);
+  const c = src[j];
+  if ((c === "+" || c === "-") && src[j - 1] === c) return false;
+  if (/[A-Za-z]/.test(c)) {
+    let k = j;
+    while (k >= 0 && /[A-Za-z0-9_$]/.test(src[k])) k--;
+    if (REGEX_AFTER_WORDS.has(src.slice(k + 1, j + 1))) return true;
+  }
+  return !/[A-Za-z0-9_$)\]"'`%]/.test(c);
 }
 
 /** 从正则起始 `/` 跳到字面量（含尾部 flags）之后；跨行未闭合就退回当普通字符。 */
@@ -213,11 +228,12 @@ function commentRanges(src, lex) {
       continue;
     }
     // ✓ 只有 `lex.str` 里登记过的引号才算串起始，`/` 必须先分清**正则字面量与除法**，
-    //   ✗ 不得把任意字符当定界符去找下一个同字符：那会把 `2; // ✗ 别删` 之间的内容
-    //   当成串吞掉（除法形态），也会把正则里的引号当成串起点（`/["'`]x/g` 里的反引号
-    //   一路吞到下一个反引号，实测一次让 35 行判据从登记表消失）。
-    // 依据：`skipTemplate` 上方的反引号事故是同一类问题的第一个实例；两类现在都由
-    //   `isRegexStart` / `skipRegex` / `skipString` 显式处理。
+    //   ✗ 不得把任意字符当定界符去找下一个同字符，也 ✗ 不得把 `/` 当普通字符直接放行：
+    //   前者会把 `2; // ✗ 别删` 之间的内容当成串吞掉，后者会让正则字面量里的引号各自
+    //   开串——`/["'`]enum\./g` 那枚反引号会一路吞到文件后段的下一个反引号。
+    // 依据：按「`/` 直接放行」的变体实测该文件少算 16 枚判据符号（`tools/local/
+    //   verify-enum-i18n.mjs` 全文件 40 → 24）、全仓 1788 → 1771；各档形态由
+    //   `--lex-selftest` 逐条钉住，不必再靠这个数字复跑。
     // 位置：判定口径只在这里，词法表 `LEX_BY_*` 只声明每种语言有什么。
     if (src[i] === "/") { i = isRegexStart(src, i) ? skipRegex(src, i) : i + 1; continue; }
     if (!lex.str.includes(src[i])) { i++; continue; }
@@ -249,6 +265,142 @@ function commentLinesOf(src, lex) {
   return out;
 }
 
+
+/**
+ * ✓ 词法器自检：每种「曾经把注释吃掉的形态」各钉一条夹具，断言 `✓` **恰好**出现在期望的
+ *   行号上。依据：词法器两次因「串/注释定界误判」静默脱保（嵌套反引号、裸斜杠），而
+ *   登记表按**下界**断言——漏扫不会转红，只有自检会。
+ * 位置：跑法 `node tools/check-comment-invariants.mjs --lex-selftest`；新增语言或新档
+ *   `/` 判档时**必须同批加一条用例**，否则该形态没有防线。
+ */
+const LEX_CASES = [
+  { name: "行首注释", lex: LEX_C_LIKE, want: [1], lines: ["// ✓ 最简形态"] },
+  {
+    name: "除法后的行尾注释",
+    lex: LEX_C_LIKE,
+    want: [2],
+    lines: ["const w = 10;", "const h = w / 2; // ✓ 除法不得吞掉后续注释"],
+  },
+  {
+    name: "正则含引号与反引号",
+    lex: LEX_C_LIKE,
+    want: [1],
+    lines: ['const re = /["\'`]enum\\./g; // ✓ 正则体不得开串'],
+  },
+  {
+    name: "关键词紧邻正则",
+    lex: LEX_C_LIKE,
+    want: [2],
+    lines: ["function f(s) {", "  return /'/.test(s); // ✓ 撇号正则：注释里也带撇号（'）才会隐身"],
+  },
+  {
+    name: "自增后缀后的除法",
+    lex: LEX_C_LIKE,
+    want: [2],
+    lines: ["let y = 1;", "const c = y++ / 2; // ✓ ++ 是值上下文"],
+  },
+  {
+    name: "自减后缀后的除法",
+    lex: LEX_C_LIKE,
+    want: [2],
+    lines: ["let y = 1;", "const c = y-- / 2; // ✓ -- 是值上下文"],
+  },
+  {
+    name: "右括号后的除法",
+    lex: LEX_C_LIKE,
+    want: [1],
+    lines: ["const c = (a) / 2; // ✓ ) 之后按除法"],
+  },
+  {
+    name: "取模后的除法",
+    lex: LEX_C_LIKE,
+    want: [1],
+    lines: ["const c = a % 2; // ✓ % 之后是值上下文"],
+  },
+  {
+    name: "串内双斜杠不算注释",
+    lex: LEX_C_LIKE,
+    want: [1],
+    lines: ['const u = "https://x"; // ✓ 串里的 // 不得当注释起点'],
+  },
+  {
+    name: "嵌套模板后的注释",
+    lex: LEX_C_LIKE,
+    want: [1],
+    lines: ["const s = `${x => `y`}`; // ✓ 嵌套反引号不得让后文隐身"],
+  },
+  {
+    name: "未闭合单引号不得吞行",
+    lex: LEX_C_LIKE,
+    want: [1],
+    lines: ["const a = it's fine; // ✓ 撇号不是串（Rust 生命周期同形）"],
+  },
+  {
+    name: "块注释续行",
+    lex: LEX_C_LIKE,
+    want: [1, 2],
+    lines: ["/* ✓ 块首行", "   ✓ 块续行 */"],
+  },
+  {
+    name: "运行时串里的符号不算注释",
+    lex: LEX_C_LIKE,
+    want: [],
+    lines: ['const s = "文案 ✓ 属于产品文本";'],
+  },
+  {
+    name: "py 三引号按块注释",
+    lex: LEX_PY,
+    want: [1, 2],
+    lines: ['""" ✓ docstring 是判据正文 """', "x = 1  # ✓ 行注释"],
+  },
+  {
+    name: "ps1 块注释体",
+    lex: LEX_PS,
+    want: [2],
+    lines: ["<# 块首", "✓ 块体中间行", "#>"],
+  },
+  {
+    name: "shell 没有块注释（同形写法不算注释）",
+    lex: LEX_HASH,
+    want: [],
+    lines: ["# 行首", "✓ 这一行在 shell 里就是代码", "# 行尾"],
+  },
+  { name: "css 块注释", lex: LEX_CSS, want: [1], lines: [".a { /* ✓ 注释 */ }"] },
+  { name: "html 注释", lex: LEX_HTML, want: [1], lines: ["<!-- ✓ 注释 -->"] },
+];
+
+/** 跑全部夹具，返回不符项（空数组 = 全中）。✗ 不得在此 `process.exit`：常规校验也要调它。 */
+function lexSelftest() {
+  // ✓ 夹具条数与登记表 FLOOR 同口径按**下界**断言：空表 / 删用例都会让「全绿」变成自证。
+  //   依据：本仓已踩两次「注入没命中 ⇒ 0 条不符 ⇒ 判绿」。
+  const bad = LEX_CASES.length < 18
+    ? [`夹具只剩 ${LEX_CASES.length} 条（下界 18）⇒ 自检本身失效，✗ 不得删用例让它变绿`]
+    : [];
+  for (const c of LEX_CASES) {
+    const src = `${c.lines.join("\n")}\n`;
+    const got = commentLinesOf(src, c.lex)
+      .filter((l) => l.text.includes("✓"))
+      .map((l) => l.no);
+    if (got.join(",") !== c.want.join(",")) {
+      bad.push(`${c.name}：期望 ✓ 落在行 [${c.want.join(",")}]，实得 [${got.join(",")}]`);
+    }
+  }
+  return bad;
+}
+
+if (process.argv.includes("--lex-selftest")) {
+  const bad = lexSelftest();
+  for (const b of bad) console.log(`  · ${b}`);
+  if (bad.length) {
+    console.log(
+      `[check-comment-invariants] ✗ 词法器自检 ${bad.length}/${LEX_CASES.length} 条不符 ⇒ 有形态重新被吃掉，` +
+        `这些行上的判据既不入登记表也过不了符号体检`,
+    );
+    process.exit(1);
+  }
+  console.log(`[check-comment-invariants] 词法器自检通过（${LEX_CASES.length} 条形态全中）`);
+  process.exit(0);
+}
 
 function eachFile(dir, exts, out = []) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -317,6 +469,17 @@ function scanSet(dirs, exts, into) {
 // ── 扫全仓 ──
 // 登记表与 FLOOR 只认 `scanned`（`REGISTRY_DIRS` 口径），
 // 断言⑤ 走 `symbolScanned`（多看得见 `src-tauri/dist`）。
+// ✓ 每次常规校验先跑词法器自检：词法器漏扫 ⇒ 登记表与符号体检同时失真，✗ 不得只在
+//   `--lex-selftest` 里跑（没人会单独想起它）。
+{
+  const bad = lexSelftest();
+  if (bad.length) {
+    for (const b of bad) console.log(`  · ${b}`);
+    console.log("[check-comment-invariants] ✗ 词法器自检不符 ⇒ 登记表数字不可信，先修词法器");
+    process.exit(1);
+  }
+}
+
 const scanned = scanSet(REGISTRY_DIRS, REGISTRY_EXTS, new Map());
 let total = 0;
 for (const rec of scanned.values()) {
