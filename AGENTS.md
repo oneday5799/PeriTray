@@ -180,6 +180,15 @@ beta 跳过 Wiki 校准轮，正式版必做。**详见 Wiki 09。**
 ⚠ **「五处版本号」有一处是构建产物**：`src-tauri/dist/settings.html`。
 只改 `package.json` / `Cargo.toml` 而没重跑前端构建，`check.mjs` 就会报
 「版本号不一致」⇒ bump 后必须让 `dist/` 与之同步。
+✓ **安装器语言核对**：`bundle.windows.nsis.languages` 必须为 `["English", "SimpChinese"]` 且
+**English 居首**——NSIS 按系统 UI 语言自动选、表内无匹配时回落首项，即「默认英文、安装器不弹选择框」；
+向导实际显示语言由用户真机核对。
+⚠ **卸载向导的语言框压不掉**（与 `displayLanguageSelector` 无关）：模板只 `!define` 了
+`MUI_LANGDLL_REGISTRY_*` 三件套、卸载时 `DeleteRegValue`，**全程无人写入该值** ⇒
+`MUI_UNGETLANGUAGE` 必落进 `MUI_LANGDLL_DISPLAY` 分支（判据见生成物 `installer.nsi` 的
+`!if "${DISPLAYLANGUAGESELECTOR}"` 门与 `un.onInit`）。要压制得自定义 nsi 模板，本期不做。
+✗ 语言取值必须是合法 NSIS 语言名（`SimpChinese`，不是 `zh-CN`）。
+✗ 不要开 `displayLanguageSelector`：需求是按系统语言自动识别，弹选择框是多做一步。
 
 ## 提交自动闸门（强制）
 
