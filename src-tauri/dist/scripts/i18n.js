@@ -30,7 +30,12 @@ async function i18nLoad(force = false) {
   return I18N.loaded;
 }
 
-// 取文案：缺包时返回 key 原样（漏翻必须显眼），占位符按 `{name}` 具名替换。
+// 取文案：占位符按 `{name}` 具名替换。
+// ✓ 缺包 / 缺键 / 空值一律回落成 key 原样（`|| key` 不区分这三态）——漏翻必须显眼，
+//   ✗ 不得改回空串兜底：空文案在界面上是不可见的，用户与验收都看不见漏翻。
+// ⚠ 前端链只有 current → key 两段：`get_locale_pack` 只下发**当前语言**的整包，
+//   en-US 那一层在后端 `i18n::lookup_in` 里；跨语言不塌键由 `check-i18n.mjs` 判据 2 保证，
+//   取值非空由判据 1 保证——✗ 不得在前端再写一份 en-US 兜底（第二份口径，且永远测不到）。
 function t(key, args) {
   let s = (I18N.strings && I18N.strings[key]) || key;
   if (args) {

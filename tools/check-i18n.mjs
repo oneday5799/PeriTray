@@ -431,7 +431,7 @@ const placeholdersOf = (s) => {
 };
 
 function checkPacks(cfg, errors) {
-  // 判据 1：包可解析 + 键命名合规 + `lang.` 键集自洽 + 与 locale_codes() 字面量对账
+  // 判据 1：包可解析 + 键命名合规 + 取值非空 + `lang.` 键集自洽 + 与 locale_codes() 字面量对账
   const packs = {};
   const keyLines = {};
   for (const role of ["zh", "en"]) {
@@ -1017,6 +1017,20 @@ const SAMPLES = [
       return s;
     },
     expect: [{ rule: 1, advisory: false, msg: "命名空间首段" }],
+  },
+  {
+    // ✓ 空值必须双包同时留空：只留一包会让判据 8（同 zh 值下 en 取值不唯一）也报，
+    //   样本就分不清「红的是哪条」——全等比对下钉不住单条判据的样本等于没钉。
+    //   依据：`lookup_in` 用 `get(key).cloned()`、不判 `is_empty()`，故空串在后端渲染成
+    //   **空白**、在前端 `t()` 的 `|| key` 渲染成**键名**——同一句两侧不同且都不报错。
+    name: "S1e 包值为空串",
+    files: () => {
+      const s = sampleBase();
+      s["locales/zh-CN.json"]["app.name"] = "";
+      s["locales/en-US.json"]["app.name"] = "";
+      return s;
+    },
+    expect: [{ rule: 1, advisory: false, msg: "值必须是非空字符串" }],
   },
   {
     name: "S2 en 缺键",
