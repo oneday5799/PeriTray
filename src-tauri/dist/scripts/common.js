@@ -3,7 +3,7 @@
  *            设备显示名解析（simplifyDeviceName/lookupDeviceAlias/formatDeviceName/getDisplayName）/
  *            对话框与 toast/快捷键录制器（码表为本文件内部实现细节，不对外）/
  *            共享数据（CATEGORIES 设备分类/A2DP_ACTIVE_STATES Sink 占用态/enumLabel 枚举显示名）
- * 加载序 2/N（i18n.js 之后）· 提供：window 全局 API —— CATEGORIES/A2DP_ACTIVE_STATES/enumLabel/initTheme/applyThemeMode/applyMaterialMode/
+ * 加载序 2/N（i18n.js 之后）· 提供：window 全局 API —— CATEGORIES/A2DP_ACTIVE_STATES/enumLabel/enumOptions/initTheme/applyThemeMode/applyMaterialMode/
  *             getInvoke/getDisplayName/simplifyDeviceName/lookupDeviceAlias/formatDeviceName/
  *             attachTooltip/
  *             attachSessionTooltip/showSessionTip/hideSessionTip/reconcileCards/registerContextMenu/

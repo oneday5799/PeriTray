@@ -1,6 +1,6 @@
-// 枚举显示名唯一入口 —— 静态审计 + 注入红点（Task 9 的验收工装，不启动应用、不 exec Rust）。
+// 枚举显示名唯一入口 —— 静态审计 + 注入红点（不启动应用、不 exec Rust）。
 // 用法：node tools/local/verify-enum-i18n.mjs [--rev <git rev>] [--only=base|inject]
-// 依赖：仓库根的 `src-tauri/src/{config,taskbar_widget}.rs`、`src-tauri/dist/scripts/{common,popup-devices,settings-devices}.js`、
+// 依赖：仓库根的 `src-tauri/src/{config,taskbar_widget}.rs`、`src-tauri/dist/scripts/*.js`（全量扫描）、
 //       `src-tauri/locales/*.json`；`git` 在 PATH 上（取基线 blob 做 zh 零漂移比对）。
 //
 // ── 判据口径 ──────────────────────────────────────────────────
@@ -8,12 +8,19 @@
 //   ✗ 不得把「键名清单」抄进本脚本——抄一份就等于第三个来源，改 config.rs 时本脚本会跟着一起错。
 // ✓ 每条检查先断言**锚点命中次数**（0 次或 >1 次都直接红），✗ 不接受「没匹配到就算过」：
 //   锚点丢失时后续断言全在空集合上成立，那是恒真式而非通过。
-// ✓ 「两页枚举口径分叉」按**形态**判，不按值判：只要任何一页重新出现「枚举存储值 → 中文」的
-//   字面量映射（`text: "蓝牙"` / `["bluetooth", "蓝牙"]` / `textContent = "蓝牙"`）就红，
+// ✓ 「两页枚举口径分叉」按**形态**判、不按值判，且 E4/E5 的扫描范围 = `dist/scripts/*.js` **全量**
+//   （✗ 只扫点名文件会漏：非点名文件里的旁路形态判绿）。分工：E4 管配对项
+//   `["bluetooth", "蓝牙"]`；E5 管文案字段 `bluetooth: { text: "蓝牙" }` /
+//   `{ value: "bluetooth", text: "蓝牙" }` 与裸赋值 `el.textContent = "蓝牙"`。
 //   与当前两边取值是否恰好相同无关——相同只是还没分叉，不是不会分叉。
-// ✓ zh 零漂移比对用**基线 blob**（`--rev`，默认 HEAD）：本轮宣称「纯搬运」，
-//   那就把搬运前后的中文逐值对齐，对不上就是改了文案。
-//   ⚠ 基线必须是**改前**那个修订：本轮落地后再跑，默认 HEAD 就是改后的形态，
+// ⚠ 三种形态都以「键 ∈ config.rs 的枚举存储值」为门槛，所以**任意位置**出现一枚等于枚举 zh 值
+//   的字符串字面量（实测 popup-audio.js 的菜单标题「输入设备」与 `enum.category.usb` 同值）
+//   E4/E5 **判不到**——那一类由 `tools/check-i18n.mjs` 判据 6 的**逐文件裸中文预算相等**兜住
+//   （实测：新增裸串或改预算都转红）。✗ 不得为了让本工装覆盖那一类就拆掉键门槛：
+//   拆掉后「zh-CN/简体中文」这类合法配对会全体误报，判据反而没人看了。
+// ✓ zh 零漂移比对用**基线 blob**（`--rev`，默认 HEAD）：差分验收要求「搬运前后中文逐值不变」，
+//   对不上就是改了文案。
+//   ⚠ 基线必须是**改前**那个修订：落地后再跑，默认 HEAD 就是改后的形态，
 //     配对表锚点必然丢失 ⇒ E8 直接判红（锚点丢失不静默放行）。复跑请带 `--rev 000afca`。
 // ✓ 注入不是装饰：每个形态各造一份破损语料喂**同一批**检查函数，必须 DETECTED；
 //   注入先自证「破损真的落地」（语料逐字节比对有变化），锚点漂移时判 MISSED 而非 PASS；
@@ -71,6 +78,28 @@ function jsArrayBlock(src, name) {
   const re = new RegExp(`(?:window\\.|const )${name} = \\[[\\s\\S]*?\\];`);
   const m = anchor(`js:${name}`, src, re);
   return m ? m[0][0] : null;
+}
+
+// ── dist/scripts 全量语料（「任何一页」这条宣称的落点）─────────
+// ✓ 扫描范围按目录现取：新页面加进来就自动在册。
+// ✗ 不得写死文件清单：清单外的页面永远扫不到，形态判据就退化成点名判据。
+const DIST_JS_DIR = P("src-tauri", "dist", "scripts");
+function readAllDistJs() {
+  const out = {};
+  for (const name of fs.readdirSync(DIST_JS_DIR).filter((n) => n.endsWith(".js")).sort()) {
+    out[name] = fs.readFileSync(path.join(DIST_JS_DIR, name), "utf8");
+  }
+  return out;
+}
+/** 剥整行注释（口径与 5c 同）：判据说明里举的 `["bluetooth", "蓝牙"]` 不是第二份来源。 */
+const stripCommentLines = (src) =>
+  src.split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n");
+/** 枚举存储值白名单（含空值 = 自动探测、含归一形态），一律现算自 config.rs。 */
+function enumStorageKeys(corpus) {
+  const types = rustConstValues(corpus.configRs, "DEVICE_TYPES");
+  const kinds = rustConstValues(corpus.configRs, "CONN_KINDS");
+  if (!types || !kinds) return null;
+  return new Set(["", ...types, ...kinds, ...types.map(norm), ...kinds.map(norm)]);
 }
 
 // ── 检查 1：config.rs 的每个存储值，其键在双包都存在 ──────────
@@ -144,8 +173,26 @@ function checkOptionTables(corpus) {
     for (const v of table) if (v !== "" && !vals.includes(v)) off.push(`${name} 里的 "${v}" 不在 config.rs`);
     for (const v of vals) if (!table.includes(v)) off.push(`${name} 少了 config.rs 的 "${v}"`);
   }
-  return report("E4 下拉表存纯值 + 与后端白名单同集", pairForm === 0 && han === 0 && off.length === 0,
-    `配对形态的表 ${pairForm} 张（期望 0），表内中文 ${han} 枚（期望 0），与白名单差异 ${off.length ? off.join(" / ") : "0"}`);
+  // ✓ 全量配对项扫描（E4 的覆盖面）：dist/scripts 里**任何**一个 JS 文件重新出现
+  //   `["<枚举存储值>", "<中文>"]`，就是枚举显示名的第二份来源（点名表之外的旁路实测判绿过）。
+  //   锚点 = 装配点 `enumOptions` 恰一处：它没了 ⇒ 显示名没有合法来源，本检查在空前提上恒真。
+  const asm = anchor("common.js:enumOptions", corpus.commonJs, /function enumOptions\(/);
+  if (!asm) return false;
+  const keys = enumStorageKeys(corpus);
+  if (!keys) return false;
+  let sweptFiles = 0;
+  const pairHits = [];
+  for (const [name, src] of Object.entries(corpus.jsFiles)) {
+    sweptFiles += 1;
+    for (const x of stripCommentLines(src).matchAll(/\[\s*"([A-Za-z0-9_-]*)"\s*,\s*"([^"\n]*)"\s*\]/g)) {
+      if (keys.has(x[1]) && CJK.test(x[2])) pairHits.push(`${name}: ["${x[1]}", "${x[2]}"]`);
+    }
+  }
+  return report("E4 下拉表存纯值 + 与后端白名单同集",
+    pairForm === 0 && han === 0 && off.length === 0 && pairHits.length === 0,
+    `配对形态的表 ${pairForm} 张（期望 0），表内中文 ${han} 枚（期望 0），与白名单差异 ${off.length ? off.join(" / ") : "0"}，`
+      + `全量 ${sweptFiles} 个 JS 文件的枚举配对项 ${pairHits.length ? pairHits.join(" / ") : "0"} 处（期望 0），`
+      + `装配点锚点命中 ${asm.length} 次（期望 1）`);
 }
 
 // ── 检查 5：任何一页不得再自带「存储值 → 中文」映射（两页分叉的形态判据）──
@@ -161,7 +208,9 @@ function checkNoSecondSource(corpus) {
   // 5b 卡片标签的显示名必须来自 enumLabel（三处连接标签分支）
   const tagNames = [...corpus.popupJs.matchAll(/textContent\s*=\s*enumLabel\(\s*"conn-kind"/g)].length;
   if (tagNames !== 3) offenders.push(`enumLabel("conn-kind"…) 赋值 ${tagNames} 处（期望 3）`);
-  // 5c 全量：任何 JS 文件里与枚举 zh 值**完全相同**的字符串字面量都是第二份来源
+  // 5c 点名文件的严格口径：任何与枚举 zh 值**完全相同**的字符串字面量都是第二份来源。
+  // ✓ zh 值集合现算自语言包 `enum.*`。
+  // ✗ 不在本脚本抄一份中文清单：抄了就成显示名的第三个来源，改包时脚本跟着一起错。
   const zhValues = new Set(Object.entries(corpus.zh)
     .filter(([k]) => k.startsWith("enum.")).map(([, v]) => v));
   for (const [rel, src] of [["popup-devices.js", corpus.popupJs], ["settings-devices.js", corpus.settingsDevicesJs]]) {
@@ -176,8 +225,35 @@ function checkNoSecondSource(corpus) {
   if (/cat\.label\b|group\.label\b|\.subtitle\b/.test(corpus.popupJs + corpus.settingsDevicesJs)) {
     offenders.push("仍在读 .label/.subtitle（表里已只剩键）");
   }
+  // 5e ✓ 全量形态扫描（E5 的覆盖面）：dist/scripts **每个** JS 文件都扫三种「存储值 → 文案」
+  //   形态——对象文案字段、`{ value, text }` 配对、裸赋值给 textContent/innerText/innerHTML。
+  //   锚点 = 唯一入口 `enumLabel` 的定义恰一处：定义丢了 ⇒ 前提被拆，判红而非在空集合上算过。
+  const allCode = Object.values(corpus.jsFiles).map(stripCommentLines).join("\n");
+  const def = anchor("dist 全量:enumLabel 定义", allCode, /function enumLabel\(/);
+  if (!def) return false;
+  const keys = enumStorageKeys(corpus);
+  if (!keys) return false;
+  let sweptFiles = 0;
+  let formHits = 0;
+  for (const [name, src] of Object.entries(corpus.jsFiles)) {
+    sweptFiles += 1;
+    const code = stripCommentLines(src);
+    for (const x of code.matchAll(/([A-Za-z0-9_-]+)\s*:\s*\{[^{}]*?\btext\s*:\s*"([^"\n]*)"/g)) {
+      if (keys.has(x[1]) && CJK.test(x[2])) { formHits += 1; offenders.push(`${name} ${x[1]}: { text: "${x[2]}" }`); }
+    }
+    for (const x of code.matchAll(/\{\s*value\s*:\s*"([A-Za-z0-9_-]*)"[^{}]*?\btext\s*:\s*"([^"\n]*)"/g)) {
+      if (keys.has(x[1]) && CJK.test(x[2])) { formHits += 1; offenders.push(`${name} { value: "${x[1]}", text: "${x[2]}" }`); }
+    }
+    for (const x of code.matchAll(/\.\s*(?:textContent|innerText|innerHTML)\s*=\s*"([^"\n]*)"/g)) {
+      if (zhValues.has(x[1])) { formHits += 1; offenders.push(`${name} 裸赋值枚举文案 "${x[1]}"`); }
+    }
+  }
   return report("E5 枚举文案无第二份来源", offenders.length === 0,
-    offenders.length ? offenders.join(" / ") : "配色表只存 cls、显示名 3 处走 enumLabel、分组消费点 2 处走 t(labelKey)");
+    offenders.length
+      ? offenders.join(" / ")
+      : `配色表只存 cls、显示名 3 处走 enumLabel、分组消费点 2 处走 t(labelKey)、`
+        + `全量 ${sweptFiles} 个 JS 文件的三种映射形态命中 ${formHits} 处（期望 0），`
+        + `唯一入口锚点命中 ${def.length} 次（期望 1）`);
 }
 
 // ── 检查 6：归一逻辑只有一处（`enum.` 字面量不外泄）──────────
@@ -258,6 +334,9 @@ function buildCorpus(files) {
     popupJs: files.popupJs,
     settingsDevicesJs: files.settingsDevicesJs,
     settingsAudioJs: files.settingsAudioJs,
+    // ✓ 逐键浅拷贝：注入只改这一份语料。
+    // ✗ 不得写回 BASE_FILES，否则后续检查读到的是上一轮的破损语料。
+    jsFiles: { ...files.jsFiles },
     zh: JSON.parse(files.zh),
     en: JSON.parse(files.en),
   };
@@ -270,6 +349,7 @@ const BASE_FILES = {
   popupJs: read("src-tauri", "dist", "scripts", "popup-devices.js"),
   settingsDevicesJs: read("src-tauri", "dist", "scripts", "settings-devices.js"),
   settingsAudioJs: read("src-tauri", "dist", "scripts", "settings-audio.js"),
+  jsFiles: readAllDistJs(),
   zh: read("src-tauri", "locales", "zh-CN.json"),
   en: read("src-tauri", "locales", "en-US.json"),
 };
@@ -314,6 +394,16 @@ const INJECTIONS = [
   ["设置页分组副标题退回硬编码中文", (c) => {
     c.settingsDevicesJs = c.settingsDevicesJs.replace(
       "subtitle.textContent = t(group.subtitleKey);", 'subtitle.textContent = "音频设备";');
+  }, "E5 "],
+  // ↓ 三条覆盖**新扩的全量范围**（破损都落在点名文件之外，证明扫描真的铺到了整个目录）
+  ["非点名文件另立枚举配对表（E4 全量覆盖面）", (c) => {
+    c.jsFiles["settings-taskbar.js"] += '\nconst EXTRA_CONN_LABELS = [["wired", "有线"], ["bluetooth", "蓝牙"]];\n';
+  }, "E4 "],
+  ["非点名文件裸赋值枚举文案（E5 全量覆盖面）", (c) => {
+    c.jsFiles["settings-audio.js"] += '\nlabelEl.textContent = "蓝牙";\n';
+  }, "E5 "],
+  ["从未入册的文件里出现 text 字段映射（E5 全量覆盖面）", (c) => {
+    c.jsFiles["settings-about.js"] += '\nconst CONN_TEXTS = { bluetooth: { text: "蓝牙" } };\n';
   }, "E5 "],
   ["zh 值被改写（不是搬运）", (c) => {
     c.zh["enum.device-type.phone"] = "移动电话";
