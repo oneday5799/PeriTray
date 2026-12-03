@@ -340,7 +340,7 @@ mod tests {
         // ③ 被测性质：发送阶段锁已释放
         assert_eq!(
             emit_probe, 1,
-            "P2-7 回归：emit_notifications 运行时仍持有设备缓存锁 —— \
+            "emit_notifications 运行时仍持有设备缓存锁 —— \
              通知里的 COM 调用与图标文件 I/O 会落进锁内，并与配置锁构成 AB/BA"
         );
     }

@@ -1406,7 +1406,7 @@ mod tests {
         assert!(
             elapsed < std::time::Duration::from_millis(450),
             "3 次等待必须重叠（预期 ≈200ms）；实测 {elapsed:?}。\
-             若接近 600ms，说明 wait_for_dpi_settle 退化成了阻塞 sleep（P2-10 回归）"
+             若接近 600ms，说明 wait_for_dpi_settle 退化成了阻塞 sleep"
         );
         assert!(
             elapsed >= std::time::Duration::from_millis(150),

@@ -1898,14 +1898,14 @@ mod tests {
     /// 这里复现的是**同一判据**（`config_lock_held()` 是两处唯一的公共依赖），
     /// 不是复制实现：包装体里也只有 `debug_assert!(!config_lock_held(), …)`。
     #[test]
-    #[should_panic(expected = "P0-4")]
+    #[should_panic(expected = "持配置锁时调用菜单 API")]
     fn menu_style_assertion_panics_inside_config_lock() {
         ensure_config_ready();
 
         with_config(|_| {
             debug_assert!(
                 !config_lock_held(),
-                "P0-4：持配置锁时调用菜单 API，会与主线程构成 AB/BA 永久死锁"
+                "持配置锁时调用菜单 API，会与主线程构成 AB/BA 永久死锁"
             );
         });
     }
@@ -2528,7 +2528,7 @@ mod tests {
         assert_eq!(
             current.device_names.get("VID_1").map(String::as_str),
             Some("我的鼠标"),
-            "并发的改名不能被整份覆盖抹掉（P1-11 的原始症状）"
+            "并发的改名不能被整份覆盖抹掉"
         );
     }
 
