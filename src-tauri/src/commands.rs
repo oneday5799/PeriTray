@@ -538,12 +538,16 @@ pub fn set_device_info(
         conn_kind
     );
     config::with_config_mut(|c| {
-        // ✓ 三枚返回值只表示「覆盖表这次有没有变」，丢弃它属 AGENTS 允许的
-        //   「无状态后果」：它不是一条失败通道，落盘与它无关。
-        // 依据：`with_config_mut` 出锁后无条件把配置快照交给写线程
-        //   （`finalize_before_persist` 每次都要快照），bool 的唯一消费者是
-        //   `config.rs` 里钉幂等性的那几个单测。
-        // 位置：`config::apply_device_rename` / `apply_device_type` / `apply_conn_kind`。
+        // ✓ 三枚返回值只表示「覆盖表这次有没有变」，丢弃它属 AGENTS 三类语义里的「不可上报」。
+        // ✗ 不得归成「无状态后果」：覆盖没生效**是**有状态后果（弹窗重读后显示未覆盖的样子），
+        //   只是命令层没有可返回的错误，丢弃 bool 并不是造成它的原因。
+        // 依据：真正的丢失发生在更早的早退——`config::apply_kind_entry` 开头
+        //   `key.is_empty() || !is_known_kind(..)` 即返回（拿不到身份键的设备无处可写），
+        //   此时 bool 已是「没变」，调用点收到什么都一样；落盘侧
+        //   `with_config_mut` 出锁后经 `finalize_before_persist` 无条件序列化，与 bool 无关。
+        // 位置：bool 的唯一消费者是 `config.rs` 里钉幂等性的那几个单测；
+        //   身份键缺口在 `wmi_query.rs` 电池行的 `device_key: None`，另案修
+        //   → 已知缺口 A30。
         config::apply_device_rename(c, &original, &new_name);
         config::apply_device_type(c, &device_key, &device_type);
         config::apply_conn_kind(c, &device_key, &conn_kind);
