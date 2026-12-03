@@ -37,14 +37,17 @@ const WIKI_DIR = path.resolve(ROOT, "..", "PeriTray.wiki");
 //   一条都不命中 ⇒ 整文件只落一个 `<file>` 锚，「删一条判据」退化成「报一条文件级差异」。
 // 依据：断言⑤ 只依赖 `commentLines` + `GLYPH_WHITELIST`，与锚点无关，
 //   所以它能覆盖 `src-tauri/dist` 而登记表不能（i18n 这轮大量改前端注释，正需要它兜底）。
-// 位置：文件集口径只在这四个常量里，`--write` 与断言⑤ 都从它们派生。
-// ✓ `SYMBOL_EXTS` 必须覆盖**仓库里所有带注释的源文件后缀**：符号禁则写的是「代码注释」，
-//   不看后缀 ⇒ 漏一种语言 = 那种语言的注释完全脱保（本仓的 `.css` 与 `tools/local/*.py`
-//   曾整体不在名单里，实测 4 行 `.css` 判据 + 1189 行 `.py` 注释一次都不被检查）。
+// ✓ 符号禁则按**语言**生效，不按后缀名生效 ⇒ 每新增一种带注释的文件形态都必须同批登记
+//   进下面三个符号集之一（目录 / 后缀 / 无后缀文件），漏一种就是那种文件的注释完全脱保。
+// 依据：本仓曾有 `.css`（4 行判据）、`tools/local/*.py`（1189 行注释）、
+//   `src-tauri/msix/*.ps1`（8 行带符号注释）与无后缀的 `tools/pre-commit` 不在名单里。
+// 位置：文件集口径只在这五个常量里，`--write` 与断言⑤ 都从它们派生；
+//   ✗ 不得在别处再拼一份文件列表（判据与名单分两处 = 必然漂移）。
 const REGISTRY_DIRS = ["src-tauri/src", "tools"];
 const REGISTRY_EXTS = [".rs", ".mjs"];
-const SYMBOL_DIRS = [...REGISTRY_DIRS, "src-tauri/dist"];
-const SYMBOL_EXTS = [...REGISTRY_EXTS, ".js", ".html", ".css", ".py"];
+const SYMBOL_DIRS = [...REGISTRY_DIRS, "src-tauri/dist", "src-tauri/msix"];
+const SYMBOL_EXTS = [...REGISTRY_EXTS, ".js", ".html", ".css", ".py", ".ps1"];
+const SYMBOL_FILES = ["tools/pre-commit"];
 
 const MOD_RE = /^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z0-9_]+)/;
 const FN_RE = /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+|static\s+)?fn\s+([A-Za-z0-9_]+)/;
@@ -67,25 +70,71 @@ const LEX_CSS = { line: [], block: [["/*", "*/"]], str: ['"', "'"] };
 // ⚠ HTML 只给 `<!-- -->`：两份 dist 页都是外链脚本、无内联 `<script>`/`<style>`，
 //   加 C 系词法反而会把属性里的 `/` 当注释起点。
 const LEX_HTML = { line: [], block: [["<!--", "-->"]], str: [] };
+// ✓ shell / PowerShell 只有行注释：`#` 到行尾。它们的块注释（`<# #>` / here-string）
+//   本仓没用到，按行注释处理即可——多把一行当注释只会多查，不会漏。
+const LEX_HASH = { line: ["#"], block: [], str: ['"', "'"] };
 const LEX_BY_EXT = {
   ".rs": LEX_C_LIKE, ".mjs": LEX_C_LIKE, ".js": LEX_C_LIKE,
-  ".py": LEX_PY, ".css": LEX_CSS, ".html": LEX_HTML,
+  ".py": LEX_PY, ".css": LEX_CSS, ".html": LEX_HTML, ".ps1": LEX_HASH,
 };
+// 无后缀文件按**文件名**取词法（`eachFile` 按后缀过滤，这类文件只能走 `SYMBOL_FILES`）
+const LEX_BY_NAME = { "pre-commit": LEX_HASH };
 
 /**
  * 跳过一个引号串。`'` `"` 按**单行**处理（Rust 生命周期 `\'a`、JS 撇号都不是串），
  * 未闭合就退回当普通字符，✗ 不得把后面整段吞掉；反引号可跨行。
  */
-function skipString(src, i, q) {
-  if (q === "`") {
-    let j = i + 1;
-    while (j < src.length) {
-      if (src[j] === "\\") j += 2;
-      else if (src[j] === q) break;
-      else j++;
-    }
-    return j + 1;
+// ✓ 反引号串必须**递归跳过 `${ ... }` 里的嵌套反引号串**：`` `${x => `y`}` `` 若只按
+//   「遇到第一个 ` 就收尾」处理，词法器从那里开始错位，其后所有注释行既不入登记表
+//   也过不了符号体检 ⇒ 下一次 `--write` 会把「上游判据被静默脱保」当成正常下降写进 FLOOR。
+// 依据：本仓实测踩中——`tools/check.mjs` 第 9 类的报错文案里一个 `` `\`${m}\`` `` 让该文件
+//   尾部 5 行判据凭空消失（✓ 少 2 / ✗ 少 3），而两道闸当时全绿。
+// 位置：跳过逻辑只有 `skipTemplate`/`skipBlock`/`skipString` 一份，`commentRanges` 与
+//   它们互为递归；✗ 不得在别处再写一份「找闭合引号」的近似。
+function skipTemplate(src, i) {
+  let j = i + 1;
+  while (j < src.length) {
+    if (src[j] === "\\") { j += 2; continue; }
+    if (src[j] === "`") return j + 1;
+    if (src[j] === "$" && src[j + 1] === "{") { j = skipBraces(src, j + 1); continue; }
+    j++;
   }
+  return j;
+}
+
+/** 从 `{` 起跳到与之配对的 `}` 之后：模板插值里可以再有字符串、注释、嵌套模板。 */
+function skipBraces(src, i) {
+  let depth = 0;
+  let j = i;
+  while (j < src.length) {
+    const c = src[j];
+    if (c === "{") { depth++; j++; continue; }
+    if (c === "}") {
+      depth--;
+      j++;
+      if (depth === 0) return j;
+      continue;
+    }
+    if (c === "`") { j = skipTemplate(src, j); continue; }
+    if (c === '"' || c === "'") { j = skipString(src, j, c); continue; }
+    if (c === "/" && src[j + 1] === "/") {
+      const e = src.indexOf("\n", j);
+      j = e < 0 ? src.length : e;
+      continue;
+    }
+    if (c === "/" && src[j + 1] === "*") {
+      const e = src.indexOf("*/", j + 2);
+      j = e < 0 ? src.length : e + 2;
+      continue;
+    }
+    j++;
+  }
+  return j;
+}
+
+/** 跳过 `src[i]` 处开始的字符串，返回串结束后的下标。 */
+function skipString(src, i, q) {
+  if (q === "`") return skipTemplate(src, i);
   let j = i + 1;
   while (j < src.length && src[j] !== "\n") {
     if (src[j] === "\\") { j += 2; continue; }
@@ -167,7 +216,7 @@ function scanFile(abs) {
   const rel = path.relative(ROOT, abs).replace(/\\/g, "/");
   const src = fs.readFileSync(abs, "utf-8");
   const lines = src.split("\n");
-  const lex = LEX_BY_EXT[path.extname(abs)] || LEX_C_LIKE;
+  const lex = LEX_BY_EXT[path.extname(abs)] || LEX_BY_NAME[path.basename(abs)] || LEX_C_LIKE;
   const commentByLine = new Map(commentLinesOf(src, lex).map((c) => [c.no, c.text]));
   const marks = new Map();
   const commentLines = [];
@@ -224,6 +273,12 @@ for (const rec of scanned.values()) {
   }
 }
 const symbolScanned = scanSet(SYMBOL_DIRS, SYMBOL_EXTS, new Map(scanned));
+for (const rel of SYMBOL_FILES) {
+  const abs = path.join(ROOT, rel);
+  if (!fs.existsSync(abs)) continue;
+  const r = scanFile(abs);
+  if (!symbolScanned.has(r.rel)) symbolScanned.set(r.rel, r);
+}
 
 
 // ── --write：用当前扫描结果重写登记表（**唯一来源**，避免两套扫描逻辑漂移）──
@@ -243,8 +298,31 @@ if (process.argv.includes("--write")) {
     .filter((l) => l.startsWith("#") && !l.startsWith("# FLOOR"))
     .join("\n");
   const body = rows.map(([f, a2, mk, n]) => `${f}\t${a2}\t${mk}\t${n}`).join("\n");
+  // ✓ `--write` 必须把**下降**逐条打出来：FLOOR 由本次扫描重算，静默重写等于让
+  //   「上游判据消失」的证据当场蒸发（词法器错位时曾一次吞掉 5 行判据而无人看见）。
+  // 依据：断言③ 只在**校验模式**比对登记表，`--write` 路径自己就是唯一口径。
+  // 位置：下降口径与断言③ 同源——都按 `文件 @ 锚点 标记` 逐行比，含整行消失。
+  const prev = new Map();
+  let prevFloor = 0;
+  for (const l of fs.readFileSync(REGISTRY, "utf-8").split("\n")) {
+    const p = l.split("\t");
+    if (p[0] === "# FLOOR") prevFloor = +p[2] || 0;
+    else if (p.length === 4) prev.set(`${p[0]} @ ${p[1]} ${p[2]}`, +p[3]);
+  }
+  const drops = [];
+  for (const [key, n] of prev) {
+    const cur = rows
+      .filter((r) => `${r[0]} @ ${r[1]} ${r[2]}` === key)
+      .reduce((s, r) => s + r[3], 0);
+    if (cur < n) drops.push(`  ↓ ${key}: ${n} → ${cur}`);
+  }
   fs.writeFileSync(REGISTRY, `${head}\n\n${body}\n\n# FLOOR\t✗+✓ 总数下界\t${total}\n`);
   console.log(`[check-comment-invariants] 已重写登记表：${rows.length} 个锚条目，FLOOR=${total}`);
+  if (drops.length || total < prevFloor) {
+    console.log(`[check-comment-invariants] ⚠ 本次重写让 ${drops.length} 处判据计数下降` +
+      `（FLOOR ${prevFloor} → ${total}）——确认是「删了判据」而不是「判据没被扫到」：`);
+    for (const d of drops) console.log(d);
+  }
   process.exit(0);
 }
 
