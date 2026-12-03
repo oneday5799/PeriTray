@@ -5,7 +5,7 @@
 //
 // ── 「非日志中文串」识别口径（唯一实现点：isUiLiteral + fileLiterals + testModMask）──
 // ✓ 一条中文字面量算 UI 串，当且仅当：不在测试模块区间、不在注释、
-//   且所在行或前两行不含 append_log / append_verbose_log / _log!( / println! / assert! / assert_ / panic!。
+//   且所在行或前两行不含 append_log / append_verbose_log / _log!( / println! / assert! / assert_ / panic! / frontend_log / feLog。
 // ✓ 测试模块区间从 `#[cfg(test)]` / `#[cfg(all(test, …))]` 属性行起，到紧随的
 //   `mod … {` 闭合花括号行止；✗ 不得截断到文件尾——嵌套测试模块之后还接着大段生产代码。
 // ✓ 单条目 `#[cfg(test)] fn` 不豁免（其后的生产区域仍要计数）。
@@ -60,7 +60,10 @@ const DEBT_FILE = "tools/i18n-debt.txt";
 const I18N_RS = "src-tauri/src/i18n.rs";
 // ✓ 日志关键字必须带边界形态（`assert!` / `assert_`）：裸 `assert` 会让任意含该子串的
 //   行连带豁免其后两行，把真正的 UI 文案藏进窗口里。
-const LOG_HINTS = ["append_log", "append_verbose_log", "_log!(", "println!", "assert!", "assert_", "panic!"];
+// ✓ 前端诊断通道必须同表在册（`frontend_log` / `feLog`）：诊断文本与后端日志同性质——
+//   开发者面、不进语言包；未在册时 `feLog("中文")` 与 `invoke("frontend_log", …)` 的消息行
+//   按 UI 残留计数，预算表因此永远归不到 0。位置：本表唯一消费点是 isUiLiteral 的行窗口判定。
+const LOG_HINTS = ["append_log", "append_verbose_log", "_log!(", "println!", "assert!", "assert_", "panic!", "frontend_log", "feLog"];
 // UI 文件口径 = 下面每条 glob 的全部命中（✗ 不维护白名单常量：新文件必须自动进表）。
 const UI_GLOBS = [
   ["src-tauri/dist", /\.html$/],
