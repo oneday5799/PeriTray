@@ -631,7 +631,12 @@ for (const f of fs.readdirSync(path.join(DIST, "scripts"))) {
 {
   const tmpl = path.join(ROOT, "tools", "pre-commit");
   const hook = path.join(ROOT, ".git", "hooks", "pre-commit");
-  if (fs.existsSync(hook) && read(hook) !== read(tmpl)) {
+  if (!fs.existsSync(tmpl)) {
+    errors.push(
+      `tools/pre-commit 不存在（第 9 类无法比对）⇒ 新克隆/重装的人装不到闸门。\n` +
+        `    修复：从仓库恢复该文件，再 cp tools/pre-commit .git/hooks/pre-commit`,
+    );
+  } else if (fs.existsSync(hook) && read(hook) !== read(tmpl)) {
     errors.push(
       `.git/hooks/pre-commit 与 tools/pre-commit 不一致：钩子装的是旧版，\n` +
         `    模板里新增的闸门（如承重注释不变量）在钩子里**不会执行**。\n` +
@@ -642,10 +647,13 @@ for (const f of fs.readdirSync(path.join(DIST, "scripts"))) {
     const lines = read(tmpl).split(/\r?\n/);
     // ✓ 模板里**每一条**执行该闸门的 `if` 都要核，✗ 不得用「第一条提及」代表全部：
     //   再加一条路径不完整的调用、或让上方注释先提一次这个名字，都能把检查锚到别处去
-    //   （实测两发注入都 exit=0）。行首 `#` 的是文档提及、不是执行点，跳过。
+    //  （实测：复制一条缺 `src-tauri/dist` 的门 ⇒ exit=0；把注释插在 trigger 与执行行之间
+    //   ⇒ exit=0；把注释插在整道门上方 ⇒ 当时为红但报的是误配行，不算拦住）。
+    //   行首 `#` 的是文档提及、不是执行点，跳过。
     const cmds = lines
       .map((l, i) => [i, l])
       .filter(([, l]) => /node\s+tools\/check-comment-invariants\.mjs/.test(l) && !/^\s*#/.test(l));
+    const recognized = new Set();
     if (!cmds.length) {
       errors.push(
         "tools/pre-commit 里没有任何执行 `check-comment-invariants` 的行 ⇒ 承重注释闸门不会跑",
@@ -653,12 +661,14 @@ for (const f of fs.readdirSync(path.join(DIST, "scripts"))) {
     }
     for (const [idx] of cmds) {
       let trigger = null;
-      // 只回看紧邻的 6 行：越过窗口就当「没找到」，✗ 不得一路回跳到别的 `if` 上
-      //（模板里有两条同形态的触发行，误配会报出与真实缺陷无关的缺项）
-      for (let i = idx - 1; i >= 0 && i >= idx - 6 && trigger === null; i--) {
+      // 回看窗口从执行行**自身**起（单行 `if …; then node …; fi` 的触发路径就在本行），
+      // 但只许紧邻 6 行：越过窗口就当「没找到」，✗ 不得一路回跳到别的 `if` 上
+      //（模板里有三条同形态触发行——i18n 门 / 本门 / Rust 门，误配会报出与真实缺陷无关的缺项）
+      for (let i = idx; i >= 0 && i >= idx - 6 && trigger === null; i--) {
         const m = lines[i].match(/^\s*if git diff --cached --name-only\s+--\s+(.+?)\s*\|\s*grep/);
         if (m) trigger = m[1];
       }
+      recognized.add(idx);
       const missing = ["src-tauri/src", "src-tauri/dist", "tools"].filter(
         (p) => !trigger || !trigger.split(/\s+/).includes(p),
       );
@@ -669,6 +679,32 @@ for (const f of fs.readdirSync(path.join(DIST, "scripts"))) {
             `    check-comment-invariants，dist 的注释符号体检形同虚设。`,
         );
       }
+    }
+    // ✓ 上面只认**直写** `node tools/check-comment-invariants.mjs` 的执行行；因此必须再钉
+    //   一条覆盖口径：模板里每一枚该文件名字面量都要落在已识别行上，✗ 不得让闸门以
+    //   `GATE="tools/check-comment-invariants.mjs"; node "$GATE"` 一类间接写法溜出锚定范围
+    //  （实测该注入让缺 dist 的第二条门静默通过，exit=0）。折行与单行 `then…fi` 同理落网。
+    // 位置：行首 `#` 的文档提及与 trigger 行里列出的路径不算执行点，各自放行。
+    const gateTriggerLines = new Set();
+    for (const [idx] of cmds) {
+      for (let i = idx - 1; i >= 0 && i >= idx - 6; i--) {
+        if (/^\s*if git diff --cached --name-only\s+--/.test(lines[i])) gateTriggerLines.add(i);
+      }
+    }
+    const orphan = [];
+    lines.forEach((l, i) => {
+      if (!l.includes("tools/check-comment-invariants.mjs")) return;
+      if (/^\s*#/.test(l) || recognized.has(i) || gateTriggerLines.has(i)) return;
+      orphan.push(`第 ${i + 1} 行：${l.trim()}`);
+    });
+    if (orphan.length) {
+      errors.push(
+        `tools/pre-commit 里有 ${orphan.length} 处 ` +
+          "`tools/check-comment-invariants.mjs` 字面量落在第 9 类认不出的行上：\n" +
+          orphan.map((o) => `    ${o}`).join("\n") +
+          "\n    ⇒ 间接调用（变量/折行）逃过触发路径核对。改回直写 `node tools/check-comment-invariants.mjs`，" +
+          "\n    或在此处扩锚定口径（扩了必须同批改本注释与自检）。",
+      );
     }
   }
 }
