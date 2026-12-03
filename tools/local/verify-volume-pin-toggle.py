@@ -7,6 +7,8 @@
 """
 import ctypes
 import ctypes.wintypes as wt
+import json
+import os
 import re
 import sys
 import time
@@ -41,11 +43,37 @@ def click(x, y, down=LDOWN, up=LUP):
     u.mouse_event(up, 0, 0, 0, None)
 
 
+def find_popup_window():
+    """按语言包 `popup.title` 取值找弹窗句柄（zh-CN、en-US 依次试，取首个非 0 句柄）。
+
+    ✓ 脚本不得写死题名：弹窗题名随语言包分发，界面切到英文后写死中文题名会拿到
+      0 句柄，脚本会误报「弹窗未打开」。
+    依据：题名唯一口径是 src-tauri/locales/{zh-CN,en-US}.json 的 `popup.title`
+      （popup.rs 的 builder 与语言切换的 set_title 都从包里取）。
+    位置：tools/local 三个脚本（measure-both-gaps / verify-gap-parity /
+      verify-volume-pin-toggle）各留同一口径的一份，改判据三处同改。
+    """
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    u.FindWindowW.restype = wt.HWND
+    u.FindWindowW.argtypes = [wt.LPCWSTR, wt.LPCWSTR]
+    titles = []
+    for name in ("zh-CN.json", "en-US.json"):
+        with open(os.path.join(root, "src-tauri", "locales", name), encoding="utf-8") as f:
+            title = json.load(f)["popup.title"]
+        if title not in titles:
+            titles.append(title)
+    for title in titles:
+        h = u.FindWindowW(None, title)
+        if h:
+            return h
+    return 0
+
+
 def open_popup():
     for x in range(2380, 2545, 15):
         click(x, 1430)
         time.sleep(1.5)
-        h = u.FindWindowW(None, "外设信息")
+        h = find_popup_window()
         if h and u.IsWindowVisible(h):
             for _ in range(20):
                 rc = RECT()

@@ -320,7 +320,10 @@ fn create(
             tauri::WebviewWindowBuilder::new(app, "popup", tauri::WebviewUrl::App(url.into()))
                 .additional_browser_args(&crate::windows::browser_args())
                 // 标题带根治依赖 tao 本地 patch（判据见 windows.rs settings
-                // builder 注释）；popup 无任务栏项，title 无 UI 消费点
+                // builder 注释）；popup 无任务栏项，但题名并非无消费点：
+                // ✗ 题名必须随语言包可换——tools/local 三脚本（measure-both-gaps /
+                //   verify-gap-parity / verify-volume-pin-toggle）按 `popup.title` 的取值
+                //   找弹窗句柄，题名不随包或脚本写死中文都会在切英文界面后拿到 0 句柄
                 // ✗ 题名不得再写死中文：`popup.title` 一枚键有四处分发
                 //   （本 builder / 非 Windows 分支 / popup.html 的 `<title>` /
                 //   语言切换的 `set_title`），留两份中文必然只刷到其中一处

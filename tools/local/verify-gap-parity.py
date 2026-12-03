@@ -9,6 +9,7 @@
 """
 import ctypes
 import ctypes.wintypes as wt
+import json
 import re
 import glob
 import os
@@ -95,13 +96,37 @@ def taskbar_top():
     return rc.t, rc.b - rc.t
 
 
-def popup_wait():
+def find_popup_window():
+    """按语言包 `popup.title` 取值找弹窗句柄（zh-CN、en-US 依次试，取首个非 0 句柄）。
+
+    ✓ 脚本不得写死题名：弹窗题名随语言包分发，界面切到英文后写死中文题名会拿到
+      0 句柄，判据被静默跳过。
+    依据：题名唯一口径是 src-tauri/locales/{zh-CN,en-US}.json 的 `popup.title`
+      （popup.rs 的 builder 与语言切换的 set_title 都从包里取）。
+    位置：tools/local 三个脚本（measure-both-gaps / verify-gap-parity /
+      verify-volume-pin-toggle）各留同一口径的一份，改判据三处同改。
+    """
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     u.FindWindowW.restype = wt.HWND
     u.FindWindowW.argtypes = [wt.LPCWSTR, wt.LPCWSTR]
+    titles = []
+    for name in ("zh-CN.json", "en-US.json"):
+        with open(os.path.join(root, "src-tauri", "locales", name), encoding="utf-8") as f:
+            title = json.load(f)["popup.title"]
+        if title not in titles:
+            titles.append(title)
+    for title in titles:
+        h = u.FindWindowW(None, title)
+        if h:
+            return h
+    return 0
+
+
+def popup_wait():
     u.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(RECT)]
     u.IsWindowVisible.argtypes = [wt.HWND]
     u.IsWindowVisible.restype = wt.BOOL
-    h = u.FindWindowW(None, "外设信息")
+    h = find_popup_window()
     if not h:
         return None
     for _ in range(40):
