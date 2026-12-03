@@ -697,6 +697,8 @@ function parseDupAllow(cfg, out) {
  *    已过期」指到名单行号并写旧快照与现值——快照记的是裁定当时的取值，值一改就现形。
  *  ✓ 在册键对既不构成同值组也不构成漂移组（zh 侧被改得两侧不同，或键已删）⇒ 出一条
  *    「名单条目已失效」：没有这条，快照列仍对上而分组关系已消失的条目会无声僵尸化。
+ *  ✓ 同一键对重复登记 ⇒ 出一条「名单重复登记」指到后一行：✗ 不得让第二行被 `Set` 静默吞掉，
+ *    那是一条改什么都不生效的僵尸裁定（反向书写算同一对，见 `pairOf`）。
  *  ✓ 位置：判据 7/8 只调本函数返回的 gate；✗ 两个判据里各写一遍快照比对。 */
 function makeAllowGate(cfg, packs, out) {
   const live = new Set();
@@ -715,7 +717,14 @@ function makeAllowGate(cfg, packs, out) {
       out.push({ rule: 7, where, msg: `豁免已过期：${r.a} 与 ${r.b} 现值 zh=${JSON.stringify(zvA)} en=${JSON.stringify([evA, evB])}，在册快照 zh=${JSON.stringify(r.snapZh)} en=${JSON.stringify([r.snapEnA, r.snapEnB])}`, fix: "取值改过就要重新裁定：仍属刻意则跑 --dup-allow-write 刷新快照，否则改值或删行" });
       continue;
     }
-    live.add(pairOf(r.a, r.b));
+    const p = pairOf(r.a, r.b);
+    if (live.has(p)) {
+      // ✓ 重复登记的行必须现形：`Set` 会把第二行静默吞掉，而两行的快照/理由可能已不同——
+      //   留着它等于留一条**永不生效**的僵尸裁定（改动它看不出任何反应）。
+      out.push({ rule: 7, where, msg: `名单重复登记：${r.a} 与 ${r.b} 已在更早的行登记过`, fix: "删掉本行（保留首次登记），或改成真正不同的键对" });
+      continue;
+    }
+    live.add(p);
   }
 
   return (ks) => {
@@ -1311,6 +1320,24 @@ const SAMPLES = [
       return s;
     },
     expect: [{ rule: 7, msg: "app.d1 <=> app.d2 <=> app.d3", advisory: true }],
+  },
+  {
+    // ✓ 名单里重复登记的键对必须现形（指到后一行行号）：`Set` 会吞掉第二行，不显式报就成了
+    //   「改了没反应」的僵尸裁定。键对已全覆盖 ⇒ 同值组本身静默，本样本只应有这一条提示。
+    name: "S17d 名单重复登记出提示",
+    files: () => {
+      const s = sampleBase();
+      for (const k of ["app.x-a", "app.x-b"]) {
+        s["locales/zh-CN.json"][k] = "同值";
+        s["locales/en-US.json"][k] = "Same";
+      }
+      s["__dupAllow"] = [
+        "app.x-a\tapp.x-b\t同值\tSame\tSame\t首次登记",
+        "app.x-b\tapp.x-a\t同值\tSame\tSame\t重复登记（反向书写也是同一对）",
+      ];
+      return s;
+    },
+    expect: [{ rule: 7, msg: "名单重复登记", where: "dup-allow.txt:2", advisory: true }],
   },
   {
     // ✓ 判据 8 红头：zh 同而 en 异——判据 7 看不见这类（双值不同组），必须单钉。
