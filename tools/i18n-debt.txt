@@ -6,7 +6,7 @@ src-tauri/dist/popup.html	0
 src-tauri/dist/scripts/common.js	23
 src-tauri/dist/scripts/i18n.js	0
 src-tauri/dist/scripts/popup-audio.js	32
-src-tauri/dist/scripts/popup-devices.js	41
+src-tauri/dist/scripts/popup-devices.js	5
 src-tauri/dist/scripts/popup.js	0
 src-tauri/dist/scripts/settings-about.js	0
 src-tauri/dist/scripts/settings-audio.js	0
