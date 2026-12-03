@@ -19,8 +19,9 @@
  *    ——`Vec::new().as_ptr()` 是**悬垂的对齐哨兵**，空串会让进程**访问违例**闪退
  * 9. 已安装钩子与 `tools/pre-commit` 模板逐字一致（`.git/hooks/` 不随仓库走，
  *    装的是旧钩子 ⇒ 模板里新增的闸门一次都不会跑，且全绿收场）
- * 10. 验收脚本不得按**用户可见文案**定位窗口（`tools/local/*.py` 的
- *     `FindWindowW` / `FindWindowExW` 标题位若是字面量，必须在 Win32 类名白名单里）
+ * 10. 验收脚本不得按**用户可见文案**定位窗口（`tools/local/*.py` 的 `FindWindow` 家族
+ *     标题位若是字面量，必须在 Win32 类名白名单里；跨行调用、关键字形参、`f`/`r` 前缀、
+ *     尾部链式调用四种形态都抓，空串与注释里的示例不报）
  *
  * ── 已知无法覆盖的类别（P3-8，务必知情）─────────────────────
  * 本脚本只做**静态结构**检查。下面这些它一律看不见，改动后**必须人工回归**：
@@ -349,39 +350,129 @@ for (const dirName of ["scripts"]) {
 // 定位调用起点前先屏蔽注释：否则注释掉的 showToast 调用（实参里带 HTML 标签）会被当成真调用
 // 而误报（这类误报会让闸门被开发者忽略，比漏报更糟）。屏蔽时保持字符偏移量不变，
 // 实参仍从**原文**切片，故字符串内容不会丢。
-function maskComments(src) {
+// 词法表：`line` 行注释起始串 / `block` 成对的块注释 [开, 闭] / `str` 单行字符串引号。
+// ✓ Python 的三引号归入 **block 而不是 str**：docstring 写的就是判据正文，里面引用的
+//   `FindWindowW(None, "外设信息")` 示例必须当注释屏蔽，否则第 10 类误报。
+const JS_LEX = { line: ["//"], block: [["/*", "*/"]], str: ['"', "'", "`"] };
+const PY_LEX = { line: ["#"], block: [['"""', '"""'], ["'''", "'''"]], str: ['"', "'"] };
+
+/** 从 `i` 处跳到该单行字符串字面量之后（未闭合时跳到下一个引号，与旧口径一致）。 */
+function skipString(src, i) {
+  const q = src[i];
+  let j = i + 1;
+  while (j < src.length) {
+    if (src[j] === "\\") j += 2;
+    else if (src[j] === q) break;
+    else j++;
+  }
+  return j + 1;
+}
+
+function maskComments(src, lex = JS_LEX) {
   const out = src.split("");
   let i = 0;
   while (i < src.length) {
-    const c = src[i];
-    const d = src[i + 1];
-    if (c === "/" && d === "*") {
-      const j = src.indexOf("*/", i + 2);
-      const e = j < 0 ? src.length : j + 2;
+    const bk = lex.block.find(([o]) => src.startsWith(o, i));
+    if (bk) {
+      const j = src.indexOf(bk[1], i + bk[0].length);
+      const e = j < 0 ? src.length : j + bk[1].length;
       for (let k = i; k < e; k++) if (out[k] !== "\n") out[k] = " ";
       i = e;
       continue;
     }
-    if (c === "/" && d === "/") {
+    const lc = lex.line.find((t) => src.startsWith(t, i));
+    if (lc) {
       let j = i;
       while (j < src.length && src[j] !== "\n") j++;
       for (let k = i; k < j; k++) out[k] = " ";
       i = j;
       continue;
     }
-    if (c === "'" || c === '"' || c === "`") {
-      let j = i + 1;
-      while (j < src.length) {
-        if (src[j] === "\\") j += 2;
-        else if (src[j] === c) break;
-        else j++;
-      }
-      i = j + 1;
+    if (lex.str.includes(src[i])) {
+      i = skipString(src, i);
       continue;
     }
     i++;
   }
   return out.join("");
+}
+
+/**
+ * 从「`(` 之后一位」做到位的括号配对，返回 [实参原文, 右括号下标]。
+ * 跳过字符串与注释 ⇒ 实参里的 `(` `)` 与多行调用都能取到正确边界。
+ * 位置：第 7 类与第 10 类共用，✗ 不得各写一份配对逻辑（两处的边界语义必须同口径）。
+ */
+function matchArgs(src, start, lex = JS_LEX) {
+  let i = start;
+  let depth = 1;
+  while (i < src.length && depth > 0) {
+    const bk = lex.block.find(([o]) => src.startsWith(o, i));
+    if (bk) {
+      const j = src.indexOf(bk[1], i + bk[0].length);
+      i = j < 0 ? src.length : j + bk[1].length;
+      continue;
+    }
+    if (lex.line.some((t) => src.startsWith(t, i))) {
+      const j = src.indexOf("\n", i);
+      i = j < 0 ? src.length : j;
+      continue;
+    }
+    if (lex.str.includes(src[i])) {
+      i = skipString(src, i);
+      continue;
+    }
+    if (src[i] === "(") depth++;
+    else if (src[i] === ")") {
+      depth--;
+      if (depth === 0) break;
+    }
+    i++;
+  }
+  return [src.slice(start, i), i];
+}
+
+/** 按**顶层**逗号切分实参：嵌套括号（任意种类）与字符串里的逗号不算分隔符。 */
+function splitArgs(text, lex = JS_LEX) {
+  const parts = [];
+  let cur = "";
+  let depth = 0;
+  let i = 0;
+  while (i < text.length) {
+    const bk = lex.block.find(([o]) => text.startsWith(o, i));
+    if (bk) {
+      const j = text.indexOf(bk[1], i + bk[0].length);
+      const e = j < 0 ? text.length : j + bk[1].length;
+      cur += text.slice(i, e);
+      i = e;
+      continue;
+    }
+    if (lex.line.some((t) => text.startsWith(t, i))) {
+      const j = text.indexOf("\n", i);
+      const e = j < 0 ? text.length : j;
+      cur += text.slice(i, e);
+      i = e;
+      continue;
+    }
+    if (lex.str.includes(text[i])) {
+      const e = skipString(text, i);
+      cur += text.slice(i, e);
+      i = e;
+      continue;
+    }
+    const ch = text[i];
+    if ("([{".includes(ch)) depth++;
+    else if (")]}".includes(ch)) depth--;
+    if (ch === "," && depth === 0) {
+      parts.push(cur);
+      cur = "";
+      i++;
+      continue;
+    }
+    cur += ch;
+    i++;
+  }
+  parts.push(cur);
+  return parts;
 }
 
 function toastCallArgs(src) {
@@ -391,40 +482,9 @@ function toastCallArgs(src) {
   let m;
   while ((m = re.exec(masked))) {
     const start = m.index + m[0].length;
-    let i = start;
-    let depth = 1;
-    while (i < src.length && depth > 0) {
-      const c = src[i];
-      const d = src[i + 1];
-      if (c === "/" && d === "*") {
-        const j = src.indexOf("*/", i + 2);
-        i = j < 0 ? src.length : j + 2;
-        continue;
-      }
-      if (c === "/" && d === "/") {
-        const j = src.indexOf("\n", i);
-        i = j < 0 ? src.length : j;
-        continue;
-      }
-      if (c === "'" || c === '"' || c === "`") {
-        let j = i + 1;
-        while (j < src.length) {
-          if (src[j] === "\\") j += 2;
-          else if (src[j] === c) break;
-          else j++;
-        }
-        i = j + 1;
-        continue;
-      }
-      if (c === "(") depth++;
-      else if (c === ")") {
-        depth--;
-        if (depth === 0) break;
-      }
-      i++;
-    }
-    args.push(src.slice(start, i));
-    re.lastIndex = i; // 跳过已扫描区间，避免同一调用被重复计入
+    const [argText, end] = matchArgs(src, start);
+    args.push(argText);
+    re.lastIndex = end; // 跳过已扫描区间，避免同一调用被重复计入
   }
   return args;
 }
@@ -573,14 +633,20 @@ for (const f of fs.readdirSync(path.join(DIST, "scripts"))) {
 }
 
 // ── 第 10 类：验收脚本不得按用户可见文案定位窗口 ──────────────────────
-// ✓ 判据：`tools/local/*.py` 里 `FindWindowW(a, b)` 的标题位（第 2 参数）若是**字符串
-//   字面量**，必须落在 Win32 类名白名单里；`FindWindowExW(p, c, cls, title)` 的标题位
-//   是第 4 参数，同一条规则一起查。首参数写类名字面量一律合法。
+// ✓ 判据：`tools/local/*.py` 里 `FindWindow` 家族（`FindWindow` / `FindWindowW` /
+//   `FindWindowA` / `FindWindowEx` / `FindWindowExW`）的**标题位**（普通版第 2 参数、
+//   Ex 版第 4 参数）若是字符串字面量，必须落在 Win32 类名白名单里。首参数写类名字面量
+//   一律合法；空串与仅空白串不是用户可见文案，一律放过。
+// ✓ 判据必须**跨行、跨写法**都成立：参数换行、写成关键字形参（`lpWindowName=`）、
+//   带 `f` / `r` / `b` 前缀、尾部链式调用（`.strip()`）四种形态都要抓到——
+//   放过任何一种，下一次踩坑就从「红」退化成「静默跳过」。
 // 依据：这条缺陷在本仓真发生过——三个脚本用 `FindWindowW(None, "外设信息")` 取弹窗
 //   句柄，界面切到英文后拿到 0 句柄，判据不是「红」而是**静默跳过**。
 //   ✗ 光靠脚本注释拦不住下一次，故进闸门。
 // 位置：取值的唯一口径是 locales 包的 `popup.title`，判据全文写在
 //   `tools/local/` 里 `find_popup_window` 的 docstring（三处同口径）。
+//   注释/字符串的屏蔽与括号配对复用第 7 类的 `maskComments` / `matchArgs`，
+//   ✗ 不得在本类另写一套剥离逻辑。
 {
   // 本仓真实用到的窗口类名：资源管理器的主/副屏任务栏 + 本应用自绘的两个窗类。
   const CLASS_OK = new Set([
@@ -589,29 +655,68 @@ for (const f of fs.readdirSync(path.join(DIST, "scripts"))) {
     "PeriTrayTaskbarWidget",
     "PeriTrayZOrderIntruder",
   ]);
-  const CALL_RE = /\bFindWindow(?:Ex)?W\s*\(([^)]*)\)/g;
+  // `(?:W|A)?` 而非 `W`：本仓当前只用 W 版，放过无后缀版就是留一处盲区。
+  const CALL_RE = /\bFindWindow(?:Ex)?(?:W|A)?\s*\(/g;
   const LOCAL_DIR = path.join(ROOT, "tools", "local");
-  const isStrLit = (a) => /^["'].*["']$/.test(a.trim());
-  const unquote = (a) => a.trim().replace(/^["']|["']$/g, "");
+
+  /**
+   * 把标题位归一化成「字面量内容」，不是字面量返回 `null`。
+   * 剥的三样东西按判据顺序：关键字形参名 → 尾部链式调用 → 字符串前缀。
+   */
+  function titleLiteral(raw) {
+    let a = (raw ?? "").trim();
+    // 关键字形参：`lpWindowName="…"` / `windowTitle='…'`（`(?!=)` 排除 `==` 比较）
+    a = a.replace(/^[A-Za-z_]\w*\s*=(?!=)\s*/, "");
+    // 尾部链式调用：`"…".strip()` / `f"…".format(x)` —— 只摘 `.方法(…)` 这一段
+    while (a.endsWith(")")) {
+      let d = 0;
+      let open = -1;
+      for (let i = a.length - 1; i >= 0; i--) {
+        if (a[i] === ")") d++;
+        else if (a[i] === "(") {
+          d--;
+          if (d === 0) { open = i; break; }
+        }
+      }
+      if (open < 0) break;
+      const head = a.slice(0, open).replace(/\s+$/, "");
+      if (!/\.[A-Za-z_]\w*$/.test(head)) break;
+      a = head.slice(0, head.lastIndexOf("."));
+    }
+    const pm = a.match(/^([rRbBuUfF]{1,3})(?=["'])/);
+    if (pm) a = a.slice(pm[1].length);
+    const q = a[0];
+    if (a.length < 2 || (q !== '"' && q !== "'") || a[a.length - 1] !== q) return null;
+    let inner = a.slice(1, -1);
+    // f-string 的 `{expr}` 是取值占位、不是用户可见文案 ⇒ 剥掉后为空就放过
+    if (pm && /[fF]/.test(pm[1])) inner = inner.replace(/\{[^{}]*\}/g, "");
+    return inner;
+  }
+
   if (fs.existsSync(LOCAL_DIR)) {
     // ✗ 不得写死脚本清单：`tools/local` 的脚本随提交增删，只按后缀扫全目录。
     for (const rel of fs.readdirSync(LOCAL_DIR).filter((f) => f.endsWith(".py")).sort()) {
-      const lines = read(path.join(LOCAL_DIR, rel)).split("\n");
-      lines.forEach((line, idx) => {
-        // 注释行里的示例文本不算调用（判据正文本身就要能引用这个坑）。
-        if (/^\s*#/.test(line)) return;
-        for (const m of line.matchAll(CALL_RE)) {
-          const args = m[1].split(",");
-          const title = m[0].includes("FindWindowExW") ? args[3] : args[1];
-          if (!isStrLit(title ?? "") || CLASS_OK.has(unquote(title))) continue;
-          errors.push(
-            `tools/local/${rel}:${idx + 1} 按用户可见文案定位窗口：` +
-              `\`${m[0].trim()}\`\n` +
+      const src = read(path.join(LOCAL_DIR, rel));
+      // 屏蔽 `#` 注释与 docstring：里面的示例文本不是调用（判据正文本身就要能引用这个坑）。
+      const masked = maskComments(src, PY_LEX);
+      let m;
+      CALL_RE.lastIndex = 0;
+      while ((m = CALL_RE.exec(masked)) !== null) {
+        const start = m.index + m[0].length;
+        const [argText, end] = matchArgs(src, start, PY_LEX);
+        CALL_RE.lastIndex = end; // 已扫描区间不再重入，避免同一调用重复计数
+        const parts = splitArgs(argText, PY_LEX);
+        const lit = titleLiteral(m[0].includes("Ex") ? parts[3] : parts[1]);
+        if (lit === null || !lit.trim() || CLASS_OK.has(lit)) continue;
+        // 报错报到**调用起始行**：跨行调用若按右括号所在行报，指不到真正要改的那一行。
+        const line = src.slice(0, m.index).split("\n").length;
+        errors.push(
+          `tools/local/${rel}:${line} 按用户可见文案定位窗口：` +
+            `\`${src.slice(m.index, end + 1).replace(/\s+/g, " ").trim()}\`\n` +
             `    界面语言一切换就拿到 0 句柄，判据被**静默跳过**（脚本全绿 ≠ 真测过）。\n` +
             `    改按语言包取值，清单见 tools/local 里 find_popup_window 的判据。`,
-          );
-        }
-      });
+        );
+      }
     }
   }
 }
