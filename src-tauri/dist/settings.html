@@ -803,8 +803,8 @@
     <div class="tab-content" id="tab-taskbar">
       <div class="card expandable" id="taskbar-widget-card">
         <div class="card-left">
-          <div class="card-title">显示设备信息组件</div>
-          <div class="card-desc">在任务栏添加并显示设备信息组件，可手动切换</div>
+          <div class="card-title" data-i18n="settings.taskbar.widget.title">显示设备信息组件</div>
+          <div class="card-desc" data-i18n="settings.taskbar.widget.desc">在任务栏添加并显示设备信息组件，可手动切换</div>
         </div>
         <div class="card-actions">
           <label class="toggle">
@@ -821,7 +821,7 @@
           <!-- ✓ 展开区 = **已添加设备清单**（含已断开）+ 每行一个「移除」按钮。
                设备来源改为弹出窗口右键菜单「钉到任务栏」，此处只负责**查看与移除**。 -->
           <div class="card-item" id="taskbar-widget-empty" style="display: none;">
-            <div class="card-item-name" id="taskbar-widget-empty-text">尚未添加设备</div>
+            <div class="card-item-name" id="taskbar-widget-empty-text" data-i18n="settings.taskbar.widget.empty">尚未添加设备（可在弹出窗口的设备卡片右键菜单中添加）</div>
           </div>
           <div id="taskbar-widget-devices"></div>
         </div>
@@ -832,8 +832,8 @@
            ✗ 本卡是**单开关卡、无展开区**——音乐没有「已添加设备清单」那类内容。 -->
       <div class="card" id="taskbar-music-card">
         <div class="card-left">
-          <div class="card-title">显示音乐控制组件</div>
-          <div class="card-desc">在任务栏添加并显示音乐控制组件，可手动切换</div>
+          <div class="card-title" data-i18n="settings.taskbar.music.title">显示音乐控制组件</div>
+          <div class="card-desc" data-i18n="settings.taskbar.music.desc">在任务栏添加并显示音乐控制组件，可手动切换</div>
         </div>
         <div class="card-actions">
           <label class="toggle">
@@ -848,8 +848,8 @@
            ✗ 与「显示音乐控制组件」同理：单开关卡、无展开区。 -->
       <div class="card" id="taskbar-show-disconnected-card">
         <div class="card-left">
-          <div class="card-title">常驻显示未连接的设备</div>
-          <div class="card-desc">关闭时任务栏仅显示已连接的设备，设备连接后自动出现；开启后已添加的设备以置灰形式常驻显示</div>
+          <div class="card-title" data-i18n="settings.taskbar.show-disconnected.title">常驻显示未连接的设备</div>
+          <div class="card-desc" data-i18n="settings.taskbar.show-disconnected.desc">关闭时任务栏仅显示已连接的设备，设备连接后自动出现；开启后已添加的设备以置灰形式常驻显示</div>
         </div>
         <div class="card-actions">
           <label class="toggle">
@@ -862,8 +862,8 @@
 
       <div class="card" id="taskbar-position-card">
         <div class="card-left">
-          <div class="card-title">任务栏窗口位置</div>
-          <div class="card-desc">自动档避开任务栏上已有的按钮；「手动拖拽」档可直接拖动窗口摆放</div>
+          <div class="card-title" data-i18n="settings.taskbar.position.title">任务栏窗口位置</div>
+          <div class="card-desc" data-i18n="settings.taskbar.position.desc">自动档避开任务栏上已有的按钮；「手动拖拽」档可直接拖动窗口摆放</div>
         </div>
         <!-- ✓ 六档 `data-value` 必须与后端 `VALID_TASKBAR_POSITIONS` 逐字一致
              （`config.rs`），否则该档永远选不出来且不报错（判据在 config.rs 的单测里）。
@@ -873,7 +873,7 @@
              ✓ 顺序对齐 EchoMusicNext 的位置下拉：自动两档在前，拖拽收尾。 -->
         <div class="win-combo-box" id="combo-taskbar-position">
           <button class="win-combo-btn" role="combobox" aria-expanded="false">
-            <span class="win-combo-content">自动靠右</span>
+            <span class="win-combo-content" data-i18n="enum.pos-mode-h.auto-right">自动靠右</span>
             <span class="win-combo-chevron">
               <svg width="12" height="12" viewBox="0 0 8.098 4.598" fill="none" xmlns="http://www.w3.org/2000/svg">
                 <path d="M0.195 0.195C0.39 0 0.708 0 0.903 0.195L4.049 3.342 7.195 0.195C7.39 0 7.708 0 7.903 0.195C8.098 0.39 8.098 0.708 7.903 0.903L4.403 4.403C4.208 4.598 3.89 4.598 3.695 4.403L0.195 0.903C0 0.708 0 0.39 0.195 0.195Z" fill="currentColor"/>
@@ -885,37 +885,37 @@
               <button class="win-combo-item" data-value="auto_left">
                 <span class="win-combo-item-layout">
                   <span class="win-combo-item-pill"></span>
-                  <span class="win-combo-item-content">自动靠左</span>
+                  <span class="win-combo-item-content" data-i18n="enum.pos-mode-h.auto-left">自动靠左</span>
                 </span>
               </button>
               <button class="win-combo-item" data-value="auto_right">
                 <span class="win-combo-item-layout">
                   <span class="win-combo-item-pill"></span>
-                  <span class="win-combo-item-content">自动靠右</span>
+                  <span class="win-combo-item-content" data-i18n="enum.pos-mode-h.auto-right">自动靠右</span>
                 </span>
               </button>
               <button class="win-combo-item" data-value="fixed_left">
                 <span class="win-combo-item-layout">
                   <span class="win-combo-item-pill"></span>
-                  <span class="win-combo-item-content">固定靠左</span>
+                  <span class="win-combo-item-content" data-i18n="enum.pos-mode-h.fixed-left">固定靠左</span>
                 </span>
               </button>
               <button class="win-combo-item" data-value="fixed_center">
                 <span class="win-combo-item-layout">
                   <span class="win-combo-item-pill"></span>
-                  <span class="win-combo-item-content">固定居中</span>
+                  <span class="win-combo-item-content" data-i18n="enum.pos-mode-h.fixed-center">固定居中</span>
                 </span>
               </button>
               <button class="win-combo-item" data-value="fixed_right">
                 <span class="win-combo-item-layout">
                   <span class="win-combo-item-pill"></span>
-                  <span class="win-combo-item-content">固定靠右</span>
+                  <span class="win-combo-item-content" data-i18n="enum.pos-mode-h.fixed-right">固定靠右</span>
                 </span>
               </button>
               <button class="win-combo-item" data-value="drag">
                 <span class="win-combo-item-layout">
                   <span class="win-combo-item-pill"></span>
-                  <span class="win-combo-item-content">手动拖拽</span>
+                  <span class="win-combo-item-content" data-i18n="enum.pos-mode-h.drag">手动拖拽</span>
                 </span>
               </button>
             </div>
@@ -925,15 +925,15 @@
 
       <div class="card">
         <div class="card-left">
-          <div class="card-title">任务栏内容缩放大小</div>
-          <div class="card-desc">设置任务栏信息窗口中图标和信息文字的大小</div>
+          <div class="card-title" data-i18n="settings.taskbar.content-scale.title">任务栏内容缩放大小</div>
+          <div class="card-desc" data-i18n="settings.taskbar.content-scale.desc">设置任务栏信息窗口中图标和信息文字的大小</div>
         </div>
         <!-- ✗ `data-value` 必须与后端 `TaskbarContentScale` 的序列化字面逐字一致
              （`config.rs`：`"default"` / `"smaller"`）——
              拼错任一侧都会让该档永远选不出来，且不报错。 -->
         <div class="win-combo-box" id="combo-taskbar-content-scale">
           <button class="win-combo-btn" role="combobox" aria-expanded="false">
-            <span class="win-combo-content">默认</span>
+            <span class="win-combo-content" data-i18n="common.default">默认</span>
             <span class="win-combo-chevron">
               <svg width="12" height="12" viewBox="0 0 8.098 4.598" fill="none" xmlns="http://www.w3.org/2000/svg">
                 <path d="M0.195 0.195C0.39 0 0.708 0 0.903 0.195L4.049 3.342 7.195 0.195C7.39 0 7.708 0 7.903 0.195C8.098 0.39 8.098 0.708 7.903 0.903L4.403 4.403C4.208 4.598 3.89 4.598 3.695 4.403L0.195 0.903C0 0.708 0 0.39 0.195 0.195Z" fill="currentColor"/>
@@ -945,13 +945,13 @@
               <button class="win-combo-item" data-value="default">
                 <span class="win-combo-item-layout">
                   <span class="win-combo-item-pill"></span>
-                  <span class="win-combo-item-content">默认</span>
+                  <span class="win-combo-item-content" data-i18n="common.default">默认</span>
                 </span>
               </button>
               <button class="win-combo-item" data-value="smaller">
                 <span class="win-combo-item-layout">
                   <span class="win-combo-item-pill"></span>
-                  <span class="win-combo-item-content">偏小</span>
+                  <span class="win-combo-item-content" data-i18n="settings.taskbar.content-scale.smaller">偏小</span>
                 </span>
               </button>
             </div>

@@ -1,7 +1,7 @@
 // 枚举显示名唯一入口 —— 静态审计 + 注入红点（不启动应用、不 exec Rust）。
 // 用法：node tools/local/verify-enum-i18n.mjs [--rev <git rev>] [--only=base|inject]
 // 依赖：仓库根的 `src-tauri/src/{config,taskbar_widget}.rs`、`src-tauri/dist/scripts/*.js`（全量扫描）、
-//       `src-tauri/locales/*.json`；`git` 在 PATH 上（取基线 blob 做 zh 零漂移比对）。
+//       `src-tauri/dist/settings.html`、`src-tauri/locales/*.json`；`git` 在 PATH 上（取基线 blob 做 zh 零漂移比对）。
 //
 // ── 判据口径 ──────────────────────────────────────────────────
 // ✓ 键名一律**现算**：从 config.rs 读出枚举存储值，套 `enumLabel` 的归一规则拼键名再去包里查。
@@ -18,6 +18,12 @@
 //   E4/E5 **判不到**——那一类由 `tools/check-i18n.mjs` 判据 6 的**逐文件裸中文预算相等**兜住
 //   （实测：新增裸串或改预算都转红）。✗ 不得为了让本工装覆盖那一类就拆掉键门槛：
 //   拆掉后「zh-CN/简体中文」这类合法配对会全体误报，判据反而没人看了。
+// ✓ 任务栏位置六档另立两条：E9 按 config.rs 现算档位集，钉「config.rs ↔ 前端存储值表 ↔
+//   settings.html 的 data-value」三处同集 + 双轴词条双包在册；E10 扫全量 dist JS 的
+//   `档: vertical ? "中文" : "中文"` 与 `档: "包内档位值"` 两类对象项——E4/E5 的键门槛
+//   （∈ DEVICE_TYPES / CONN_KINDS）盖不住档位值，这一类第二来源曾整体隐形。
+// ✓ E8 的档位腿把基线 map 的每个三元臂 / 平值展开成（键, 中文）对做零漂移；E8b 反向钉
+//   「包内 pos-mode 键集 ⊆ 基线档位 × 两轴」，凭空多造的键同样判红。
 // ✓ zh 零漂移比对用**基线 blob**（`--rev`，默认 HEAD）：差分验收要求「搬运前后中文逐值不变」，
 //   对不上就是改了文案。
 //   ⚠ 基线必须是**改前**那个修订：落地后再跑，默认 HEAD 就是改后的形态，
@@ -290,6 +296,8 @@ function checkRustSide(corpus) {
 // ── 检查 8：zh 零漂移（基线 blob 的中文 ↔ 新包值逐值对齐）──────
 function checkZhNoDrift(corpus, old) {
   const pairs = [];
+  const posPairs = [];
+  let posTiers = [];
   // 8a 对话框下拉：旧表是 `["phone","手机"]` 配对形态
   for (const [blockName, kind] of [["DEVICE_TYPE_OPTIONS", "device-type"], ["CONN_KIND_OPTIONS", "conn-kind"]]) {
     const m = new RegExp(`const ${blockName} = \\[[\\s\\S]*?\\];`).exec(old.commonJs);
@@ -319,11 +327,140 @@ function checkZhNoDrift(corpus, old) {
   const bare = [...old.popupJs.matchAll(/dev\.is_(bluetooth|wireless_24g)\)\s*\{[\s\S]{0,160}?textContent\s*=\s*"([^"\n]*)"/g)]
     .map((x) => [`enum.conn-kind.${norm(x[1])}`, x[2], "卡片标签裸赋值"]);
   pairs.push(...bare);
+  // 8e 任务栏位置六档：基线形态是 `档: vertical ? "纵排" : "横排"`，平值（固定居中 / 手动拖拽）
+  //    两轴同值 ⇒ 各展开成两对。键名从**档位键**与**轴**推，✗ 不从中文值反推。
+  const mapHits = [...old.settingsTaskbarJs.matchAll(/const map = \{/g)];
+  if (mapHits.length !== 1) {
+    report("E8/锚点", false, `基线档位 map 锚点命中 ${mapHits.length} 次（期望 1）`);
+  } else {
+    const body = /const map = \{([\s\S]*?)\n {4}\};/.exec(old.settingsTaskbarJs)[1];
+    const seen = new Set();
+    for (const x of body.matchAll(/\b([a-z_]+)\s*:\s*vertical\s*\?\s*"([^"]*)"\s*:\s*"([^"]*)"/g)) {
+      posPairs.push([`enum.pos-mode-v.${norm(x[1])}`, x[2], "档位 map/纵轴"]);
+      posPairs.push([`enum.pos-mode-h.${norm(x[1])}`, x[3], "档位 map/横轴"]);
+      seen.add(x[1]);
+    }
+    for (const x of body.matchAll(/\b([a-z_]+)\s*:\s*"([^"\n]*)"/g)) {
+      if (seen.has(x[1])) continue;
+      posPairs.push([`enum.pos-mode-v.${norm(x[1])}`, x[2], "档位 map/两轴同值"]);
+      posPairs.push([`enum.pos-mode-h.${norm(x[1])}`, x[2], "档位 map/两轴同值"]);
+      seen.add(x[1]);
+    }
+    posTiers = [...seen];
+    if (seen.size !== 6) report("E8/锚点", false, `基线档位 map 解析出 ${seen.size} 档（期望 6）`);
+  }
+  pairs.push(...posPairs);
   const drift = pairs.filter(([k, v]) => corpus.zh[k] !== v)
     .map(([k, v]) => `${k}: 包 "${corpus.zh[k]}" ≠ 基线 "${v}"`);
-  return report("E8 zh 零漂移（基线逐值比对）",
-    pairs.length >= 24 && drift.length === 0,
-    `比对 ${pairs.length} 值（基线卡片裸赋值 ${bare.length} 枚），不一致 ${drift.length ? drift.join(" / ") : "0"}`);
+  const okE8 = report("E8 zh 零漂移（基线逐值比对）",
+    pairs.length >= 36 && drift.length === 0,
+    `比对 ${pairs.length} 值（基线卡片裸赋值 ${bare.length} 枚、位置档位 ${posPairs.length} 枚 / `
+      + `档位 map 锚点 ${mapHits.length} 次），不一致 ${drift.length ? drift.join(" / ") : "0"}`);
+  // 8b 键集零扩张：包内 `enum.pos-mode-*` 必须恰等于基线档位 × 两轴，多一枚也算红——
+  //    凭空造的键没有任何调用点，却会永久占住 ratchet 与包体积。
+  const want = new Set();
+  for (const v of posTiers) for (const axis of ["h", "v"]) want.add(`enum.pos-mode-${axis}.${norm(v)}`);
+  const extra = [];
+  for (const [packName, pack] of [["zh", corpus.zh], ["en", corpus.en]]) {
+    for (const k of Object.keys(pack)) {
+      if (k.startsWith("enum.pos-mode-") && !want.has(k)) extra.push(`${packName}:${k}`);
+    }
+  }
+  const okE8b = report("E8b pos-mode 键集零扩张",
+    want.size === 12 && extra.length === 0,
+    `基线推得 ${want.size} 枚键（锚点命中 ${mapHits.length} 次），包内越界 ${extra.length ? extra.join(" / ") : "0"} 枚`);
+  return okE8 && okE8b;
+}
+
+// ── 检查 9：任务栏位置六档「三处同集」+ 双轴词条双包在册 ──────
+// ✓ 档位存储值的权威源 = config.rs 的 `VALID_TASKBAR_POSITIONS`（现算，✗ 不抄清单）：
+//   前端表与 settings.html 的 `data-value` 必须与它同集。任一处漏档都不报错，
+//   该档只是永远选不出来（后端把非法值归一化回默认档）。
+// ✓ 键名文法 = `enum.pos-mode-<h|v>.<存储值归一>`：六档 × 两轴，两包都要在、en 不得残留中文。
+function readPositionTiers(corpus) {
+  const m = anchor("E9/锚点 config.rs:VALID_TASKBAR_POSITIONS", corpus.configRs,
+    /const VALID_TASKBAR_POSITIONS: &\[&str\] = &\[([\s\S]*?)\];/);
+  if (!m) return null;
+  return [...m[0][1].matchAll(/"([^"]*)"/g)].map((x) => x[1]);
+}
+
+function checkPositionTiers(corpus) {
+  const tiers = readPositionTiers(corpus);
+  const js = anchor("E9/锚点 settings-taskbar.js:POS_MODE_VALUES", corpus.settingsTaskbarJs,
+    /const POS_MODE_VALUES = \[([\s\S]*?)\];/);
+  if (!tiers || !js) return false;
+  const jsVals = [...js[0][1].matchAll(/"([^"]*)"/g)].map((x) => x[1]);
+  // HTML 段锚点：两个下拉的 id 各必须命中一次，否则截到的是空段（空集合恒真）
+  const idPos = corpus.settingsHtml.split('id="combo-taskbar-position"').length - 1;
+  const idScale = corpus.settingsHtml.split('id="combo-taskbar-content-scale"').length - 1;
+  if (idPos !== 1 || idScale !== 1) {
+    return report("E9/锚点", false, `位置下拉 id 锚点命中 ${idPos}/${idScale} 次（期望 1/1）`);
+  }
+  const seg = corpus.settingsHtml.slice(
+    corpus.settingsHtml.indexOf('id="combo-taskbar-position"'),
+    corpus.settingsHtml.indexOf('id="combo-taskbar-content-scale"'),
+  );
+  const htmlVals = [...seg.matchAll(/data-value="([^"]*)"/g)].map((x) => x[1]);
+  const off = [];
+  for (const v of tiers) {
+    if (!jsVals.includes(v)) off.push(`JS 表少了 "${v}"`);
+    if (!htmlVals.includes(v)) off.push(`HTML 少了 data-value "${v}"`);
+  }
+  for (const v of jsVals) if (!tiers.includes(v)) off.push(`JS 表多出 "${v}"（不在 config.rs）`);
+  for (const v of htmlVals) if (!tiers.includes(v)) off.push(`HTML 多出 "${v}"（不在 config.rs）`);
+  const missing = [];
+  // ⚠ 锚点命中次数按文本现数后**打进结论**（`anchor()` 只判「≠1 就红」，报出的数一律按实测值）
+  const hitCfg = corpus.configRs.split("const VALID_TASKBAR_POSITIONS: &[&str] = &[").length - 1;
+  const hitJs = corpus.settingsTaskbarJs.split("const POS_MODE_VALUES = [").length - 1;
+  for (const v of tiers) {
+    for (const axis of ["h", "v"]) {
+      const key = `enum.pos-mode-${axis}.${norm(v)}`;
+      if (!corpus.zh[key]) missing.push(`${key}（zh 缺）`);
+      if (!corpus.en[key]) missing.push(`${key}（en 缺）`);
+      if (CJK.test(corpus.en[key] || "")) missing.push(`${key}（en 值含中文）`);
+    }
+  }
+  return report("E9 位置六档三处同集 + 双轴词条在册",
+    off.length === 0 && missing.length === 0,
+    `现算 ${tiers.length} 档（config.rs ${tiers.length} / JS 表 ${jsVals.length} / HTML ${htmlVals.length}），`
+      + `锚点命中 config.rs ${hitCfg} / POS_MODE_VALUES ${hitJs} / combo id ${idPos}+${idScale}（期望各 1），`
+      + `集差异 ${off.length ? off.join(" / ") : "0"} 处，${tiers.length * 2} 枚键缺失 ${missing.length ? missing.join(" / ") : "0"} 枚`);
+}
+
+// ── 检查 10：位置标签没有「存储值 → 中文」的第二份来源 ──────────
+// ✓ 补 E4/E5 的形态盲区：那两条按 `DEVICE_TYPES` / `CONN_KINDS` 白名单筛键，
+//   档位值不在其中，`auto_left: vertical ? "自动靠上" : "自动靠左"` 一类曾整体隐形。
+//   本检查改用**档位键名 + 包内 pos-mode 的 zh 值**双门槛，扫全量 dist JS 的对象字面量。
+function checkPositionLabelSource(corpus) {
+  const tiers = readPositionTiers(corpus);
+  const asm = anchor("E10/锚点 settings-taskbar.js:enumLabel 取词点", corpus.settingsTaskbarJs,
+    /enumLabel\(\s*vertical \? "pos-mode-v" : "pos-mode-h"/);
+  if (!tiers || !asm) return false;
+  const zhValues = new Set(Object.entries(corpus.zh)
+    .filter(([k]) => k.startsWith("enum.pos-mode-")).map(([, v]) => v));
+  const offenders = [];
+  let swept = 0;
+  // ✓ 两条形态各自一次全量扫描（键名门槛用集合筛，✗ 不按档位拼正则：拼出来的
+  //   动态正则需要双重转义，是本工装最易写错的一类）
+  const reTernary = /\b([a-z_]+)\s*:\s*[^\n{}]*\?\s*"([^"\n]*)"[^\n{}]*:\s*"([^"\n]*)"/g;
+  const rePlain = /\b([a-z_]+)\s*:\s*"([^"\n]*)"/g;
+  const tierSet = new Set(tiers);
+  for (const [name, src] of Object.entries(corpus.jsFiles)) {
+    swept += 1;
+    const code = stripCommentLines(src);
+    for (const x of code.matchAll(reTernary)) {
+      if (tierSet.has(x[1]) && (CJK.test(x[2]) || CJK.test(x[3]))) {
+        offenders.push(`${name} ${x[1]}: 三元中文 "${x[2]}"/"${x[3]}"`);
+      }
+    }
+    for (const x of code.matchAll(rePlain)) {
+      if (tierSet.has(x[1]) && zhValues.has(x[2])) offenders.push(`${name} ${x[1]}: "${x[2]}"`);
+    }
+  }
+  return report("E10 位置标签无第二来源（三元 / 对象项形态）", offenders.length === 0,
+    offenders.length
+      ? offenders.join(" / ")
+      : `全量 ${swept} 个 JS 文件的两类形态命中 0 处，取词点锚点命中 ${asm.length} 次（期望 1）`);
 }
 
 function buildCorpus(files) {
@@ -334,6 +471,8 @@ function buildCorpus(files) {
     popupJs: files.popupJs,
     settingsDevicesJs: files.settingsDevicesJs,
     settingsAudioJs: files.settingsAudioJs,
+    settingsTaskbarJs: files.settingsTaskbarJs,
+    settingsHtml: files.settingsHtml,
     // ✓ 逐键浅拷贝：注入只改这一份语料。
     // ✗ 不得写回 BASE_FILES，否则后续检查读到的是上一轮的破损语料。
     jsFiles: { ...files.jsFiles },
@@ -349,13 +488,19 @@ const BASE_FILES = {
   popupJs: read("src-tauri", "dist", "scripts", "popup-devices.js"),
   settingsDevicesJs: read("src-tauri", "dist", "scripts", "settings-devices.js"),
   settingsAudioJs: read("src-tauri", "dist", "scripts", "settings-audio.js"),
+  settingsTaskbarJs: read("src-tauri", "dist", "scripts", "settings-taskbar.js"),
+  settingsHtml: read("src-tauri", "dist", "settings.html"),
   jsFiles: readAllDistJs(),
   zh: read("src-tauri", "locales", "zh-CN.json"),
   en: read("src-tauri", "locales", "en-US.json"),
 };
-const OLD_FILES = { commonJs: blob("src-tauri/dist/scripts/common.js"), popupJs: blob("src-tauri/dist/scripts/popup-devices.js") };
+const OLD_FILES = {
+  commonJs: blob("src-tauri/dist/scripts/common.js"),
+  popupJs: blob("src-tauri/dist/scripts/popup-devices.js"),
+  settingsTaskbarJs: blob("src-tauri/dist/scripts/settings-taskbar.js"),
+};
 const CHECKS = [checkPackCoverage, checkCategories, checkOptionTables, checkNoSecondSource,
-  checkSingleNormalizer, checkRustSide];
+  checkSingleNormalizer, checkRustSide, checkPositionTiers, checkPositionLabelSource];
 
 function runBase() {
   const corpus = buildCorpus(BASE_FILES);
@@ -408,6 +553,33 @@ const INJECTIONS = [
   ["zh 值被改写（不是搬运）", (c) => {
     c.zh["enum.device-type.phone"] = "移动电话";
   }, "E8 "],
+  // ↓ 七条覆盖**位置六档**这一新增枚举面：E9 的三处同集与锚点丢失、E10 的两类旁路形态、
+  //   E8/8e 的档位值零漂移、E8b 的键集零扩张
+  ["前端档位表漏一档（集差异）", (c) => {
+    c.settingsTaskbarJs = c.settingsTaskbarJs.replace(/^\s*"fixed_center",\r?\n/m, "");
+  }, "E9 "],
+  ["前端档位表整块丢失（锚点 0 次必须红，不接受空集合恒真）", (c) => {
+    c.settingsTaskbarJs = c.settingsTaskbarJs.replace(/const POS_MODE_VALUES = \[[\s\S]*?\];/, "");
+  }, "E9"],
+  ["HTML 档位项漏一条 data-value（三处同集）", (c) => {
+    c.settingsHtml = c.settingsHtml.replace('data-value="fixed_right"', 'data-value="fixed"');
+  }, "E9 "],
+  ["en 包漏一枚档位词条（双轴在册）", (c) => {
+    delete c.en["enum.pos-mode-v.fixed-center"];
+  }, "E9 "],
+  ["档位标签退回「存储值 → 三元中文」表（E10 的第一类旁路形态，落在非点名文件）", (c) => {
+    c.jsFiles["settings-shortcut.js"] +=
+      "\nconst POS_LABELS = { auto_left: vertical ? \"自动靠上\" : \"自动靠左\" };\n";
+  }, "E10 "],
+  ["档位标签退回「存储值 → 平值中文」表（E10 的第二类旁路形态）", (c) => {
+    c.jsFiles["settings-about.js"] += "\nconst POS_LABELS = { auto_right: \"自动靠右\" };\n";
+  }, "E10 "],
+  ["档位 zh 值被改写（8e 腿的零漂移）", (c) => {
+    c.zh["enum.pos-mode-h.auto-left"] = "靠左";
+  }, "E8 "],
+  ["包里凭空多一枚档位键（键集零扩张）", (c) => {
+    c.zh["enum.pos-mode-v.auto-leftx"] = "自动靠上";
+  }, "E8b"],
 ];
 
 function runInject() {
