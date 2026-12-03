@@ -9,7 +9,7 @@
 | 文件 | 干什么 | 谁调用它 |
 |---|---|---|
 | `check.mjs` | 前端完整性**十类校验**（HTML 引用双向一致 / 跨文件调用审计 / 同名全局函数遮蔽 / `node --check` / BOM / 五处版本号一致 / Toast 契约 / GDI 空串闸 / 钩子不落后 / 验收脚本不得按用户可见文案定位窗口） | pre-commit、CI、`verify-final.mjs` |
-| `check-i18n.mjs` | 语言包闸门（九条：1–6 致命、7–9 提示）+ 三个开关 `--selftest` / `--budget-write` / `--dup-allow-write`。判据细节见 Wiki 17 §8 / §10 | pre-commit（`src-tauri/locales` / `dist` / `src` / `i18n-debt.txt` / 本文件有暂存改动时）、CI（含 `--selftest`） |
+| `check-i18n.mjs` | 语言包闸门（九条：1–6 致命、7–9 提示）+ 三个开关 `--selftest` / `--budget-write` / `--dup-allow-write`（口径：只数**本脚本**的开关，`--write` / `--lex-selftest` 属 `check-comment-invariants.mjs`，✗ 不合成跨脚本总数）。判据细节见 Wiki 17 §8 / §10 | pre-commit（`src-tauri/locales` / `dist` / `src` / `i18n-debt.txt` / 本文件有暂存改动时）、CI（含 `--selftest`） |
 | `i18n-debt.txt` | 判据 6 的**裸中文预算账本**（棘轮：超出红、悄悄变少也红）。只由 `--budget-write` 重写，✗ 不手改 | `check-i18n.mjs` |
 | `i18n-dup-allow.txt` | 同值/漂移提示的**豁免名单**（六列 TAB：键A / 键B / zh 快照 / A 的 en 值 / B 的 en 值 / 理由）。每条必须带理由，✗ 不得为凑「提示 0 条」合并文案 | `check-i18n.mjs`（只由 `--dup-allow-write` 重写快照列） |
 | `check-clippy.mjs` | `cargo clippy` 闸门：**`-D warnings` + 存量基线 `-A` + 3 条显式开启**（`await_holding_lock` 等）。条数以本文件的 `BASELINE_ALLOW` 为准 | pre-commit（带 `--optional`）、CI（不带，硬失败） |
