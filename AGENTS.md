@@ -339,7 +339,7 @@ MSIX/AppX 打包链保持 PowerShell（MakeAppx/signtool 母语；**含非 ASCII
   `default_language()` 调用链，无「自动」档位），把它当第四种语言值写进配置是错的
   （→ Wiki 17 §5）
 - ⚠ 闸门全绿 ≠ 界面正确：交付前英文分支必须真机双语走查，走查项清单见
-  **Wiki 17 §9.4**、未验项见 **Wiki 17 §9.1**
+  **Wiki 17 §9.4**、本机证明不了的未验项见 **Wiki 17 §5**
 
 ## 前端架构备忘
 
