@@ -321,7 +321,10 @@ fn create(
                 .additional_browser_args(&crate::windows::browser_args())
                 // 标题带根治依赖 tao 本地 patch（判据见 windows.rs settings
                 // builder 注释）；popup 无任务栏项，title 无 UI 消费点
-                .title("外设信息")
+                // ✗ 题名不得再写死中文：`popup.title` 一枚键有四处分发
+                //   （本 builder / 非 Windows 分支 / popup.html 的 `<title>` /
+                //   语言切换的 `set_title`），留两份中文必然只刷到其中一处
+                .title(crate::i18n::t("popup.title"))
                 .inner_size(popup_w, popup_h)
                 .decorations(false)
                 .shadow(false)
@@ -338,7 +341,7 @@ fn create(
     #[cfg(not(target_os = "windows"))]
     let builder =
         tauri::WebviewWindowBuilder::new(app, "popup", tauri::WebviewUrl::App(url.into()))
-            .title("外设信息")
+            .title(crate::i18n::t("popup.title"))
             .inner_size(popup_w, popup_h)
             .decorations(false)
             .resizable(false)

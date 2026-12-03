@@ -38,7 +38,7 @@ src-tauri/src/device_identity.rs	2
 src-tauri/src/i18n.rs	0
 src-tauri/src/main.rs	8
 src-tauri/src/media_activate.rs	0
-src-tauri/src/popup.rs	2
+src-tauri/src/popup.rs	0
 src-tauri/src/process.rs	4
 src-tauri/src/shortcut.rs	0
 src-tauri/src/state.rs	4

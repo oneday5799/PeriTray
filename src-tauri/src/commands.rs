@@ -421,6 +421,11 @@ pub fn update_config(app: tauri::AppHandle, base: Option<Config>, mut new_config
         if let Some(win) = app.get_webview_window("settings") {
             let _ = win.set_title(&crate::i18n::t("settings.title"));
         }
+        // popup 窗体同口径（新建点的键见 popup.rs builder 注释）：`set_title` 失败同为
+        // 无状态后果 ⇒ 静默；窗体未开直接跳过。
+        if let Some(win) = app.get_webview_window("popup") {
+            let _ = win.set_title(&crate::i18n::t("popup.title"));
+        }
         crate::tray::rebuild_menu_texts(&app);
         crate::tray::update_tooltip();
         crate::taskbar_widget::refresh_async();
