@@ -1,6 +1,9 @@
 /* i18n.js — 界面文案装载与替换：向后端取当前语言包、套用 data-i18n 标记、提供 t()/tf()
  * 加载序 1/9（settings）· 1/5（popup），必须在 common.js 之前（本页其它脚本的顶层代码都要用 t()）
  * 提供：i18nLoad() / t() / tf() / applyI18n() / i18nLocale() / i18nReady()
+ * applyI18n() 只有四条通道：data-i18n（改文本）与 -placeholder / -aria-label / -tip（三条改属性）
+ * ✗ 不得新增 data-i18n-html 一类通道：语言包来自外部翻译 PR，把包内值当 HTML 注入
+ *   等于给翻译来源开一条 DOM 注入面（与 popup-devices.js 的占位块同口径）
  * 依赖：无（invoke 能力在 i18nLoad() 调用时才经 getInvoke() 取，允许 common.js 后加载）*/
 const I18N = { locale: "zh-CN", strings: null, loaded: false };
 
