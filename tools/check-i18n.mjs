@@ -1,5 +1,5 @@
 // check-i18n.mjs — 语言包完整性与「UI 不许硬编码中文」的机械判据（AGENTS.md 验收纪律）
-// 用法：node tools/check-i18n.mjs [--budget-write|--selftest]
+// 用法：node tools/check-i18n.mjs [--budget-write|--dup-allow-write|--selftest]
 // 依赖：仅 Node 标准库；✗ 不 exec Rust——locale_codes() 口径靠读
 //   `src-tauri/src/i18n.rs` 里的字符串字面量对账（读不到 ⇒ 红，脚本需同步）。
 //
@@ -39,10 +39,22 @@
 // ✓ 判据 7 按 {zh 值, en 值} 分组，组内 >1 键即提示；判据 8 按 zh 值分组、组内 en 取值不唯一即
 //   提示（翻译漏改的信号）；判据 9 逐键查包值含 `<` 即提示——applyI18n 只有 textContent /
 //   placeholder / aria-label / tip 四条通道、data-i18n-html 是禁则，含尖括号的值会原样渲染成垃圾字符。
-// ✓ 7/8 的静默单位是「键对」：组内**全部**键对都列在 tools/i18n-dup-allow.txt 才整组静默；
-//   判据 9 不认名单（含 `<` 是逐键事实，不是口径问题）。
+// ✓ 7/8 的静默单位是「键对」：组内**全部**键对都在 tools/i18n-dup-allow.txt 里**且该条目
+//   通过取值快照审计**才整组静默；判据 9 不认名单（含 `<` 是逐键事实，不是口径问题）。
 //   依据：本仓存在刻意同值的分档键（档位取值必须可分），✗ 把判据 7 做成硬失败会逼着把
 //   不同 surface 的文案合并成一键。
+// ✓ 名单条目必须带取值快照（六列 TAB）。依据：条目只记键对时，「改值了案再入名单」的键对
+//   对未来漂移永久失明——把值回改成刚修掉的那个错误形态，判据 7 因双值不同不报、判据 8
+//   又被名单静默 ⇒ 零输出，等于让豁免名单自己撤掉刚建的守门人。
+// ✓ 审计的两条反向提示各出一条：键对已不构成同值组也不构成漂移组 ⇒ 出「名单条目已失效」
+//   （否则分组关系消失的条目无声僵尸化，名单只增不减）；关系仍在但取值与快照不符 ⇒ 既不
+//   静默、另出「豁免已过期」并写旧快照与现值。
+// ✓ 位置：静默判定的唯一入口是 makeAllowGate，快照比对只写在它内部。
+//   ✗ 判据 7/8 不得各自再写一遍快照比对。
+// ✓ 提示级归属只有一个常量说了算：违规的 advisory 身份由 ADVISORY_RULES 派生，出口码只认
+//   splitAdvisory 的 fatal 侧。依据：「不得做成硬失败」是承重判据，字面量散布三处时改一处
+//   就破功；而现网提示条数恰可为 0（名单把分组全解释掉）⇒ main 的分离路径日常不被激励，
+//   只能靠 --selftest 的样本经过它。位置：归属表 = ADVISORY_RULES，分离 = splitAdvisory。
 // ✓ 提示输出必须列全键名与取值——只报「有 N 组重复」不指向任何动作。
 // ✓ 位置：分组口径唯一实现点是 checkDupAdvice；✗ 不得在别处再算一遍同值关系。
 import fs from "node:fs";
@@ -70,6 +82,9 @@ const PLACEHOLDER = /\{([a-z][a-z0-9_]*)\}/g;
 const DEBT_FILE = "tools/i18n-debt.txt";
 const DUP_ALLOW_FILE = "tools/i18n-dup-allow.txt";
 const I18N_RS = "src-tauri/src/i18n.rs";
+// ✓ 提示级判据的归属表——唯一一处说了算：违规的 advisory 身份由本表派生，新增提示级判据
+//   只改这里。✗ 不得在 push 处写 advisory 字面量（散布多处 ⇒ 改一处就把提示级做成硬失败）。
+const ADVISORY_RULES = new Set([7, 8, 9]);
 // ✓ 日志关键字必须带边界形态（`assert!` / `assert_`）：裸 `assert` 会让任意含该子串的
 //   行连带豁免其后两行，把真正的 UI 文案藏进窗口里。
 // ✓ 前端诊断通道必须同表在册（`frontend_log` / `feLog`）：诊断文本与后端日志同性质——
@@ -649,44 +664,77 @@ function checkBudget(cfg, errors) {
   }
 }
 
-/** 豁免名单取数：行格式必须严格是 `<键A>\t<键B>\t<理由>`；`#` 注释与空行跳过。
+/** 键对的规范形（A/B 书写顺序无关）。✓ TAB 作分隔：键名文法不含 TAB，拼成裸串会让
+ *  「a|b」与「a|b|c」这类歧义键对相互碰撞。位置：名单取数与静默判定共用本函数。 */
+const pairOf = (a, b) => (a <= b ? a + "\t" + b : b + "\t" + a);
+
+/** 豁免名单取数：行格式必须严格是
+ *  `<键A>\t<键B>\t<zh 快照>\t<enA 快照>\t<enB 快照>\t<理由>`；`#` 注释与空行跳过。
  *  ✓ 非法行必须提示并指到行号，且该条**不生效**：静默当成「无此条」时目标键对会重新
- *    出现在提示里（可见方向）；若宽容地把整行按首个 TAB 拆成键对，误配会静默消掉无关组。 */
+ *    出现在提示里（可见方向）；若宽容地把整行按首个 TAB 拆成键对，误配会静默消掉无关组。
+ *  ✓ 快照列按**书写顺序**跟着自己那一侧的键（第 4 列 = 键A 的 en 值、第 5 列 = 键B 的）：
+ *    A/B 顺序无关只指静默判定，不指快照列语义，否则反向书写的条目必然比对不上。 */
 function parseDupAllow(cfg, out) {
-  const allow = new Set();
+  const entries = [];
   const abs = path.join(cfg.root, cfg.dupAllow);
-  if (!fs.existsSync(abs)) return allow;
+  if (!fs.existsSync(abs)) return entries;
   const rows = fs.readFileSync(abs, "utf-8").split(/\r?\n/);
   for (let i = 0; i < rows.length; i++) {
     const raw = rows[i];
     if (raw === "" || raw.startsWith("#")) continue;
     const f = raw.split("\t");
-    if (f.length !== 3 || !f[0] || !f[1] || f[2].trim() === "") {
-      out.push({ rule: 7, advisory: true, where: `${cfg.dupAllow}:${i + 1}`, msg: `豁免行格式非法（须 <键A> TAB <键B> TAB <理由>）：${JSON.stringify(raw)}`, fix: "补齐 TAB 与理由；该行当前未生效" });
+    if (f.length !== 6 || f.slice(0, 5).some((c) => c === "") || f[5].trim() === "") {
+      out.push({ rule: 7, where: `${cfg.dupAllow}:${i + 1}`, msg: `豁免行格式非法（须 <键A> TAB <键B> TAB <zh 快照> TAB <enA 快照> TAB <enB 快照> TAB <理由>）：${JSON.stringify(raw)}`, fix: "跑 node tools/check-i18n.mjs --dup-allow-write 重生快照列；该行当前未生效" });
       continue;
     }
-    allow.add(f[0] <= f[1] ? `${f[0]}\t${f[1]}` : `${f[1]}\t${f[0]}`);
+    entries.push({ a: f[0], b: f[1], snapZh: f[2], snapEnA: f[3], snapEnB: f[4], reason: f[5], line: i + 1 });
   }
-  return allow;
+  return entries;
 }
 
-/** 判据 7/8/9：同值重复 / zh 同 en 异 / 值含尖括号 三条 advisory 提示（同一套分组判定，✗ 不各写一遍）。
- *  ✓ 组内键排序、组间按组首键排序——输出必须确定性，随机序会让两次运行的提示无法逐字比对。
- *  ✓ 7 与 8 共用键对判定 fullyAllowed：名单逐对齐全才整组静默，半收录仍提示。
- *  ✓ 位置：本函数是同值关系口径的唯一实现点。 */
-function checkDupAdvice(cfg, packs, out) {
-  if (!packs.zh || !packs.en) return;
-  const allow = parseDupAllow(cfg, out);
-  const keys = Object.keys(packs.zh).filter((k) => k in packs.en).sort();
-  const pairOf = (a, b) => (a <= b ? a + "\t" + b : b + "\t" + a);
-  const fullyAllowed = (ks) => {
+/** 名单静默判定的唯一入口：条目审计 + 键对查询都只写在这里。
+ *  ✓ 在册键对**当前双包取值与快照逐字相符**才允许静默；不符 ⇒ 既不静默，另出一条「豁免
+ *    已过期」指到名单行号并写旧快照与现值——快照记的是裁定当时的取值，值一改就现形。
+ *  ✓ 在册键对既不构成同值组也不构成漂移组（zh 侧被改得两侧不同，或键已删）⇒ 出一条
+ *    「名单条目已失效」：没有这条，快照列仍对上而分组关系已消失的条目会无声僵尸化。
+ *  ✓ 位置：判据 7/8 只调本函数返回的 gate；✗ 两个判据里各写一遍快照比对。 */
+function makeAllowGate(cfg, packs, out) {
+  const live = new Set();
+  for (const r of parseDupAllow(cfg, out)) {
+    const where = `${cfg.dupAllow}:${r.line}`;
+    const zvA = packs.zh[r.a];
+    const zvB = packs.zh[r.b];
+    const grouped = r.a in packs.zh && r.b in packs.zh && r.a in packs.en && r.b in packs.en && zvA === zvB;
+    if (!grouped) {
+      out.push({ rule: 7, where, msg: `名单条目已失效：${r.a} 与 ${r.b} 现在既不构成同值组也不构成漂移组（zh=${JSON.stringify(zvA)} vs ${JSON.stringify(zvB)}）`, fix: "删掉该行，或重新裁定后跑 --dup-allow-write 刷新快照" });
+      continue;
+    }
+    const evA = packs.en[r.a];
+    const evB = packs.en[r.b];
+    if (zvA !== r.snapZh || evA !== r.snapEnA || evB !== r.snapEnB) {
+      out.push({ rule: 7, where, msg: `豁免已过期：${r.a} 与 ${r.b} 现值 zh=${JSON.stringify(zvA)} en=${JSON.stringify([evA, evB])}，在册快照 zh=${JSON.stringify(r.snapZh)} en=${JSON.stringify([r.snapEnA, r.snapEnB])}`, fix: "取值改过就要重新裁定：仍属刻意则跑 --dup-allow-write 刷新快照，否则改值或删行" });
+      continue;
+    }
+    live.add(pairOf(r.a, r.b));
+  }
+  return (ks) => {
     for (let i = 0; i < ks.length; i++) {
       for (let j = i + 1; j < ks.length; j++) {
-        if (!allow.has(pairOf(ks[i], ks[j]))) return false;
+        if (!live.has(pairOf(ks[i], ks[j]))) return false;
       }
     }
     return true;
   };
+}
+
+/** 判据 7/8/9：同值重复 / zh 同 en 异 / 值含尖括号 三条 advisory 提示（同一套分组判定，✗ 不各写一遍）。
+ *  ✓ 组内键排序、组间按组首键排序——输出必须确定性，随机序会让两次运行的提示无法逐字比对。
+ *  ✓ 7 与 8 共用名单闸门 makeAllowGate：键对逐对齐全**且快照相符**才整组静默，半收录仍提示。
+ *  ✓ 位置：本函数是同值关系口径的唯一实现点。 */
+function checkDupAdvice(cfg, packs, out) {
+  if (!packs.zh || !packs.en) return;
+  const allowed = makeAllowGate(cfg, packs, out);
+  const keys = Object.keys(packs.zh).filter((k) => k in packs.en).sort();
   const packsWhere = cfg.packs.zh + " / " + cfg.packs.en;
 
   // 判据 7：按 {zh 值, en 值} 双值分组，组内 >1 键即提示（名单已列全的组跳过）。
@@ -698,10 +746,10 @@ function checkDupAdvice(cfg, packs, out) {
   }
   const sortedGroups = [...bySig.values()].filter((ks) => ks.length > 1).sort((a, b) => (a[0] < b[0] ? -1 : 1));
   for (const ks of sortedGroups) {
-    if (fullyAllowed(ks)) continue;
+    if (allowed(ks)) continue;
     const zv = packs.zh[ks[0]];
     const ev = packs.en[ks[0]];
-    out.push({ rule: 7, advisory: true, where: packsWhere, msg: "同值重复键 " + ks.join(" <=> ") + "（zh=" + JSON.stringify(zv) + " en=" + JSON.stringify(ev) + "）", fix: "确属漏翻就合并/改值；刻意同值则把每个键对连同理由写入 tools/i18n-dup-allow.txt" });
+    out.push({ rule: 7, where: packsWhere, msg: "同值重复键 " + ks.join(" <=> ") + "（zh=" + JSON.stringify(zv) + " en=" + JSON.stringify(ev) + "）", fix: "确属漏翻就合并/改值；刻意同值则用 --dup-allow-write 把每个键对连同取值快照与理由写入 tools/i18n-dup-allow.txt" });
   }
 
   // 判据 8：按 zh 值分组，组内 en 取值不唯一 ⇒ 翻译漏改信号。
@@ -712,15 +760,15 @@ function checkDupAdvice(cfg, packs, out) {
   }
   const driftGroups = [...byZh.entries()].filter(([, ks]) => ks.length > 1).sort((a, b) => (a[1][0] < b[1][0] ? -1 : 1));
   for (const [zv, ks] of driftGroups) {
-    if (new Set(ks.map((k) => packs.en[k])).size < 2 || fullyAllowed(ks)) continue;
-    out.push({ rule: 8, advisory: true, where: packsWhere, msg: "zh 同值 " + JSON.stringify(zv) + " 但 en 取值不同: " + ks.map((k) => k + "=" + JSON.stringify(packs.en[k])).join(", "), fix: "核对是否翻译漏改；语义确应不同则改 zh 分档或把键对写入豁免名单" });
+    if (new Set(ks.map((k) => packs.en[k])).size < 2 || allowed(ks)) continue;
+    out.push({ rule: 8, where: packsWhere, msg: "zh 同值 " + JSON.stringify(zv) + " 但 en 取值不同: " + ks.map((k) => k + "=" + JSON.stringify(packs.en[k])).join(", "), fix: "核对是否翻译漏改；语义确应不同则改 zh 分档，或用 --dup-allow-write 把键对与取值快照写入豁免名单" });
   }
 
   // 判据 9：包值含 `<` 的条目——渲染只有 textContent / placeholder / aria-label / tip 四条
   //   通道、data-i18n-html 是禁则，尖括号会原样显示成垃圾字符。✗ 只提示，不改任何包值。
   for (const k of keys) {
     if (packs.zh[k].includes("<") || packs.en[k].includes("<")) {
-      out.push({ rule: 9, advisory: true, where: packsWhere, msg: "键 " + k + " 的包值含 '<'：zh=" + JSON.stringify(packs.zh[k]) + " en=" + JSON.stringify(packs.en[k]), fix: "去掉尖括号或改用全角/文字表述（渲染走 textContent，原样显示）" });
+      out.push({ rule: 9, where: packsWhere, msg: "键 " + k + " 的包值含 '<'：zh=" + JSON.stringify(packs.zh[k]) + " en=" + JSON.stringify(packs.en[k]), fix: "去掉尖括号或改用全角/文字表述（渲染走 textContent，原样显示）" });
     }
   }
 }
@@ -731,7 +779,19 @@ function collectViolations(cfg) {
   checkRefs(cfg, packs, errors);
   checkBudget(cfg, errors);
   checkDupAdvice(cfg, packs, errors);
+  // ✓ 提示级身份在这一点统一派生（✗ 各 push 处自带字面量）：写一处 ⇒ 改归属表就全局生效，
+  //   漏派生也不会出现「同一条判据时而致命时而提示」。位置：归属表 = ADVISORY_RULES。
+  for (const e of errors) e.advisory = ADVISORY_RULES.has(e.rule);
   return errors;
+}
+
+/** 致命/提示两侧分离：出口码只看 fatal 侧。✓ main 与 --selftest 必须同走本函数——
+ *  分离逻辑内嵌在 main 里时样本永远不经过它，「把提示做成硬失败」就无人可检。 */
+function splitAdvisory(violations) {
+  const fatal = [];
+  const advice = [];
+  for (const e of violations) (e.advisory ? advice : fatal).push(e);
+  return { fatal, advice };
 }
 
 const fmt = (e) => {
@@ -777,15 +837,83 @@ function budgetWrite() {
   console.log(`[i18n] 已写 ${DEBT_FILE}：${rows.length} 个文件，裸中文合计 ${total} 条`);
 }
 
+/** 豁免名单快照维护：按当前双包取值重写第 3–5 列，键对顺序 / A/B 书写序 / 理由列与 `#` 行
+ *  逐字保留，并打印变更了哪几行。✗ 不得手改快照列：五列 TAB 手写必错，翻译 PR 改值后
+ *    只有本命令能把快照对齐回现值。
+ *  ✓ 写前先过判据 1–5（拒绝写闸门口径同 budgetWrite）：包本身坏着时把「坏值」冻成快照，
+ *    等于给刚出现的漂移发一张长期豁免票。
+ *  ✓ 取值含 TAB / 换行时整表拒写并指到键：这类值落进快照列会把一行拆成多列（判据当场判
+ *    格式非法），静默跳过更糟——快照与现值再不可能相等，条目变成长鸣的「已过期」。
+ *  ✓ 名单里引用了不存在的键时该行原样保留并计入报告：快照列无从生成，写成 "undefined"
+ *    会让下一轮把它当真实取值。 */
+function dupAllowWrite() {
+  const cfg = prodCfg();
+  const errors = [];
+  const packs = checkPacks(cfg, errors);
+  checkRefs(cfg, packs, errors);
+  if (errors.length) {
+    for (const e of errors) console.log(fmt(e));
+    console.log(`[i18n] ✗ 判据 1–5 有 ${errors.length} 项不通过，拒绝写豁免名单`);
+    process.exit(1);
+  }
+  if (!packs.zh || !packs.en) {
+    console.log(`[i18n] ✗ 语言包不可解析，拒绝写豁免名单`);
+    process.exit(1);
+  }
+  const abs = path.join(ROOT, DUP_ALLOW_FILE);
+  if (!fs.existsSync(abs)) {
+    console.log(`[i18n] ✗ ${DUP_ALLOW_FILE} 不存在，拒绝写（本命令只改快照列，不建表）`);
+    process.exit(1);
+  }
+  const src = fs.readFileSync(abs, "utf-8");
+  const eol = src.includes("\r\n") ? "\r\n" : "\n";
+  const lines = src.split(/\r?\n/);
+  const changed = [];
+  const skipped = [];
+  const broken = [];
+  const out = lines.map((raw, i) => {
+    if (raw === "" || raw.startsWith("#")) return raw;
+    const f = raw.split("\t");
+    // 迁移口径：三列（无快照）也接，六列照收；其余属非法行，原样留给判据 7 报行号。
+    if (f.length !== 3 && f.length !== 6) {
+      broken.push(i + 1);
+      return raw;
+    }
+    const [a, b] = f;
+    const reason = f.length === 3 ? f[2] : f.slice(5).join("\t");
+    if (!(a in packs.zh) || !(b in packs.zh) || !(a in packs.en) || !(b in packs.en)) {
+      skipped.push(`${i + 1}(${a} / ${b})`);
+      return raw;
+    }
+    const cells = [a, b, packs.zh[a], packs.en[a], packs.en[b], reason];
+    for (const c of cells.slice(2, 5)) {
+      if (/[\t\r\n]/.test(c)) {
+        console.log(`[i18n] ✗ 键 ${a} / ${b} 的取值含 TAB 或换行，无法进快照列，拒绝写 ${DUP_ALLOW_FILE}`);
+        process.exit(1);
+      }
+    }
+    const next = cells.join("\t");
+    if (next !== raw) changed.push(i + 1);
+    return next;
+  });
+  fs.writeFileSync(abs, out.join(eol));
+  console.log(`[i18n] 已写 ${DUP_ALLOW_FILE}：${lines.filter((l) => l !== "" && !l.startsWith("#")).length} 数据行，快照变更 ${changed.length ? changed.join("/") : "0"} 行`);
+  if (skipped.length) console.log(`[i18n] ⚠ 键不在语言包、该行原样保留：${skipped.join(", ")}`);
+  if (broken.length) console.log(`[i18n] ⚠ 列数非 3/6、该行原样保留：${broken.join("/")}`);
+}
+
 // ── selftest：判据的常驻注入用例 ───────────────────────────────────
 // ✓ 每个样本声明期望命中的「判据编号 + 消息子串」，必要时再加 `where`：锚点粒度必须细到
 //   子分支——只按编号匹配时，删掉某个子检查仍会以同一编号命中，锚点照报 OK。
 // ✓ 期望条目可带 `where`：带上就必须与报错定位**逐字相等**（含行号）——只比 msg 时，
 //   把定位写成裸文件名、写成锚点行、或把匹配主体换成含 `\r` 的原文，样本一律看不见。
-// ✓ expect 条目只认 rule / msg / where 三个键，且 msg 与 where 至少给一个：拼错的字段
-//   会被静默忽略，样本就退化成「只按判据号命中」的空断言。
-// ✓ 期望落空必须打印 ANCHOR MISS；只报「几红几绿」而不指认判据，等于没自测。
-// ✓ 期望全绿的样本同样受锚点保护：该分支的豁免逻辑一旦失效，多出的违规同样报 MISS。
+// ✓ expect 条目只认 rule / msg / where / advisory 四个键，且 msg 与 where 至少给一个：拼错的
+//   字段会被静默忽略，样本就退化成「只按判据号命中」的空断言。
+// ✓ 提示级样本必须钉 `advisory: true`：归属表被改动时（把某条提示级判据挪出表外），该样本的
+//   期望当场落空。未声明该字段的样本维持「不比对」口径 ⇒ 致命样本无需全量补写。
+// ✓ 期望落空与多余违例都要打印 ANCHOR MISS（样本与期望**双向全等**）：只罚期望落空时，
+//   名单/分组改动顺带触发的其它违例在样本里不可见；只报「几红几绿」而不指认判据，等于没自测。
+// ✓ 绿样本同样受锚点保护：该分支的豁免逻辑一旦失效，多出的违规同样报 MISS。
 const zhGood = { "app.name": "外设监控", "common.count": "共 {n} 项", "lang.zh-CN": "简体中文", "lang.en-US": "English" };
 const enGood = { "app.name": "Peripherals", "common.count": "{n} items", "lang.zh-CN": "简体中文", "lang.en-US": "English" };
 const I18N_FAKE = 'pub const fn locale_codes() -> [&\'static str; 2] {\n    ["zh-CN", "en-US"]\n}\n';
@@ -832,7 +960,9 @@ const SAMPLES = [
       s["locales/en-US.json"]["Common.Bad"] = "x";
       return s;
     },
-    expect: [{ rule: 1, msg: "违反文法" }],
+    // ✓ 全等比对下 `Common.Bad` 的两条子判据都得钉：文法与未登记是两条独立检查，
+    //   只钉一条时另一条整体失效也不会红。
+    expect: [{ rule: 1, msg: "违反文法" }, { rule: 1, msg: "命名空间首段" }],
   },
   {
     name: "S1b lang. 键集多出语言码",
@@ -983,7 +1113,8 @@ const SAMPLES = [
   {
     name: "S13 预算表计数非整数",
     files: () => ({ ...sampleBase(), __debt: [["src/i18n.rs", 0], ["src/app.js", "x"]] }),
-    expect: [{ rule: 6, msg: "预算行格式非法" }],
+    // ✓ 计数非整数的行等于没登记，故同文件还会落一条「不在预算表」——全等比对要求两条都钉。
+    expect: [{ rule: 6, msg: "预算行格式非法" }, { rule: 6, msg: "不在预算表", where: "src/app.js" }],
   },
   {
     // ✓ 双向样本：同一条中文，带标记的行不计、不带的计入——只断言「不计」时
@@ -1136,11 +1267,13 @@ const SAMPLES = [
       s["__dupAllow"] = ["# 空名单：这对未收录"];
       return s;
     },
-    expect: [{ rule: 7, msg: "app.dup-a <=> app.dup-b" }],
+    expect: [{ rule: 7, msg: "app.dup-a <=> app.dup-b", advisory: true }],
   },
   {
     // ✓ 判据 7 绿头 + 名单方向无关：反向键对同样静默——「读了名单但没应用」的变体
     //   在红头样本下同样绿，必须靠这条反向钉。
+    // ✓ 第二条在册对是 en 不等的漂移对：两列快照取值不同，故「第 4 列跟着键A」这条书写序
+    //   语义只有这里能钉——把第 4/5 列对调比对的变体会判成过期，本样本立刻转红。
     name: "S17b 同值重复键名单全覆盖即静默",
     files: () => {
       const s = sampleBase();
@@ -1148,7 +1281,14 @@ const SAMPLES = [
       s["locales/zh-CN.json"]["app.dup-b"] = "同值";
       s["locales/en-US.json"]["app.dup-a"] = "Same";
       s["locales/en-US.json"]["app.dup-b"] = "Same";
-      s["__dupAllow"] = ["app.dup-b\tapp.dup-a\t反向书写同样生效"];
+      s["locales/zh-CN.json"]["app.drift-a"] = "同文";
+      s["locales/zh-CN.json"]["app.drift-b"] = "同文";
+      s["locales/en-US.json"]["app.drift-a"] = "One";
+      s["locales/en-US.json"]["app.drift-b"] = "Two";
+      s["__dupAllow"] = [
+        "app.dup-b\tapp.dup-a\t同值\tSame\tSame\t反向书写同样生效",
+        "app.drift-a\tapp.drift-b\t同文\tOne\tTwo\t快照列跟着书写顺序",
+      ];
       return s;
     },
     expect: [],
@@ -1164,7 +1304,7 @@ const SAMPLES = [
       s["locales/en-US.json"]["app.z-b"] = "Two";
       return s;
     },
-    expect: [{ rule: 8, msg: "app.z-a" }, { rule: 8, msg: "app.z-b" }],
+    expect: [{ rule: 8, msg: "app.z-a", advisory: true }, { rule: 8, msg: "app.z-b", advisory: true }],
   },
   {
     // ✓ 判据 8 绿头：zh 无重复 ⇒ 静默（防「无条件提示」变体）。
@@ -1189,7 +1329,7 @@ const SAMPLES = [
       s["locales/en-US.json"]["app.lt"] = "Tip <x>";
       return s;
     },
-    expect: [{ rule: 9, msg: "键 app.lt 的包值含 '<'" }],
+    expect: [{ rule: 9, msg: "键 app.lt 的包值含 '<'", advisory: true }],
   },
   {
     // ✓ 判据 9 绿头：同键不含 `<` ⇒ 静默（防「无条件提示」变体）。
@@ -1201,6 +1341,39 @@ const SAMPLES = [
       return s;
     },
     expect: [],
+  },
+  {
+    // ✓ 在册键对的当前取值与快照不符 ⇒ 既不静默、另出一条「豁免已过期」并指到名单行号：
+    //   快照是裁定当时的取值，值一改就现形（绿头同 S17b——快照相符即静默）。
+    name: "S20 快照与现值不符出过期提示",
+    files: () => {
+      const s = sampleBase();
+      s["locales/zh-CN.json"]["app.dup-a"] = "同值";
+      s["locales/zh-CN.json"]["app.dup-b"] = "同值";
+      s["locales/en-US.json"]["app.dup-a"] = "Same";
+      s["locales/en-US.json"]["app.dup-b"] = "Same";
+      s["__dupAllow"] = ["app.dup-a\tapp.dup-b\t同值\tOld\tOld\t入表后 en 被改过"];
+      return s;
+    },
+    expect: [
+      { rule: 7, msg: "豁免已过期", where: "dup-allow.txt:1", advisory: true },
+      { rule: 7, msg: "app.dup-a <=> app.dup-b", advisory: true },
+    ],
+  },
+  {
+    // ✓ 在册键对既不构成同值组也不构成漂移组（zh 侧被改得两侧不同）⇒ 出「名单条目已失效」：
+    //   没有这条提示，分组关系已消失的条目会无声僵尸化、名单只增不减。
+    name: "S21 分组关系消失出失效提示",
+    files: () => {
+      const s = sampleBase();
+      s["locales/zh-CN.json"]["app.q-a"] = "甲";
+      s["locales/zh-CN.json"]["app.q-b"] = "乙";
+      s["locales/en-US.json"]["app.q-a"] = "One";
+      s["locales/en-US.json"]["app.q-b"] = "Two";
+      s["__dupAllow"] = ["app.q-a\tapp.q-b\t甲\tOne\tTwo\tzh 侧已分档，键对不再成组"];
+      return s;
+    },
+    expect: [{ rule: 7, msg: "名单条目已失效", where: "dup-allow.txt:1", advisory: true }],
   },
   {
     name: "GOOD 全绿基线",
@@ -1264,15 +1437,19 @@ function runSample(dir, spec, wantDebt) {
 }
 
 /** 期望条目允许的键。✓ 出现别的键名必须转红：拼错的 `whre` 若被静默忽略，样本就退化成
- *  「只比 msg」的空断言——这正是行号语义失去防线的那条路径。 */
-const EXPECT_KEYS = ["rule", "msg", "where"];
+ *  「只比 msg」的空断言——这正是行号语义失去防线的那条路径。
+ *  ✓ `advisory` 只有提示级样本需要钉：未声明的字段不参与比对，故致命样本零回归。 */
+const EXPECT_KEYS = ["rule", "msg", "where", "advisory"];
 
 /** 单条期望与真实报错的比对。✓ `where` 缺席时维持「只比判据号 + 消息子串」的旧行为，
  *  带上则逐字相等（判据 5 的行号语义只有这一处能钉）。
+ *  ✓ `advisory` 声明后逐字相等：提示级归属被改成 fatal 时，期望 `advisory: true` 的样本
+ *    当场落空——这是「不得做成硬失败」这条 ✗ 条款唯一的机械钉子。
  *  ⚠ items 侧仍按子串比：判据 6 一条违规携带整批条目，逐字比会把期望钉死在首个条目上。 */
 function matchesExpect(e, w) {
   if (e.rule !== w.rule) return false;
   if (w.where !== undefined && e.where !== w.where) return false;
+  if (w.advisory !== undefined && e.advisory !== w.advisory) return false;
   if (w.msg === undefined) return true;
   return e.msg.includes(w.msg) || (e.items || []).some((it) => it.text.includes(w.msg));
 }
@@ -1280,6 +1457,7 @@ function matchesExpect(e, w) {
 function selftest() {
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), "i18n-selftest-"));
   let fail = 0;
+  const results = [];
   try {
     fail = checkGlobCoverage();
     for (const s of SAMPLES) {
@@ -1300,21 +1478,29 @@ function selftest() {
         fail = 1;
         continue;
       }
+      results.push({ name: s.name, errors });
       const fired = [...new Set(errors.map((e) => e.rule))].sort();
       const missed = s.expect.filter((w) => !errors.some((e) => matchesExpect(e, w)));
+      // ✓ 全等比对（双向）：期望落空要红，**没有被任何期望覆盖的实发条目**同样要红。
+      //   依据：只罚「期望落空」时，名单/分组改动顺带触发的其它违例（含提示级混进致命侧）
+      //   在样本里完全不可见——与「删掉修复本身它照样通过」是同一类断点。
+      const extra = errors.filter((e) => !s.expect.some((w) => matchesExpect(e, w)));
       if (missed.length) {
         // ✓ 实发定位一并打印：`where` 不符时只报「期望什么」，读的人仍要自己复跑才看得见
         //   闸门当下算出的行号——点名行号才是这条判据的可执行部分。
         const got = [...new Set(errors.filter((e) => missed.some((w) => e.rule === w.rule)).map((e) => e.where))];
         console.log(`ANCHOR MISS  ${s.name}：期望 ${JSON.stringify(s.expect)}，实发判据 ${JSON.stringify(fired)}（${errors.length} 条），实发定位 ${JSON.stringify(got)}`);
         fail = 1;
-      } else if (s.expect.length === 0 && errors.length > 0) {
-        console.log(`ANCHOR MISS  ${s.name}：期望全绿，实发 ${errors.length} 条（判据 ${JSON.stringify(fired)}）`);
+      } else if (extra.length) {
+        const shown = [...new Set(extra.map((e) => `${e.rule}@${e.where} ${JSON.stringify(e.msg.slice(0, 46))}`))];
+        console.log(`ANCHOR MISS  ${s.name}：实发 ${errors.length} 条中有 ${extra.length} 条未被期望覆盖（多余违例）${JSON.stringify(shown)}`);
         fail = 1;
       } else {
         console.log(`OK  ${s.name}：命中判据 ${JSON.stringify(fired)}（${errors.length} 条违规）`);
       }
     }
+    fail = checkAdvisoryRouting(results) || fail;
+    fail = checkAdvisoryCallSite() || fail;
   } finally {
     // ✓ temp 目录在 finally 里清：中途抛异常时既不留残留，退出码也仍是失败。
     fs.rmSync(parent, { recursive: true, force: true });
@@ -1326,7 +1512,53 @@ function selftest() {
   process.exit(fail);
 }
 
-const ALLOWED_FLAGS = ["--selftest", "--budget-write"];
+/** 提示级归属的常驻防线：归属表里每条判据都必须有样本经过，且样本产出的违规经生产分离函数
+ *  后落在提示侧、纯提示样本的致命侧必须为空。
+ *  ✓ 依据：现网提示条数恰可为 0（名单把分组全解释掉），main 的分离路径在日常运行里一次都
+ *    不被激励；无这条断言时「把过滤改成恒 fatal」全部闸门照绿。
+ *  ✓ 位置：归属表 = ADVISORY_RULES，分离 = splitAdvisory，本函数只消费它们，✗ 不第三处重算。 */
+function checkAdvisoryRouting(results) {
+  let fail = 0;
+  const split = results.filter((r) => r.errors.length).map((r) => ({ name: r.name, count: r.errors.length, ...splitAdvisory(r.errors) }));
+  for (const rule of [...ADVISORY_RULES].sort((a, b) => a - b)) {
+    // ✓ 样本必须**纯提示**（致命侧为空）：混在致命样本里时「提示侧被丢弃」看不见退出码差异。
+    if (!split.some((r) => r.fatal.length === 0 && r.advice.some((e) => e.rule === rule))) {
+      console.log(`ANCHOR MISS  判据${rule} 登记在提示级归属表里，却没有致命侧为空的样本经过分离函数`);
+      fail = 1;
+    }
+  }
+  for (const r of split) {
+    const leaked = [...new Set(r.fatal.filter((e) => ADVISORY_RULES.has(e.rule)).map((e) => e.rule))];
+    if (leaked.length) {
+      console.log(`ANCHOR MISS  ${r.name}：判据 ${leaked.join("/")} 属提示级却落进致命侧`);
+      fail = 1;
+    }
+    if (r.fatal.length === 0 && r.advice.length === 0) {
+      console.log(`ANCHOR MISS  ${r.name}：${r.count} 条违规经分离后两侧皆空`);
+      fail = 1;
+    }
+  }
+  if (!fail) console.log(`OK  提示级归属：判据 ${[...ADVISORY_RULES].sort((a, b) => a - b).join("/")} 各有纯提示样本经过分离函数`);
+  return fail;
+}
+
+/** 出口路径的调用点文本钉：main 分支必须经分离函数取两侧。
+ *  ✓ 依据：上面的归属防线走的是函数本身，看不见 main——把 main 里的调用删掉、退回就地 filter
+ *    全量数组，那些断言都不会红，提示级就悄悄变成了硬失败。
+ *  ✓ 位置：正则钉的是 main 传实参 `violations` 的那次调用，本文件的其它调用点与本注释都落不
+ *    进命中数，故期望恰好 1 次；改名或挪走 main 的调用都要同步这里。 */
+function checkAdvisoryCallSite() {
+  const src = fs.readFileSync(import.meta.filename, "utf-8");
+  const hits = (src.match(/=\s*splitAdvisory\(\s*violations\s*\)/g) || []).length;
+  if (hits !== 1) {
+    console.log(`ANCHOR MISS  main 经分离函数取两侧的调用点 ${hits} 处（期望恰好 1 次）`);
+    return 1;
+  }
+  console.log("OK  主流程出口：分离函数调用点 1 处");
+  return 0;
+}
+
+const ALLOWED_FLAGS = ["--selftest", "--budget-write", "--dup-allow-write"];
 const flags = process.argv.slice(2);
 const unknown = flags.filter((f) => !ALLOWED_FLAGS.includes(f));
 // ✓ 未知参数必须红：`--budgetwrite` 这类拼写若静默走全量分支，会以「通过」收场。
@@ -1337,17 +1569,17 @@ if (unknown.length || flags.length > 1) {
 
 if (flags[0] === "--selftest") selftest();
 else if (flags[0] === "--budget-write") budgetWrite();
+else if (flags[0] === "--dup-allow-write") dupAllowWrite();
 else {
   const cfg = prodCfg();
   const violations = collectViolations(cfg);
   // ✓ 判据 7/8/9 是 advisory：打印但 ✗ 不得进入不通过计数与退出码——同值是否刻意只有人能判。
-  const errors = violations.filter((e) => !e.advisory);
-  const notices = violations.filter((e) => e.advisory);
-  for (const e of errors) console.log(fmt(e));
-  for (const n of notices) console.log(fmt(n));
-  if (errors.length) {
-    console.log(`[i18n] ✗ ${errors.length} 项不通过（判据 ${[...new Set(errors.map((e) => e.rule))].sort().join("/")}）`);
+  const { fatal, advice } = splitAdvisory(violations);
+  for (const e of fatal) console.log(fmt(e));
+  for (const n of advice) console.log(fmt(n));
+  if (fatal.length) {
+    console.log(`[i18n] ✗ ${fatal.length} 项不通过（判据 ${[...new Set(fatal.map((e) => e.rule))].sort().join("/")}）`);
     process.exit(1);
   }
-  console.log(`[i18n] 通过：致命判据全绿${notices.length ? `；提示 ${notices.length} 条（判据 7/8/9 advisory，不影响退出码）` : ""}`);
+  console.log(`[i18n] 通过：致命判据全绿${advice.length ? `；提示 ${advice.length} 条（判据 ${[...new Set(advice.map((e) => e.rule))].sort().join("/")} advisory，不影响退出码）` : ""}`);
 }

@@ -1,14 +1,22 @@
-# 同值重复键豁免名单 —— 由 tools/check-i18n.mjs（判据 7/8 提示）消费。
-# 格式：<键A>	<键B>	<理由>（A/B 顺序无关；# 开头为注释；行格式非法会出提示且该条不生效）。
-# ✓ 收录标准：同值是刻意设计而非翻译偷懒——每条必须带理由。
+# 同值重复 / 翻译漂移键对豁免名单 —— 由 tools/check-i18n.mjs（判据 7/8 提示）消费。
+# 格式：<键A>	<键B>	<zh 快照>	<enA 快照>	<enB 快照>	<理由>。A/B 顺序无关只指静默判定，
+#   快照列跟着书写顺序：第 4 列 = 键A 的 en 值、第 5 列 = 键B 的；# 开头为注释；
+#   行格式非法会出提示且该条不生效。
+# ✓ 收录标准（两种出口，每条理由必须写明属哪一种）：「刻意同值」= 双包取值本就相同，
+#   共用是设计而非偷懒；「语义分档」= zh 同值而 en 本就该不同（动作/状态/级别、单复数、
+#   字段/整页一类），漂移是有意为之。
+# ✓ 快照列 = 裁定当时的双包取值：现值与快照逐字相符才允许静默，不符即出「豁免已过期」；
+#   键对既不构成同值组也不构成漂移组则出「名单条目已失效」，两条提示都指到本表行号。
+# ✗ 不得手改快照列：跑 `node tools/check-i18n.mjs --dup-allow-write` 按当前取值重写第 3–5
+#   列（键对顺序、A/B 书写序与理由列原样保留，并打印变更了哪几行）。
 # ✗ 本表只静默提示（判据 7/8），不得用来压制任何致命判据；同值是否刻意由人判，闸门不替人硬裁。
-enum.pos-mode-v.fixed-center	enum.pos-mode-h.fixed-center	垂直/水平两档取值必须可分档存储，显示文本刻意共用同一条词
-enum.pos-mode-v.drag	enum.pos-mode-h.drag	同上：拖拽档两轴各自成键，同值是档位可分性的副产物而非漏翻
-settings.nav.about	tray.about	跨面同值：设置导航与托盘菜单的「关于」是同一概念，同值即复用是刻意残留
-common.close	common.toggle.off	「关闭」在中文里一名多义：窗口动作用 Close，开关态用 Turn off，英文必须分开
-common.close	settings.general.log-level.off	同上：日志级别档是状态 Off，不是动作 Close；zh 共用一条属中文更省
-common.toggle.off	settings.general.log-level.off	开关态 Turn off 与级别档 Off 分属两处 UI，语义确应不同（zh 同值不构成漏改）
-enum.category.audio	tray.audio-devices	跨面同值：枚举类目名与托盘子菜单标题指同一概念，改 en 大小写后同值即复用
-enum.category.usb	popup.volume.input	类目用复数（一类设备），音量行用单数（这一台设备）——数量本身就是语义
-popup.volume.shortcut	settings.nav.shortcut	弹窗字段是单条快捷键（Shortcut），设置导航是整页（Shortcuts）
-settings.nav.audio	tray.volume-control	设置页用全称 Volume control 说明这是一页，托盘菜单按短标签惯例只写 Volume
+enum.pos-mode-v.fixed-center	enum.pos-mode-h.fixed-center	固定居中	Fixed center	Fixed center	刻意同值：垂直/水平两档取值必须可分档存储，显示文本刻意共用同一条词
+enum.pos-mode-v.drag	enum.pos-mode-h.drag	手动拖拽	Manual drag	Manual drag	刻意同值：拖拽档两轴各自成键，同值是档位可分性的副产物而非漏翻
+settings.nav.about	tray.about	关于	About	About	刻意同值：设置导航与托盘菜单的「关于」是同一概念，同值即复用是刻意残留
+common.close	common.toggle.off	关闭	Close	Turn off	语义分档：「关闭」在中文里一名多义：窗口动作用 Close，开关态用 Turn off，英文必须分开
+common.close	settings.general.log-level.off	关闭	Close	Off	语义分档：日志级别档是状态 Off，不是动作 Close；zh 共用一条属中文更省
+common.toggle.off	settings.general.log-level.off	关闭	Turn off	Off	语义分档：开关态 Turn off 与级别档 Off 分属两处 UI，语义确应不同（zh 同值不构成漏改）
+enum.category.audio	tray.audio-devices	音频设备	Audio devices	Audio devices	刻意同值：枚举类目名与托盘子菜单标题指同一概念，改 en 大小写后同值即复用
+enum.category.usb	popup.volume.input	输入设备	Input devices	Input device	语义分档：类目用复数（一类设备），音量行用单数（这一台设备）——数量本身就是语义
+popup.volume.shortcut	settings.nav.shortcut	快捷键	Shortcut	Shortcuts	语义分档：弹窗字段是单条快捷键（Shortcut），设置导航是整页（Shortcuts）
+settings.nav.audio	tray.volume-control	音量控制	Volume control	Volume	语义分档：设置页用全称 Volume control 说明这是一页，托盘菜单按短标签惯例只写 Volume
