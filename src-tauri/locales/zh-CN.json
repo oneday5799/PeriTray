@@ -345,6 +345,8 @@
   "error.spatial.not-applied": "设置未生效（接口布局可能已变化）",
   "error.spatial.policy-object": "无法创建音频策略配置对象",
   "error.spatial.api-unsupported": "当前系统不支持空间音效控制接口",
+  "error.spatial.read-failed": "读取空间音效状态失败（hr={detail}），设备可能不支持",
+  "error.audio.no-default-output": "取不到默认输出端点",
   "error.a2dp.idle": "未连接",
   "error.a2dp.connecting": "正在连接…",
   "error.a2dp.armed": "已就绪，等待手机播放",

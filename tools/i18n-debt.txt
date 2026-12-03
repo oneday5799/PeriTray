@@ -21,10 +21,10 @@ src-tauri/dist/styles/popup.css	0
 src-tauri/dist/styles/settings.css	0
 src-tauri/src/a2dp_sink.rs	1
 src-tauri/src/app_icon.rs	0
-src-tauri/src/audio.rs	2
+src-tauri/src/audio.rs	1
 src-tauri/src/audio_notify.rs	0
 src-tauri/src/audio_policy.rs	0
-src-tauri/src/audio_spatial.rs	4
+src-tauri/src/audio_spatial.rs	3
 src-tauri/src/battery_notify.rs	0
 src-tauri/src/bluetooth.rs	0
 src-tauri/src/bt_ble.rs	0

@@ -51,12 +51,13 @@ src-tauri/src/audio_notify.rs	fn OnSessionDisconnected	✗	1
 src-tauri/src/audio_notify.rs	fn post_sync_callbacks	✗	1
 src-tauri/src/audio_notify.rs	fn sync_callbacks	✗	1
 src-tauri/src/audio_notify.rs	fn sync_session_callbacks	✗	1
+src-tauri/src/audio_spatial.rs	fn query	✓	1
 src-tauri/src/audio.rs	<file>	✓	1
 src-tauri/src/audio.rs	<file>	✗	1
 src-tauri/src/audio.rs	const MIN_STEM_LEN	✓	1
 src-tauri/src/audio.rs	fn aumid_matches_exe_path_only_in_the_aumid_contains_direction	✗	2
-src-tauri/src/audio.rs	fn default_output_device_id	✓	2
-src-tauri/src/audio.rs	fn default_output_device_id	✗	1
+src-tauri/src/audio.rs	fn default_output_device_id	✓	3
+src-tauri/src/audio.rs	fn default_output_device_id	✗	2
 src-tauri/src/audio.rs	fn find_media_sessions	✓	1
 src-tauri/src/audio.rs	fn find_session_volume	✓	4
 src-tauri/src/audio.rs	fn find_session_volume	✗	4
@@ -1007,4 +1008,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	1879
+# FLOOR	✗+✓ 总数下界	1882

@@ -345,6 +345,8 @@
   "error.spatial.not-applied": "The setting did not take effect (the interface layout may have changed)",
   "error.spatial.policy-object": "Could not create the audio policy configuration object",
   "error.spatial.api-unsupported": "This system does not support the spatial sound control interface",
+  "error.spatial.read-failed": "Failed to read the spatial sound state (hr={detail}); the device may not support it",
+  "error.audio.no-default-output": "No default output endpoint is available",
   "error.a2dp.idle": "Not connected",
   "error.a2dp.connecting": "Connecting…",
   "error.a2dp.armed": "Ready, waiting for the phone to play",

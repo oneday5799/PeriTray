@@ -758,9 +758,11 @@ pub fn default_output_device_id() -> Result<String> {
                 .and_then(|d| d.GetId().ok())
                 .map(|id| pwstr_to_string(id).unwrap_or_default())
                 .ok_or_else(|| {
+                    // ✓ 错误消息走 `error.audio.no-default-output`：本 Result 的 Err 会经
+                    //   命令通道变成用户可见载荷，✗ 不得写死裸中文句子。
                     windows::core::Error::new(
                         windows::Win32::Foundation::E_FAIL,
-                        "取不到默认输出端点",
+                        crate::i18n::t("error.audio.no-default-output"),
                     )
                 })
         })?

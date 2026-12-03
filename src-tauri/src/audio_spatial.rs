@@ -369,9 +369,11 @@ impl PolicySpatialClient {
             if !desc.is_null() {
                 CoTaskMemFree(Some(desc as *const c_void));
             }
-            return Err(format!(
-                "读取空间音效状态失败（hr={:#010x}），设备可能不支持",
-                hr as u32
+            // ✓ 句子走 `error.spatial.read-failed`，载荷只留 hr 十六进制（语言中立值）：
+            //   本函数是命令 `Err(String)` 通道的源头，裸中文句子会绕过语言包上屏。
+            return Err(i18n::tf(
+                "error.spatial.read-failed",
+                &[("detail", &format!("{:#010x}", hr as u32))],
             ));
         }
         let mut state = [0u8; SPATIAL_STATE_LEN];
