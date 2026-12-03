@@ -15,6 +15,9 @@
  * 保证：登记表里的每个 (文件, 锚点) 仍在、该处 `✗`/`✓` 数量没减少、
  *         全仓总数不低于 FLOOR、`§` 指针能解析到真实章节、
  *         注释里没有白名单外符号（仅 ✓/✗/⚠/↔）/ 变体选择符 / 符号连用。
+ * ⚠ 前四条只看 `src-tauri/src` + `tools`（登记锚点靠 Rust 符号正则，前端文件没有
+ *    可用锚点）；只有**符号体检**多看 `src-tauri/dist` 的 `.js`/`.html`。
+ *    ⇒ 前端注释里删掉一条判据不会转红，「符号写错 / 用了 emoji」会。
  * ✗ **不保证**「留下的解释都是对的」—— 哪些解释值得留是判断题，只能靠评审。
  *    登记表文件头已写明这条边界，避免它被当成「注释已达标」的证明。
  *
@@ -25,23 +28,36 @@ import path from "node:path";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const REGISTRY = path.join(ROOT, "tools", "comment-invariants.txt");
-const SCAN_DIRS = ["src-tauri/src", "tools"];
 const MARKERS = ["✗", "✓"];
 const WIKI_DIR = path.resolve(ROOT, "..", "PeriTray.wiki");
+
+// ✓ 登记扫描与符号体检各用一套文件集。
+// ✗ 不得合并回单个 `SCAN_DIRS`：登记锚点靠下面的 Rust 符号正则，`.js`/`.html` 里
+//   一条都不命中 ⇒ 整文件只落一个 `<file>` 锚，「删一条判据」退化成「报一条文件级差异」。
+// 依据：断言⑤ 只依赖 `commentLines` + `GLYPH_WHITELIST`，与锚点无关，
+//   所以它能覆盖 `src-tauri/dist` 而登记表不能（i18n 这轮大量改前端注释，正需要它兜底）。
+// 位置：文件集口径只在这四个常量里，`--write` 与断言⑤ 都从它们派生。
+const REGISTRY_DIRS = ["src-tauri/src", "tools"];
+const REGISTRY_EXTS = [".rs", ".mjs"];
+const SYMBOL_DIRS = [...REGISTRY_DIRS, "src-tauri/dist"];
+const SYMBOL_EXTS = [...REGISTRY_EXTS, ".js", ".html"];
 
 const MOD_RE = /^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z0-9_]+)/;
 const FN_RE = /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+|static\s+)?fn\s+([A-Za-z0-9_]+)/;
 const CONST_RE = /^\s*(?:pub\s+)?(?:const|static)\s+([A-Z][A-Z0-9_]*)\s*:/;
 const IMPL_RE = /^\s*impl\s/;
-const COMMENT_RE = /^\s*(\/\/|\/\*|\*)/;
+// ✓ 注释行的识别口径：`//` / `/*` / 块注释续行 `*` / HTML 注释 `<!--` `-->`。
+//   漏了 HTML 那两条，`dist/*.html` 里整段 `<!-- … -->` 判据就扫不到（静默放行）；
+//   ⚠ 与 `.rs` 一样是**行首**口径：行尾追加注释与多行块注释的中间行一律不在范围内。
+const COMMENT_RE = /^\s*(\/\/|\/\*|\*|<!--|-->)/;
 
-function eachFile(dir, out = []) {
+function eachFile(dir, exts, out = []) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, e.name);
     if (e.isDirectory()) {
       if (e.name === "target" || e.name === "node_modules") continue;
-      eachFile(p, out);
-    } else if (e.name.endsWith(".rs") || e.name.endsWith(".mjs")) {
+      eachFile(p, exts, out);
+    } else if (exts.some((x) => e.name.endsWith(x))) {
       out.push(p);
     }
   }
@@ -76,20 +92,30 @@ function scanFile(abs) {
   return { rel, marks, commentLines };
 }
 
-// ── 扫全仓 ──
-const scanned = new Map();
-let total = 0;
-for (const dir of SCAN_DIRS) {
-  const abs = path.join(ROOT, dir);
-  if (!fs.existsSync(abs)) continue;
-  for (const f of eachFile(abs)) {
-    const r = scanFile(f);
-    scanned.set(r.rel, r);
-    for (const byMark of r.marks.values()) {
-      for (const n of byMark.values()) total += n;
+function scanSet(dirs, exts, into) {
+  for (const dir of dirs) {
+    const abs = path.join(ROOT, dir);
+    if (!fs.existsSync(abs)) continue;
+    for (const f of eachFile(abs, exts)) {
+      const r = scanFile(f);
+      // 两套文件集有重叠（`tools` 同时属于两边）：重叠文件复用同一份记录，不重扫。
+      if (!into.has(r.rel)) into.set(r.rel, r);
     }
   }
+  return into;
 }
+
+// ── 扫全仓 ──
+// 登记表与 FLOOR 只认 `scanned`（`REGISTRY_DIRS` 口径），
+// 断言⑤ 走 `symbolScanned`（多看得见 `src-tauri/dist`）。
+const scanned = scanSet(REGISTRY_DIRS, REGISTRY_EXTS, new Map());
+let total = 0;
+for (const rec of scanned.values()) {
+  for (const byMark of rec.marks.values()) {
+    for (const n of byMark.values()) total += n;
+  }
+}
+const symbolScanned = scanSet(SYMBOL_DIRS, SYMBOL_EXTS, new Map(scanned));
 
 
 // ── --write：用当前扫描结果重写登记表（**唯一来源**，避免两套扫描逻辑漂移）──
@@ -223,9 +249,11 @@ if (fs.existsSync(WIKI_DIR)) {
 //   变体选择符 U+FE0F 也拦——带 VS16 的 ⚠ 是 emoji 呈现，裸字符是唯一合规形态。
 //   同一符号双写、或 ✓ 与 ✗ 同行混排（含仅隔空格的形态）一律拦：登记表按
 //   「含符号的注释行」计数，双写与同行多符号会让计数与实际判据数脱节。
+// ✓ 本条走 `SYMBOL_DIRS` 口径（含 `src-tauri/dist` 的 `.js`/`.html`）——它与锚点无关，
+//   多覆盖一处只会多报，不会像登记表那样把粒度稀释成 `<file>`。
 const GLYPH_WHITELIST = new Set([0x2713, 0x2717, 0x26a0, 0x2194]);
 const STACK_RE = /✓\s*✓|✗\s*✗|⚠\s*⚠|✗\s*✓|✓\s*✗/;
-for (const rec of scanned.values()) {
+for (const rec of symbolScanned.values()) {
   for (const { no, text } of rec.commentLines) {
     let reported = false;
     for (const ch of text) {
@@ -251,6 +279,13 @@ for (const rec of scanned.values()) {
 console.log(
   `[check-comment-invariants] 登记 ${entries.length} 个锚条目；` +
     `全仓 ${MARKERS.join("+")} = ${total}（下界 ${floor}）`,
+);
+// ✓ 报告必须打出 dist 的命中数：「扩了却没扫到」与「扫了但零命中」都只能靠这行数字区分。
+const distRecs = [...symbolScanned.values()].filter((r) => r.rel.startsWith("src-tauri/dist/"));
+const distLines = distRecs.reduce((n, r) => n + r.commentLines.length, 0);
+console.log(
+  `[check-comment-invariants] 符号体检 ${symbolScanned.size} 个文件` +
+    `（dist ${distRecs.length} 个 / ${distLines} 条注释行）`,
 );
 for (const s of info) console.log(`[check-comment-invariants] ${s}`);
 if (problems.length) {
