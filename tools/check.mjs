@@ -619,8 +619,10 @@ for (const f of fs.readdirSync(path.join(DIST, "scripts"))) {
 //   已加承重注释不变量闸门，`.git/hooks/pre-commit` 仍是旧版，
 //   于是「只改注释」的提交**不受任何闸门约束**，而 `AGENTS.md` 当时并无任何提示。
 //
-// ⚠ 只在**钩子已安装**时报错：没装钩子的人（CI、只读 clone）不该被这条拦住，
-//   所以缺失即跳过；落后才转红，并直接给出修复命令。
+// ⚠ 「钩子与模板一致」这条只在**钩子已安装**时报错：没装钩子的人（CI、只读 clone）不该
+//   被它拦住，所以缺失即跳过；落后才转红，并直接给出修复命令。
+// ✓ 下面的**触发路径**断言与钩子在否无关，✗ 不得理解成「没装钩子就整类跳过」：实测
+//   把 `.git/hooks/pre-commit` 移走、只改坏模板，该类照样转红。
 // ✓ 同一条还钉**模板自己的触发路径**必须含 `src-tauri/dist`：`tools/pre-commit` 无后缀
 //   ⇒ 不进登记表也不进符号体检，把 `src-tauri/dist` 从触发行删掉时两道闸都照样绿
 //   （钩子与模板同步改，第 9 类比的是二者一致，不是内容对错）。
@@ -638,23 +640,35 @@ for (const f of fs.readdirSync(path.join(DIST, "scripts"))) {
   }
   if (fs.existsSync(tmpl)) {
     const lines = read(tmpl).split(/\r?\n/);
-    const at = lines.findIndex((l) => /node\s+tools\/check-comment-invariants\.mjs/.test(l));
-    let trigger = null;
-    // 只回看紧邻的几行：越过窗口就当「没找到」，✗ 不得一路回跳到别的 `if` 上
-    //（模板里有两条同形态的触发行，误配会报出与真实缺陷无关的缺项）
-    for (let i = at - 1; i >= 0 && i >= at - 6 && trigger === null; i--) {
-      const m = lines[i].match(/^\s*if git diff --cached --name-only\s+--\s+(.+?)\s*\|\s*grep/);
-      if (m) trigger = m[1];
-    }
-    const missing = ["src-tauri/src", "src-tauri/dist", "tools"].filter(
-      (p) => !trigger || !trigger.split(/\s+/).includes(p),
-    );
-    if (at < 0 || missing.length) {
+    // ✓ 模板里**每一条**执行该闸门的 `if` 都要核，✗ 不得用「第一条提及」代表全部：
+    //   再加一条路径不完整的调用、或让上方注释先提一次这个名字，都能把检查锚到别处去
+    //   （实测两发注入都 exit=0）。行首 `#` 的是文档提及、不是执行点，跳过。
+    const cmds = lines
+      .map((l, i) => [i, l])
+      .filter(([, l]) => /node\s+tools\/check-comment-invariants\.mjs/.test(l) && !/^\s*#/.test(l));
+    if (!cmds.length) {
       errors.push(
-        `tools/pre-commit 里承重注释闸门的触发路径不完整（实得 ${JSON.stringify(trigger)}）：\n` +
-          `    缺 ${missing.map((m) => `\`${m}\``).join(" / ")} ⇒ 该路径下的纯改动提交不会跑\n` +
-          `    check-comment-invariants，dist 的注释符号体检形同虚设。`,
+        "tools/pre-commit 里没有任何执行 `check-comment-invariants` 的行 ⇒ 承重注释闸门不会跑",
       );
+    }
+    for (const [idx] of cmds) {
+      let trigger = null;
+      // 只回看紧邻的 6 行：越过窗口就当「没找到」，✗ 不得一路回跳到别的 `if` 上
+      //（模板里有两条同形态的触发行，误配会报出与真实缺陷无关的缺项）
+      for (let i = idx - 1; i >= 0 && i >= idx - 6 && trigger === null; i--) {
+        const m = lines[i].match(/^\s*if git diff --cached --name-only\s+--\s+(.+?)\s*\|\s*grep/);
+        if (m) trigger = m[1];
+      }
+      const missing = ["src-tauri/src", "src-tauri/dist", "tools"].filter(
+        (p) => !trigger || !trigger.split(/\s+/).includes(p),
+      );
+      if (missing.length) {
+        errors.push(
+          `tools/pre-commit 第 ${idx + 1} 行的承重注释闸门触发路径不完整（实得 ${JSON.stringify(trigger)}）：\n` +
+            `    缺 ${missing.map((m) => `\`${m}\``).join(" / ")} ⇒ 该路径下的纯改动提交不会跑\n` +
+            `    check-comment-invariants，dist 的注释符号体检形同虚设。`,
+        );
+      }
     }
   }
 }
