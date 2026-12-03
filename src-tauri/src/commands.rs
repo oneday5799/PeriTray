@@ -538,6 +538,12 @@ pub fn set_device_info(
         conn_kind
     );
     config::with_config_mut(|c| {
+        // ✓ 三枚返回值只表示「覆盖表这次有没有变」，丢弃它属 AGENTS 允许的
+        //   「无状态后果」：它不是一条失败通道，落盘与它无关。
+        // 依据：`with_config_mut` 出锁后无条件把配置快照交给写线程
+        //   （`finalize_before_persist` 每次都要快照），bool 的唯一消费者是
+        //   `config.rs` 里钉幂等性的那几个单测。
+        // 位置：`config::apply_device_rename` / `apply_device_type` / `apply_conn_kind`。
         config::apply_device_rename(c, &original, &new_name);
         config::apply_device_type(c, &device_key, &device_type);
         config::apply_conn_kind(c, &device_key, &conn_kind);
