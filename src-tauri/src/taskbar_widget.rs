@@ -3996,7 +3996,7 @@ enum RowContent {
     ///   同理 `None` / 无端点时排位让给连接类型 ⇒ `"N/A"` 到不了这里）
     Volume(String),
     /// 连接类型：widget 画 `BT`/`2.4G`/`N/A`（语言中立），tooltip 画连接词条
-    ///   （`taskbar.conn.*` / `common.unknown`，`2.4G` 除外）
+    ///   （`enum.conn-kind.*` / `common.unknown`，`2.4G` 除外）
     ///   （派生判据 → `device_identity::ConnKind`）
     Conn(crate::device_identity::ConnKind),
 }
@@ -4044,9 +4044,9 @@ fn item_row_texts(it: &WidgetItem, fine_adjust: bool) -> (String, String) {
 }
 
 /// 单排 → widget 显示词：连接类型 = `BT`/`2.4G`/`USB`/`N/A`（语言中立），空排 = 空串。
-/// ✗ 用户指定 `Wired` 在**这里**显示 `USB`（用户点名）；tooltip 走 `taskbar.conn.wired` 词条，
-///   别跟着把徽章改成词条。弹窗卡片仍在前端 `popup-devices.js` 的 `CONN_TAG_OVERRIDES`，
-///   尚未进包（暂显「有线」）。
+/// ✗ 用户指定 `Wired` 在**这里**显示 `USB`（用户点名）；tooltip 走 `enum.conn-kind.wired` 词条，
+///   别跟着把徽章改成词条。弹窗卡片的连接标签同走 `enum.conn-kind.*`（前端唯一入口是
+///   `common.js` 的 `enumLabel`，`CONN_TAG_OVERRIDES` 只剩配色）。
 #[cfg(target_os = "windows")]
 fn row_widget_text(c: RowContent) -> String {
     match c {
@@ -4064,7 +4064,7 @@ fn row_widget_text(c: RowContent) -> String {
 
 /// 单排 → tooltip 信息行的**带标签**段（设备名下方的信息行）。
 ///
-/// ✓ 标签与连接词条一律取语言包：`taskbar.tip.*` + `taskbar.conn.*` /
+/// ✓ 标签与连接词条一律取语言包：`taskbar.tip.*` + `enum.conn-kind.*` /
 ///   `common.unknown`，`2.4G` 语言中立直出。✓ 证据全无的连接类型显示**未知词条**
 ///   （tooltip 专用口径，与 widget 徽章的 `N/A` 有意不同，✗ 别统一）。
 ///   ✓ 电量/音量的 `N/A` **到不了**这里：值缺失时排位由连接类型占
@@ -4080,10 +4080,10 @@ fn row_tooltip_text(c: RowContent) -> Option<String> {
         RowContent::Conn(k) => {
             let conn = match k {
                 crate::device_identity::ConnKind::Bluetooth => {
-                    crate::i18n::t("taskbar.conn.bluetooth")
+                    crate::i18n::t("enum.conn-kind.bluetooth")
                 }
                 crate::device_identity::ConnKind::Wireless24g => "2.4G".to_string(),
-                crate::device_identity::ConnKind::Wired => crate::i18n::t("taskbar.conn.wired"),
+                crate::device_identity::ConnKind::Wired => crate::i18n::t("enum.conn-kind.wired"),
                 crate::device_identity::ConnKind::Unknown => crate::i18n::t("common.unknown"),
             };
             Some(crate::i18n::tf("taskbar.tip.conn", &[("conn", &conn)]))
@@ -10094,7 +10094,10 @@ mod tests {
         let it = conn_item(crate::device_identity::ConnKind::Bluetooth, None, Some(0.4));
         assert_eq!(
             tooltip_item_text(&it, false),
-            line2(&[vol("40%"), conn(&crate::i18n::t("taskbar.conn.bluetooth"))]),
+            line2(&[
+                vol("40%"),
+                conn(&crate::i18n::t("enum.conn-kind.bluetooth"))
+            ]),
         );
         // 缺音量（无端点）：电量 + 2.4G（语言中立直出）
         let it = conn_item(
@@ -10129,7 +10132,7 @@ mod tests {
             tooltip_item_text(&it, false),
             line2(&[
                 vol(&crate::i18n::t("taskbar.vol.muted")),
-                conn(&crate::i18n::t("taskbar.conn.bluetooth")),
+                conn(&crate::i18n::t("enum.conn-kind.bluetooth")),
             ])
         );
     }

@@ -32,7 +32,7 @@ function renderAudioDeviceGroups(audioDevices) {
     emptyItem.className = "card-item";
     const emptyName = document.createElement("div");
     emptyName.className = "card-item-name card-item-name--empty";
-    emptyName.textContent = "没有检测到音频设备";
+    emptyName.textContent = t("settings.audio.device-list.empty");
     emptyItem.appendChild(emptyName);
     container.appendChild(emptyItem);
     if (arrow) arrow.classList.remove("expanded");
@@ -50,7 +50,7 @@ function renderAudioDeviceGroups(audioDevices) {
     if (dev.is_default) {
       const badge = document.createElement("span");
       badge.style.cssText = "font-size:12px;color:#0078d7;margin-left:6px";
-      badge.textContent = "(默认)";
+      badge.textContent = t("common.badge.default");
       nameEl.appendChild(badge);
     }
 
@@ -154,7 +154,7 @@ function initForceMuteSettings() {
 
     createCheckableMenu({
       anchor: btn,
-      emptyText: "没有可用的音频设备",
+      emptyText: t("settings.audio.force-mute.empty"),
       items: audioDevices
         .filter(dev => !hidden.includes(dev.name))
         .map(dev => ({
@@ -433,21 +433,21 @@ async function loadA2dpDevices({ refreshDevices = false } = {}) {
 
 function renderA2dpError(items, text) {
   items.innerHTML = "";
-  appendA2dpEmptyRow(items, "蓝牙音频接收状态拉取失败：" + text);
+  appendA2dpEmptyRow(items, tf("settings.device.a2dp.status-failed", { detail: text }));
 }
 
 function renderA2dpDevices(items, status, devices) {
   items.innerHTML = "";
 
   if (!status.supported) {
-    appendA2dpEmptyRow(items, "此系统版本不支持蓝牙音频接收（需 Windows 10 2004+）");
+    appendA2dpEmptyRow(items, t("settings.device.a2dp.unsupported"));
     return;
   }
 
   if (status.hint) appendA2dpHintRow(items, status.hint);
 
   if (devices.length === 0) {
-    appendA2dpEmptyRow(items, "未发现可接收音频的蓝牙设备，请先在系统蓝牙设置中配对手机");
+    appendA2dpEmptyRow(items, t("settings.device.a2dp.no-devices"));
   } else {
     for (const dev of devices) {
       appendA2dpDeviceRow(items, status, dev);
@@ -488,8 +488,10 @@ function appendA2dpDeviceRow(items, status, dev) {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "connect-btn";
-  // 措辞判据见 popup-devices.js syncActionsEl（与 popup 设备 tab 的 A2DP 按钮两处一致）
-  btn.textContent = isActiveTarget ? "关闭" : "开启";
+  // 措辞判据见 popup-devices.js syncActionsEl（与 popup 设备 tab 的 A2DP 按钮两处一致）；
+  // ✓ 词条唯一口径 = `common.toggle.off` / `common.toggle.on`，✗ 不得在本页另造近义键
+  //   （防线 = tools/local/verify-enum-i18n.mjs 的双源比对，注释本身拦不住改一处漏一处）。
+  btn.textContent = isActiveTarget ? t("common.toggle.off") : t("common.toggle.on");
   btn.addEventListener("click", async () => {
     btn.disabled = true;
     btn.classList.add("btn-loading");
@@ -523,16 +525,16 @@ function appendA2dpActionRow(items) {
   const refreshBtn = document.createElement("button");
   refreshBtn.type = "button";
   refreshBtn.className = "add-device-btn";
-  refreshBtn.textContent = "刷新设备";
+  refreshBtn.textContent = t("settings.device.a2dp.refresh");
   refreshBtn.addEventListener("click", () => loadA2dpDevices({ refreshDevices: true }));
   controls.appendChild(refreshBtn);
 
   const settingsBtn = document.createElement("button");
   settingsBtn.type = "button";
   settingsBtn.className = "add-device-btn";
-  settingsBtn.textContent = "打开蓝牙设置";
+  settingsBtn.textContent = t("settings.device.a2dp.open-settings");
   settingsBtn.addEventListener("click", () => invoke("open_bt_settings"));
   controls.appendChild(settingsBtn);
 
-  appendA2dpRow(items, { text: "配对新设备后点「刷新设备」更新列表", muted: true }, controls);
+  appendA2dpRow(items, { text: t("settings.device.a2dp.pair-hint"), muted: true }, controls);
 }

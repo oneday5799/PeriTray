@@ -3,19 +3,19 @@
 # ✗ 手改数字一律无效：复跑全量校验时实际条数与表内任何方向不一致都会转红。
 #   翻译落地后跑 `node tools/check-i18n.mjs --budget-write` 收紧（后续翻译的棘轮方向只降不升）。
 src-tauri/dist/popup.html	12
-src-tauri/dist/scripts/common.js	44
+src-tauri/dist/scripts/common.js	23
 src-tauri/dist/scripts/i18n.js	0
 src-tauri/dist/scripts/popup-audio.js	32
-src-tauri/dist/scripts/popup-devices.js	44
+src-tauri/dist/scripts/popup-devices.js	41
 src-tauri/dist/scripts/popup.js	6
 src-tauri/dist/scripts/settings-about.js	0
-src-tauri/dist/scripts/settings-audio.js	11
-src-tauri/dist/scripts/settings-devices.js	16
+src-tauri/dist/scripts/settings-audio.js	0
+src-tauri/dist/scripts/settings-devices.js	0
 src-tauri/dist/scripts/settings-general.js	0
 src-tauri/dist/scripts/settings-shortcut.js	8
 src-tauri/dist/scripts/settings-taskbar.js	14
 src-tauri/dist/scripts/settings.js	1
-src-tauri/dist/settings.html	73
+src-tauri/dist/settings.html	37
 src-tauri/dist/styles/base.css	0
 src-tauri/dist/styles/popup.css	0
 src-tauri/dist/styles/settings.css	0

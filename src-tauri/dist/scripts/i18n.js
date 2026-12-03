@@ -56,11 +56,16 @@ function i18nReady() {
 //   ✗ 不是冗余、不得删——删文本首帧塌成空节点，删 aria-label 首帧按钮就没有可访问名。
 // ✓ 静态值只是首帧与取包失败时的兜底，语言包仍是译文的唯一权威来源：applyI18n() 无条件
 //   覆写它，口径见 tools/check-i18n.mjs 判据 6 的「首帧占位」豁免。
+// ✓ `data-i18n-tip` 走的是第四条通道「改属性而不改文本」：`[data-tip]` 的提示串由
+//   settings.js 在 pointerenter 时读 `el.dataset.tip`，而宿主元素的文本是「?」字形，
+//   ✗ 不能套 `data-i18n`（那会把「?」整棵子树覆写成词条）。✓ 与另两条属性通道同形，
+//   键名仍由判据 5 的 `data-i18n*` 模式在册校验。
 function applyI18n(root = document) {
   if (!I18N.loaded) return 0;
   let n = 0;
   root.querySelectorAll("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); n++; });
   root.querySelectorAll("[data-i18n-placeholder]").forEach((el) => { el.placeholder = t(el.dataset.i18nPlaceholder); n++; });
   root.querySelectorAll("[data-i18n-aria-label]").forEach((el) => { el.setAttribute("aria-label", t(el.dataset.i18nAriaLabel)); n++; });
+  root.querySelectorAll("[data-i18n-tip]").forEach((el) => { el.dataset.tip = t(el.dataset.i18nTip); n++; });
   return n;
 }

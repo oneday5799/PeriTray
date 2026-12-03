@@ -6,7 +6,8 @@
  *       loadA2dpSnapshot()（a2dp-changed 订阅内部调用）；
  *       快照水合与 24g-battery-updated/devices-changed/a2dp-changed 推送订阅（静默重拉）
  * 依赖：common.js（getInvoke/onTauriEvent/CATEGORIES/getDisplayName/showToast/registerContextMenu/
- *       clampMenuPosition/hideAllContextMenus/showDeviceInfoDialog/createSubmenuShell/reconcileCards）
+ *       clampMenuPosition/hideAllContextMenus/showDeviceInfoDialog/createSubmenuShell/reconcileCards/
+ *       enumLabel）
  */
 let allDevices = [];
 let hiddenDevices = [];
@@ -16,11 +17,13 @@ let deviceNames = {};
 // types 仅用于对话框预填
 let deviceTypes = {};
 let deviceConnKinds = {};
-// 连接覆盖枚举串 → 卡片标签（文案/配色）；wired 无专属配色，落 .card-tag 默认灰
+// 连接覆盖枚举串 → 卡片配色；wired 无专属配色，落 .card-tag 默认灰
+// ✓ 表里只存 `cls`，✗ 不得再存文案：显示名的唯一口径是 common.js 的 `enumLabel`
+//   （历史上本表与「修改信息」下拉各存一份，已分叉；防线见 tools/local/verify-enum-i18n.mjs）。
 const CONN_TAG_OVERRIDES = {
-  wired: { text: "有线", cls: "" },
-  bluetooth: { text: "蓝牙", cls: "bluetooth" },
-  wireless_24g: { text: "2.4G", cls: "wireless" },
+  wired: { cls: "" },
+  bluetooth: { cls: "bluetooth" },
+  wireless_24g: { cls: "wireless" },
 };
 let deviceGroups = {};
 let useSystemBt = false;
@@ -259,21 +262,22 @@ function fillStatusRow(row, dev) {
   // 连接标签：「修改信息」的覆盖（按身份键）优先于 is_bluetooth / is_wireless_24g
   // 自动标志 —— 覆盖存在即显示覆盖值，连「无标签」也能被覆盖成有标签（反之亦然）。
   // ✗ 键取后端下发的 device_key，前端不自己推身份键。
-  const connOverride = CONN_TAG_OVERRIDES[deviceConnKinds[dev.device_key]];
+  const connOverrideKey = deviceConnKinds[dev.device_key];
+  const connOverride = CONN_TAG_OVERRIDES[connOverrideKey];
   if (connOverride) {
     const tagEl = document.createElement("div");
     tagEl.className = `card-tag ${connOverride.cls}`.trimEnd();
-    tagEl.textContent = connOverride.text;
+    tagEl.textContent = enumLabel("conn-kind", connOverrideKey);
     row.appendChild(tagEl);
   } else if (dev.is_bluetooth) {
     const tagEl = document.createElement("div");
     tagEl.className = "card-tag bluetooth";
-    tagEl.textContent = "蓝牙";
+    tagEl.textContent = enumLabel("conn-kind", "bluetooth");
     row.appendChild(tagEl);
   } else if (dev.is_wireless_24g) {
     const tagEl = document.createElement("div");
     tagEl.className = "card-tag wireless";
-    tagEl.textContent = "2.4G";
+    tagEl.textContent = enumLabel("conn-kind", "wireless_24g");
     row.appendChild(tagEl);
   }
 
@@ -554,7 +558,7 @@ function renderDevices() {
     if (hiddenGroups.includes(cat.key)) continue;
     const devs = groups[cat.key];
     if (!devs || devs.length === 0) continue;
-    layout.push({ id: cat.key, label: cat.label, devs });
+    layout.push({ id: cat.key, label: t(cat.labelKey), devs });
   }
 
   if (layout.length === 0) {
@@ -727,7 +731,7 @@ function showContextMenu(x, y, dev) {
 
   const shell = createSubmenuShell(menu, "更改分组", positionGroupSubmenu);
   for (const cat of CATEGORIES) {
-    shell.addItem(cat.label, cat.key === currentGroup, () => applyGroup(cat.key));
+    shell.addItem(t(cat.labelKey), cat.key === currentGroup, () => applyGroup(cat.key));
   }
   shell.finish();
 

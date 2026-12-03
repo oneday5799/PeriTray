@@ -54,12 +54,13 @@ function renderGroups() {
 
     const title = document.createElement("div");
     title.className = "card-title";
-    title.textContent = group.label;
+    // ✓ 分组名/副标题在渲染点现取（表里只存键）：判据见 common.js 的 CATEGORIES
+    title.textContent = t(group.labelKey);
     left.appendChild(title);
 
     const subtitle = document.createElement("div");
     subtitle.className = "card-desc";
-    subtitle.textContent = group.subtitle;
+    subtitle.textContent = t(group.subtitleKey);
     left.appendChild(subtitle);
 
     card.appendChild(left);
@@ -285,12 +286,12 @@ async function renderLowBatteryContent() {
   deviceRow.className = "card-item";
   const deviceLabel = document.createElement("div");
   deviceLabel.className = "card-item-name";
-  deviceLabel.textContent = "通知设备";
+  deviceLabel.textContent = t("settings.device.low-battery.devices");
   const deviceActions = document.createElement("div");
   deviceActions.className = "card-item-controls";
   const selectBtn = document.createElement("button");
   selectBtn.className = "add-device-btn";
-  selectBtn.textContent = "选择设备";
+  selectBtn.textContent = t("common.select-devices");
   deviceActions.appendChild(selectBtn);
   deviceRow.appendChild(deviceLabel);
   deviceRow.appendChild(deviceActions);
@@ -312,7 +313,7 @@ async function renderLowBatteryContent() {
 
     createCheckableMenu({
       anchor: selectBtn,
-      emptyText: "没有无线设备",
+      emptyText: t("settings.device.low-battery.empty"),
       items: wireless.map(dev => ({
         key: dev.name,
         // ⚠ 传**原名**即可：`fmtDevName` 内部已经做了别名查找 + 简化。
@@ -342,7 +343,7 @@ async function renderLowBatteryContent() {
   thresholdRow.className = "card-item";
   const thresholdLabel = document.createElement("div");
   thresholdLabel.className = "card-item-name";
-  thresholdLabel.textContent = "电量阈值";
+  thresholdLabel.textContent = t("settings.device.low-battery.threshold");
   const thresholdActions = document.createElement("div");
   thresholdActions.className = "card-item-controls";
   const thresholdInput = document.createElement("input");
@@ -361,12 +362,12 @@ async function renderLowBatteryContent() {
     const parts = raw.split(",").map(s => s.trim()).filter(s => s !== "");
 
     if (parts.length === 0) {
-      showToast("请输入至少一个阈值", null, true);
+      showToast(t("settings.device.low-battery.err-empty"), null, true);
       resetThreshold();
       return;
     }
     if (parts.length > 5) {
-      showToast("最多5个阈值", null, true);
+      showToast(t("settings.device.low-battery.err-too-many"), null, true);
       resetThreshold();
       return;
     }
@@ -375,25 +376,25 @@ async function renderLowBatteryContent() {
 
     const nanIdx = nums.findIndex(n => isNaN(n));
     if (nanIdx >= 0) {
-      showToast(`含有非数字："${parts[nanIdx]}"`, null, true);
+      showToast(tf("settings.device.low-battery.err-threshold-text", { value: parts[nanIdx] }), null, true);
       resetThreshold();
       return;
     }
     const floatIdx = nums.findIndex(n => !Number.isInteger(n));
     if (floatIdx >= 0) {
-      showToast(`须为整数：${nums[floatIdx]}`, null, true);
+      showToast(tf("settings.device.low-battery.err-threshold-float", { value: nums[floatIdx] }), null, true);
       resetThreshold();
       return;
     }
     const outIdx = nums.findIndex(n => n < 0 || n > 100);
     if (outIdx >= 0) {
-      showToast(`超出范围(0-100)：${nums[outIdx]}`, null, true);
+      showToast(tf("settings.device.low-battery.err-threshold-range", { value: nums[outIdx] }), null, true);
       resetThreshold();
       return;
     }
     if (new Set(nums).size !== nums.length) {
       const dup = nums.find((n, i) => nums.indexOf(n) !== i);
-      showToast(`有重复值：${dup}`, null, true);
+      showToast(tf("settings.device.low-battery.err-threshold-dup", { value: dup }), null, true);
       resetThreshold();
       return;
     }
@@ -413,7 +414,7 @@ async function renderLowBatteryContent() {
   refreshRow.className = "card-item";
   const refreshLabel = document.createElement("div");
   refreshLabel.className = "card-item-name";
-  refreshLabel.textContent = "刷新间隔";
+  refreshLabel.textContent = t("settings.device.low-battery.interval");
   const refreshActions = document.createElement("div");
   refreshActions.className = "card-item-controls";
   const refreshWrap = document.createElement("div");
@@ -427,7 +428,7 @@ async function renderLowBatteryContent() {
   refreshInput.style.paddingRight = "32px";
   refreshInput.value = String(config.low_battery_refresh_secs || 10);
   const suffix = document.createElement("span");
-  suffix.textContent = "秒";
+  suffix.textContent = t("common.unit.seconds");
   suffix.style.position = "absolute";
   suffix.style.right = "8px";
   suffix.style.fontSize = "13px";
@@ -444,23 +445,23 @@ async function renderLowBatteryContent() {
   refreshInput.addEventListener("blur", () => {
     const raw = refreshInput.value.trim();
     if (raw === "") {
-      showToast("请输入刷新间隔", null, true);
+      showToast(t("settings.device.low-battery.err-interval-empty"), null, true);
       resetRefresh();
       return;
     }
     const n = Number(raw);
     if (isNaN(n)) {
-      showToast("须为数字", null, true);
+      showToast(t("settings.device.low-battery.err-interval-number"), null, true);
       resetRefresh();
       return;
     }
     if (!Number.isInteger(n)) {
-      showToast("须为整数", null, true);
+      showToast(t("settings.device.low-battery.err-interval-integer"), null, true);
       resetRefresh();
       return;
     }
     if (n < 10 || n > 3600) {
-      showToast("须为10-3600的整数", null, true);
+      showToast(t("settings.device.low-battery.err-interval-range"), null, true);
       resetRefresh();
       return;
     }

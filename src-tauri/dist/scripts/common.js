@@ -2,8 +2,8 @@
  *            右键菜单族（默认菜单屏蔽/注册/钳位/关闭/子菜单外壳 createSubmenuShell/勾选图标 createCheckIcon）/
  *            设备显示名解析（simplifyDeviceName/lookupDeviceAlias/formatDeviceName/getDisplayName）/
  *            对话框与 toast/快捷键录制器（码表为本文件内部实现细节，不对外）/
- *            共享数据（CATEGORIES 设备分类/A2DP_ACTIVE_STATES Sink 占用态）
- * 加载序 2/N（i18n.js 之后）· 提供：window 全局 API —— CATEGORIES/A2DP_ACTIVE_STATES/initTheme/applyThemeMode/applyMaterialMode/
+ *            共享数据（CATEGORIES 设备分类/A2DP_ACTIVE_STATES Sink 占用态/enumLabel 枚举显示名）
+ * 加载序 2/N（i18n.js 之后）· 提供：window 全局 API —— CATEGORIES/A2DP_ACTIVE_STATES/enumLabel/initTheme/applyThemeMode/applyMaterialMode/
  *             getInvoke/getDisplayName/simplifyDeviceName/lookupDeviceAlias/formatDeviceName/
  *             attachTooltip/
  *             attachSessionTooltip/showSessionTip/hideSessionTip/reconcileCards/registerContextMenu/
@@ -49,13 +49,32 @@ function onTauriEvent(name, handler) {
   return true;
 }
 
+// 设备分组元数据：`key` 是后端下发的分组标识（`device_groups` / `dev.dt`，PascalCase），
+// `icon` 是运行时字符（产品文本，不进包）。
+// ✓ 表里只存**词条键**，显示名一律在渲染点现取（`t(cat.labelKey)`）：本表在脚本顶层求值，
+//   那时 `i18nLoad()` 的取包往返还没回来，存死字符串首帧只能是键名、且切语言不刷新。
+//   位置：消费点 = popup-devices.js（分组标题 / 更改分组子菜单）+ settings-devices.js（分组卡）。
 window.CATEGORIES = [
-  { key: "Audio", label: "音频设备", subtitle: "扬声器、耳机等音频设备", icon: "🔊" },
-  { key: "Usb", label: "输入设备", subtitle: "键盘、鼠标等USB设备", icon: "⌨️" },
-  { key: "Battery", label: "电池", subtitle: "电池设备", icon: "🔋" },
-  { key: "Monitor", label: "显示器", subtitle: "显示器设备", icon: "🖥️" },
-  { key: "Other", label: "其他设备", subtitle: "未归类的设备", icon: "📦" },
+  { key: "Audio", labelKey: "enum.category.audio", subtitleKey: "enum.category.audio-desc", icon: "🔊" },
+  { key: "Usb", labelKey: "enum.category.usb", subtitleKey: "enum.category.usb-desc", icon: "⌨️" },
+  { key: "Battery", labelKey: "enum.category.battery", subtitleKey: "enum.category.battery-desc", icon: "🔋" },
+  { key: "Monitor", labelKey: "enum.category.monitor", subtitleKey: "enum.category.monitor-desc", icon: "🖥️" },
+  { key: "Other", labelKey: "enum.category.other", subtitleKey: "enum.category.other-desc", icon: "📦" },
 ];
+
+/// 枚举存储值 → 当前语言的显示名（设备类型 / 连接方式 / 分组的唯一入口）。
+/// ✓ 唯一实现点：「修改信息」对话框下拉、弹窗设备卡连接标签、任务栏 tooltip 共用这一份，
+///   ✗ 任何一页都不许再自带「键 → 中文」表（历史上对话框与卡片各一份、已分叉）。
+/// ✓ 键名文法 = `enum.<kind>.<config-key>`，与 `config::DEVICE_TYPES` / `CONN_KINDS` 对应；
+///   ✗ 空键不拼成 `enum.<kind>.`——空值项的显示名走 `common.default`。
+/// ⚠ 存储值到键名要过两步归一（`_`→`-`、转小写）：语言包键受 tools/check-i18n.mjs 的
+///   `KEY_RE` 约束（只允许小写字母 / 数字 / 连字符），而 `wireless_24g` 带下划线，
+///   逐字建键会被判据 1 拦下。归一只放在本函数，✗ 不得散到各调用点。
+///   防线：tools/local/verify-enum-i18n.mjs 拿 config.rs 的实际值现算键名再查双包。
+function enumLabel(kind, key) {
+  if (!key) return t("common.default");
+  return t(`enum.${kind}.${String(key).replace(/_/g, "-").toLowerCase()}`);
+}
 
 // A2DP Sink「占用中」状态集合：popup 设备卡（标签/按钮）与设置页设备行共用
 // 同一判据。✗ 物理只留这一份——两页各写一份必然漂移（审查实测已分叉）；
@@ -850,23 +869,32 @@ window.createComboBox = function ({ options, value, onChange }) {
 // 下拉选项与后端白名单（config::DEVICE_TYPES / CONN_KINDS）一一对应；
 // 空值 = 自动探测（后端把空值当清除键，恢复自动派生）。
 // ✗ 选项增删必须与后端两个常量数组同步，前端不单方面扩集合。
+// ✓ 表里只存**存储值**（顺序即下拉顺序），显示名在装配点走 `enumLabel` 现取——
+//   与设备卡连接标签同源；顶层存中文则是「首帧键名 + 切语言不刷新」双重失效，
+//   判据见上方 CATEGORIES。
 const DEVICE_TYPE_OPTIONS = [
-  ["", "默认"],
-  ["phone", "手机"],
-  ["tablet", "平板"],
-  ["headphones", "耳机"],
-  ["speaker", "音箱"],
-  ["gamepad", "手柄"],
-  ["keyboard", "键盘"],
-  ["mouse", "鼠标"],
+  "",
+  "phone",
+  "tablet",
+  "headphones",
+  "speaker",
+  "gamepad",
+  "keyboard",
+  "mouse",
 ];
 
 const CONN_KIND_OPTIONS = [
-  ["", "默认"],
-  ["wired", "有线"],
-  ["bluetooth", "蓝牙"],
-  ["wireless_24g", "2.4G"],
+  "",
+  "wired",
+  "bluetooth",
+  "wireless_24g",
 ];
+
+/// 存储值数组 → createComboBox 的 [值, 显示名] 配对（显示名按当前语言现算）。
+/// 位置：本文件唯一的下拉装配点（typeCombo / connCombo 共用）。
+function enumOptions(kind, values) {
+  return values.map((v) => [v, enumLabel(kind, v)]);
+}
 
 window.showDeviceInfoDialog = function ({
   deviceName,
@@ -884,8 +912,8 @@ window.showDeviceInfoDialog = function ({
   input.value = displayName;
   input.placeholder = "输入新名称";
 
-  const typeCombo = createComboBox({ options: DEVICE_TYPE_OPTIONS, value: deviceType || "" });
-  const connCombo = createComboBox({ options: CONN_KIND_OPTIONS, value: connKind || "" });
+  const typeCombo = createComboBox({ options: enumOptions("device-type", DEVICE_TYPE_OPTIONS), value: deviceType || "" });
+  const connCombo = createComboBox({ options: enumOptions("conn-kind", CONN_KIND_OPTIONS), value: connKind || "" });
 
   // 三行「标签 + 控件」复用 .card-item 行样式 —— 与设置页低电量通知·电量阈值
   // 行同一套类（同一视觉口径，不另写一套行样式）
