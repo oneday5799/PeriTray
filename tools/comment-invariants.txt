@@ -979,8 +979,8 @@ tools/check-comment-invariants.mjs	<file>	✗	10
 tools/check-i18n.mjs	<file>	✓	55
 tools/check-i18n.mjs	<file>	✗	15
 tools/check-rust-warnings.mjs	<file>	✗	1
-tools/check.mjs	<file>	✓	5
-tools/check.mjs	<file>	✗	3
+tools/check.mjs	<file>	✓	6
+tools/check.mjs	<file>	✗	5
 tools/generate-app-icons.mjs	<file>	✗	3
 tools/generate-widget-icons.mjs	<file>	✓	4
 tools/generate-widget-icons.mjs	<file>	✗	6
@@ -996,4 +996,4 @@ tools/strip-comment-narrative.mjs	<file>	✗	2
 tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✗	2
 
-# FLOOR	✗+✓ 总数下界	1750
+# FLOOR	✗+✓ 总数下界	1753

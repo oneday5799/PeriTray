@@ -3,7 +3,7 @@
  *
  * 运行：`node tools/check.mjs`（`.git/hooks/pre-commit` 与 CI 都会调用）
  *
- * ── 检查项（共 9 类）───────────────────────────────────────
+ * ── 检查项（共 10 类）──────────────────────────────────────
  * 1. HTML 引用 ↔ 磁盘文件双向一致（含孤立文件检测）+ 加载序窄断言
  *    （同页同时引用 `scripts/i18n.js` 与 `scripts/common.js` ⇒ i18n.js 必须在最前）
  * 2. 跨文件调用审计：被调用的标识符必有声明
@@ -19,6 +19,8 @@
  *    ——`Vec::new().as_ptr()` 是**悬垂的对齐哨兵**，空串会让进程**访问违例**闪退
  * 9. 已安装钩子与 `tools/pre-commit` 模板逐字一致（`.git/hooks/` 不随仓库走，
  *    装的是旧钩子 ⇒ 模板里新增的闸门一次都不会跑，且全绿收场）
+ * 10. 验收脚本不得按**用户可见文案**定位窗口（`tools/local/*.py` 的
+ *     `FindWindowW` / `FindWindowExW` 标题位若是字面量，必须在 Win32 类名白名单里）
  *
  * ── 已知无法覆盖的类别（P3-8，务必知情）─────────────────────
  * 本脚本只做**静态结构**检查。下面这些它一律看不见，改动后**必须人工回归**：
@@ -567,6 +569,50 @@ for (const f of fs.readdirSync(path.join(DIST, "scripts"))) {
         `    模板里新增的闸门（如承重注释不变量）在钩子里**不会执行**。\n` +
         `    修复：cp tools/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit`,
     );
+  }
+}
+
+// ── 第 10 类：验收脚本不得按用户可见文案定位窗口 ──────────────────────
+// ✓ 判据：`tools/local/*.py` 里 `FindWindowW(a, b)` 的标题位（第 2 参数）若是**字符串
+//   字面量**，必须落在 Win32 类名白名单里；`FindWindowExW(p, c, cls, title)` 的标题位
+//   是第 4 参数，同一条规则一起查。首参数写类名字面量一律合法。
+// 依据：这条缺陷在本仓真发生过——三个脚本用 `FindWindowW(None, "外设信息")` 取弹窗
+//   句柄，界面切到英文后拿到 0 句柄，判据不是「红」而是**静默跳过**。
+//   ✗ 光靠脚本注释拦不住下一次，故进闸门。
+// 位置：取值的唯一口径是 locales 包的 `popup.title`，判据全文写在
+//   `tools/local/` 里 `find_popup_window` 的 docstring（三处同口径）。
+{
+  // 本仓真实用到的窗口类名：资源管理器的主/副屏任务栏 + 本应用自绘的两个窗类。
+  const CLASS_OK = new Set([
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "PeriTrayTaskbarWidget",
+    "PeriTrayZOrderIntruder",
+  ]);
+  const CALL_RE = /\bFindWindow(?:Ex)?W\s*\(([^)]*)\)/g;
+  const LOCAL_DIR = path.join(ROOT, "tools", "local");
+  const isStrLit = (a) => /^["'].*["']$/.test(a.trim());
+  const unquote = (a) => a.trim().replace(/^["']|["']$/g, "");
+  if (fs.existsSync(LOCAL_DIR)) {
+    // ✗ 不得写死脚本清单：`tools/local` 的脚本随提交增删，只按后缀扫全目录。
+    for (const rel of fs.readdirSync(LOCAL_DIR).filter((f) => f.endsWith(".py")).sort()) {
+      const lines = read(path.join(LOCAL_DIR, rel)).split("\n");
+      lines.forEach((line, idx) => {
+        // 注释行里的示例文本不算调用（判据正文本身就要能引用这个坑）。
+        if (/^\s*#/.test(line)) return;
+        for (const m of line.matchAll(CALL_RE)) {
+          const args = m[1].split(",");
+          const title = m[0].includes("FindWindowExW") ? args[3] : args[1];
+          if (!isStrLit(title ?? "") || CLASS_OK.has(unquote(title))) continue;
+          errors.push(
+            `tools/local/${rel}:${idx + 1} 按用户可见文案定位窗口：` +
+              `\`${m[0].trim()}\`\n` +
+            `    界面语言一切换就拿到 0 句柄，判据被**静默跳过**（脚本全绿 ≠ 真测过）。\n` +
+            `    改按语言包取值，清单见 tools/local 里 find_popup_window 的判据。`,
+          );
+        }
+      });
+    }
   }
 }
 
