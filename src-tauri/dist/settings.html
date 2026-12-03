@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>设置 - 外设监控</title>
+  <title data-i18n="settings.title">设置 - 外设监控</title>
   <link rel="stylesheet" href="styles/base.css">
   <link rel="stylesheet" href="styles/settings.css">
 </head>
@@ -23,7 +23,7 @@
           <path d="M0 5h10"/>
         </svg>
       </button>
-      <button class="caption-btn" id="btn-titlebar-max" aria-label="最大化">
+      <button class="caption-btn" id="btn-titlebar-max" aria-label="最大化" data-i18n-aria-label="settings.btn.maximize">
         <svg class="icon-max" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1">
           <rect x="0.5" y="0.5" width="9" height="9"/>
         </svg>
@@ -34,7 +34,7 @@
           <rect x="0.5" y="3.5" width="6" height="6"/>
         </svg>
       </button>
-      <button class="caption-btn caption-btn--close" id="btn-titlebar-close" aria-label="关闭">
+      <button class="caption-btn caption-btn--close" id="btn-titlebar-close" aria-label="关闭" data-i18n-aria-label="common.close">
         <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1">
           <path d="M0 0l10 10M10 0L0 10"/>
         </svg>
@@ -69,7 +69,7 @@
             <circle cx="12" cy="12" r="3"/>
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
           </svg>
-          <span class="label">通用设置</span>
+          <span class="label" data-i18n="settings.nav.general">通用设置</span>
         </div>
           <div class="win-nav-item" data-tab="device" role="button" aria-selected="false" tabindex="-1">
             <svg class="win-nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -77,14 +77,17 @@
             <line x1="8" y1="21" x2="16" y2="21"/>
             <line x1="12" y1="17" x2="12" y2="21"/>
           </svg>
-          <span class="label" data-i18n="settings.nav.device">设备信息</span>
+          <!-- 「设备信息」跨界面复用同一枚键 common.device-info：本页导航条目、
+               「默认打开页面」下拉、托盘菜单项与弹窗页签都指它，✗ 不得改回
+               settings.nav. 家族另立一枚（两枚键的英文取值已实测分叉） -->
+          <span class="label" data-i18n="common.device-info">设备信息</span>
         </div>
           <div class="win-nav-item" data-tab="audio" role="button" aria-selected="false" tabindex="-1">
             <svg class="win-nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
             <path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/>
           </svg>
-          <span class="label">音量控制</span>
+          <span class="label" data-i18n="settings.nav.audio">音量控制</span>
         </div>
           <div class="win-nav-item" data-tab="shortcut" role="button" aria-selected="false" tabindex="-1">
             <svg class="win-nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -98,7 +101,7 @@
             <line x1="16" y1="12" x2="16.01" y2="12"/>
             <line x1="7" y1="16" x2="17" y2="16"/>
           </svg>
-          <span class="label">快捷键</span>
+          <span class="label" data-i18n="settings.nav.shortcut">快捷键</span>
         </div>
           <div class="win-nav-item" data-tab="taskbar" role="button" aria-selected="false" tabindex="-1">
             <svg class="win-nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -106,7 +109,7 @@
             <line x1="2" y1="16" x2="22" y2="16"/>
             <rect x="9" y="9" width="6" height="5" rx="1"/>
           </svg>
-          <span class="label">任务栏</span>
+          <span class="label" data-i18n="settings.nav.taskbar">任务栏</span>
         </div>
           <div class="win-nav-item" data-tab="about" role="button" aria-selected="false" tabindex="-1">
             <svg class="win-nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
@@ -114,21 +117,21 @@
             <path d="M8 6.75c.41 0 .75.34.75.75v3.25a.75.75 0 1 1-1.5 0V7.5c0-.41.34-.75.75-.75z"/>
             <circle cx="8" cy="5" r="1"/>
           </svg>
-          <span class="label">关于</span>
+          <span class="label" data-i18n="settings.nav.about">关于</span>
         </div>
       </div>
     </nav>
 
     <!-- Right Content (NavigationView Content) -->
     <main class="win-nav-content">
-      <div class="win-nav-page-header" id="page-header">通用设置</div>
+      <div class="win-nav-page-header" id="page-header" data-i18n="settings.nav.general">通用设置</div>
 
       <div class="settings-tab-viewport">
       <!-- Tab: General -->
       <div class="tab-content active" id="tab-general">
       <div class="card">
         <div class="card-left">
-          <span class="card-title">开机自启动</span>
+          <span class="card-title" data-i18n="settings.general.autostart.title">开机自启动</span>
         </div>
         <label class="toggle">
           <input type="checkbox" id="toggle-autostart">
@@ -171,12 +174,12 @@
 
       <div class="card">
         <div class="card-left">
-          <span class="card-title">默认打开页面</span>
-          <div class="card-desc">自定义左键点击托盘图标时打开的页面</div>
+          <span class="card-title" data-i18n="settings.general.default-tab.title">默认打开页面</span>
+          <div class="card-desc" data-i18n="settings.general.default-tab.desc">自定义左键点击托盘图标时打开的页面</div>
         </div>
         <div class="win-combo-box" id="combo-default-popup-tab">
           <button class="win-combo-btn" role="combobox" aria-expanded="false">
-            <span class="win-combo-content">设备信息</span>
+            <span class="win-combo-content" data-i18n="common.device-info">设备信息</span>
             <span class="win-combo-chevron">
               <svg width="12" height="12" viewBox="0 0 8.098 4.598" fill="none" xmlns="http://www.w3.org/2000/svg">
                 <path d="M0.195 0.195C0.39 0 0.708 0 0.903 0.195L4.049 3.342 7.195 0.195C7.39 0 7.708 0 7.903 0.195C8.098 0.39 8.098 0.708 7.903 0.903L4.403 4.403C4.208 4.598 3.89 4.598 3.695 4.403L0.195 0.903C0 0.708 0 0.39 0.195 0.195Z" fill="currentColor"/>
@@ -188,13 +191,13 @@
               <button class="win-combo-item" data-value="devices">
                 <span class="win-combo-item-layout">
                   <span class="win-combo-item-pill"></span>
-                  <span class="win-combo-item-content">设备信息</span>
+                  <span class="win-combo-item-content" data-i18n="common.device-info">设备信息</span>
                 </span>
               </button>
               <button class="win-combo-item" data-value="volume">
                 <span class="win-combo-item-layout">
                   <span class="win-combo-item-pill"></span>
-                  <span class="win-combo-item-content">音量控制</span>
+                  <span class="win-combo-item-content" data-i18n="settings.nav.audio">音量控制</span>
                 </span>
               </button>
             </div>
@@ -204,12 +207,12 @@
 
       <div class="card">
         <div class="card-left">
-          <span class="card-title">弹出窗口大小</span>
-          <div class="card-desc">调整托盘弹出面板的尺寸，修改后下次打开弹窗生效</div>
+          <span class="card-title" data-i18n="settings.general.popup-size.title">弹出窗口大小</span>
+          <div class="card-desc" data-i18n="settings.general.popup-size.desc">调整托盘弹出面板的尺寸，修改后下次打开弹窗生效</div>
         </div>
         <div class="win-combo-box" id="combo-popup-size">
           <button class="win-combo-btn" role="combobox" aria-expanded="false">
-            <span class="win-combo-content">默认</span>
+            <span class="win-combo-content" data-i18n="common.default">默认</span>
             <span class="win-combo-chevron">
               <svg width="12" height="12" viewBox="0 0 8.098 4.598" fill="none" xmlns="http://www.w3.org/2000/svg">
                 <path d="M0.195 0.195C0.39 0 0.708 0 0.903 0.195L4.049 3.342 7.195 0.195C7.39 0 7.708 0 7.903 0.195C8.098 0.39 8.098 0.708 7.903 0.903L4.403 4.403C4.208 4.598 3.89 4.598 3.695 4.403L0.195 0.903C0 0.708 0 0.39 0.195 0.195Z" fill="currentColor"/>
@@ -221,19 +224,19 @@
               <button class="win-combo-item" data-value="small">
                 <span class="win-combo-item-layout">
                   <span class="win-combo-item-pill"></span>
-                  <span class="win-combo-item-content">小</span>
+                  <span class="win-combo-item-content" data-i18n="settings.general.popup-size.small">小</span>
                 </span>
               </button>
               <button class="win-combo-item" data-value="default">
                 <span class="win-combo-item-layout">
                   <span class="win-combo-item-pill"></span>
-                  <span class="win-combo-item-content">默认</span>
+                  <span class="win-combo-item-content" data-i18n="common.default">默认</span>
                 </span>
               </button>
               <button class="win-combo-item" data-value="large">
                 <span class="win-combo-item-layout">
                   <span class="win-combo-item-pill"></span>
-                  <span class="win-combo-item-content">大</span>
+                  <span class="win-combo-item-content" data-i18n="settings.general.popup-size.large">大</span>
                 </span>
               </button>
             </div>
@@ -243,8 +246,8 @@
 
       <div class="card">
         <div class="card-left">
-          <span class="card-title">硬件加速</span>
-          <div class="card-desc">关闭可降低内存占用，开启可使动画更流畅，修改后重启生效</div>
+          <span class="card-title" data-i18n="settings.general.hw-accel.title">硬件加速</span>
+          <div class="card-desc" data-i18n="settings.general.hw-accel.desc">关闭可降低内存占用，开启可使动画更流畅，修改后重启生效</div>
         </div>
         <label class="toggle">
           <input type="checkbox" id="toggle-hardware-acceleration">
@@ -254,12 +257,12 @@
 
       <div class="card">
         <div class="card-left">
-          <span class="card-title">主题模式</span>
-          <div class="card-desc">切换主窗口和设置页的显示主题，修改后立即生效</div>
+          <span class="card-title" data-i18n="settings.general.theme.title">主题模式</span>
+          <div class="card-desc" data-i18n="settings.general.theme.desc">切换主窗口和设置页的显示主题，修改后立即生效</div>
         </div>
         <div class="win-combo-box" id="combo-theme-mode">
           <button class="win-combo-btn" role="combobox" aria-expanded="false">
-            <span class="win-combo-content">跟随系统</span>
+            <span class="win-combo-content" data-i18n="common.follow-system">跟随系统</span>
             <span class="win-combo-chevron">
               <svg width="12" height="12" viewBox="0 0 8.098 4.598" fill="none" xmlns="http://www.w3.org/2000/svg">
                 <path d="M0.195 0.195C0.39 0 0.708 0 0.903 0.195L4.049 3.342 7.195 0.195C7.39 0 7.708 0 7.903 0.195C8.098 0.39 8.098 0.708 7.903 0.903L4.403 4.403C4.208 4.598 3.89 4.598 3.695 4.403L0.195 0.903C0 0.708 0 0.39 0.195 0.195Z" fill="currentColor"/>
@@ -271,19 +274,19 @@
               <button class="win-combo-item" data-value="follow_system">
                 <span class="win-combo-item-layout">
                   <span class="win-combo-item-pill"></span>
-                  <span class="win-combo-item-content">跟随系统</span>
+                  <span class="win-combo-item-content" data-i18n="common.follow-system">跟随系统</span>
                 </span>
               </button>
               <button class="win-combo-item" data-value="light">
                 <span class="win-combo-item-layout">
                   <span class="win-combo-item-pill"></span>
-                  <span class="win-combo-item-content">浅色模式</span>
+                  <span class="win-combo-item-content" data-i18n="settings.general.theme.light">浅色模式</span>
                 </span>
               </button>
               <button class="win-combo-item" data-value="dark">
                 <span class="win-combo-item-layout">
                   <span class="win-combo-item-pill"></span>
-                  <span class="win-combo-item-content">深色模式</span>
+                  <span class="win-combo-item-content" data-i18n="settings.general.theme.dark">深色模式</span>
                 </span>
               </button>
             </div>
@@ -293,12 +296,12 @@
 
       <div class="card">
         <div class="card-left">
-          <span class="card-title">窗口材质</span>
-          <div class="card-desc">设置窗口背景材质效果</div>
+          <span class="card-title" data-i18n="settings.general.material.title">窗口材质</span>
+          <div class="card-desc" data-i18n="settings.general.material.desc">设置窗口背景材质效果</div>
         </div>
         <div class="win-combo-box" id="combo-window-material">
           <button class="win-combo-btn" role="combobox" aria-expanded="false">
-            <span class="win-combo-content">默认</span>
+            <span class="win-combo-content" data-i18n="common.default">默认</span>
             <span class="win-combo-chevron">
               <svg width="12" height="12" viewBox="0 0 8.098 4.598" fill="none" xmlns="http://www.w3.org/2000/svg">
                 <path d="M0.195 0.195C0.39 0 0.708 0 0.903 0.195L4.049 3.342 7.195 0.195C7.39 0 7.708 0 7.903 0.195C8.098 0.39 8.098 0.708 7.903 0.903L4.403 4.403C4.208 4.598 3.89 4.598 3.695 4.403L0.195 0.903C0 0.708 0 0.39 0.195 0.195Z" fill="currentColor"/>
@@ -310,25 +313,25 @@
               <button class="win-combo-item" data-value="default">
                 <span class="win-combo-item-layout">
                   <span class="win-combo-item-pill"></span>
-                  <span class="win-combo-item-content">默认</span>
+                  <span class="win-combo-item-content" data-i18n="common.default">默认</span>
                 </span>
               </button>
               <button class="win-combo-item" data-value="recommended">
                 <span class="win-combo-item-layout">
                   <span class="win-combo-item-pill"></span>
-                  <span class="win-combo-item-content">推荐</span>
+                  <span class="win-combo-item-content" data-i18n="settings.general.material.recommended">推荐</span>
                 </span>
               </button>
               <button class="win-combo-item" data-value="acrylic">
                 <span class="win-combo-item-layout">
                   <span class="win-combo-item-pill"></span>
-                  <span class="win-combo-item-content">亚克力</span>
+                  <span class="win-combo-item-content" data-i18n="settings.general.material.acrylic">亚克力</span>
                 </span>
               </button>
               <button class="win-combo-item" data-value="mica">
                 <span class="win-combo-item-layout">
                   <span class="win-combo-item-pill"></span>
-                  <span class="win-combo-item-content">云母</span>
+                  <span class="win-combo-item-content" data-i18n="settings.general.material.mica">云母</span>
                 </span>
               </button>
             </div>
@@ -336,11 +339,11 @@
         </div>
       </div>
 
-      <div class="section-title">更新设置</div>
+      <div class="section-title" data-i18n="settings.general.section.update">更新设置</div>
 
       <div class="card">
         <div class="card-left">
-          <span class="card-title">启动时检测更新</span>
+          <span class="card-title" data-i18n="settings.general.update-startup.title">启动时检测更新</span>
         </div>
         <label class="toggle">
           <input type="checkbox" id="toggle-check-updates">
@@ -349,8 +352,8 @@
       </div>
       <div class="card">
         <div class="card-left">
-          <span class="card-title">获取测试版更新</span>
-          <div class="card-desc">关闭时只获取正式版更新，开启后会获取测试版更新</div>
+          <span class="card-title" data-i18n="settings.general.prerelease.title">获取测试版更新</span>
+          <div class="card-desc" data-i18n="settings.general.prerelease.desc">关闭时只获取正式版更新，开启后会获取测试版更新</div>
         </div>
         <label class="toggle">
           <input type="checkbox" id="toggle-include-prerelease">
@@ -359,21 +362,21 @@
       </div>
       <div class="card">
         <div class="card-left">
-          <span class="card-title">手动检测更新</span>
+          <span class="card-title" data-i18n="settings.general.check-manual.title">手动检测更新</span>
         </div>
-        <button class="add-device-btn" id="btn-check-update">检测更新</button>
+        <button class="add-device-btn" id="btn-check-update" data-i18n="settings.general.check-manual.button">检测更新</button>
       </div>
 
-      <div class="section-title">日志设置</div>
+      <div class="section-title" data-i18n="settings.general.section.log">日志设置</div>
 
       <div class="card">
         <div class="card-left">
-          <span class="card-title">运行日志</span>
-          <div class="card-desc">切换运行日志的开关以及日志记录的详略级别</div>
+          <span class="card-title" data-i18n="settings.general.log-level.title">运行日志</span>
+          <div class="card-desc" data-i18n="settings.general.log-level.desc">切换运行日志的开关以及日志记录的详略级别</div>
         </div>
         <div class="win-combo-box" id="combo-log-level">
           <button class="win-combo-btn" role="combobox" aria-expanded="false">
-            <span class="win-combo-content">关闭</span>
+            <span class="win-combo-content" data-i18n="settings.general.log-level.off">关闭</span>
             <span class="win-combo-chevron">
               <svg width="12" height="12" viewBox="0 0 8.098 4.598" fill="none" xmlns="http://www.w3.org/2000/svg">
                 <path d="M0.195 0.195C0.39 0 0.708 0 0.903 0.195L4.049 3.342 7.195 0.195C7.39 0 7.708 0 7.903 0.195C8.098 0.39 8.098 0.708 7.903 0.903L4.403 4.403C4.208 4.598 3.89 4.598 3.695 4.403L0.195 0.903C0 0.708 0 0.39 0.195 0.195Z" fill="currentColor"/>
@@ -385,19 +388,19 @@
               <button class="win-combo-item" data-value="off">
                 <span class="win-combo-item-layout">
                   <span class="win-combo-item-pill"></span>
-                  <span class="win-combo-item-content">关闭</span>
+                  <span class="win-combo-item-content" data-i18n="settings.general.log-level.off">关闭</span>
                 </span>
               </button>
               <button class="win-combo-item" data-value="standard">
                 <span class="win-combo-item-layout">
                   <span class="win-combo-item-pill"></span>
-                  <span class="win-combo-item-content">标准</span>
+                  <span class="win-combo-item-content" data-i18n="settings.general.log-level.standard">标准</span>
                 </span>
               </button>
               <button class="win-combo-item" data-value="verbose">
                 <span class="win-combo-item-layout">
                   <span class="win-combo-item-pill"></span>
-                  <span class="win-combo-item-content">详细</span>
+                  <span class="win-combo-item-content" data-i18n="settings.general.log-level.verbose">详细</span>
                 </span>
               </button>
             </div>
@@ -406,11 +409,11 @@
       </div>
       <div class="card">
         <div class="card-left">
-          <span class="card-title">保留时长</span>
+          <span class="card-title" data-i18n="settings.general.log-retention.title">保留时长</span>
         </div>
         <div class="win-combo-box" id="combo-log-retention">
           <button class="win-combo-btn" role="combobox" aria-expanded="false">
-            <span class="win-combo-content">一天</span>
+            <span class="win-combo-content" data-i18n="settings.general.log-retention.one-day">一天</span>
             <span class="win-combo-chevron">
               <svg width="12" height="12" viewBox="0 0 8.098 4.598" fill="none" xmlns="http://www.w3.org/2000/svg">
                 <path d="M0.195 0.195C0.39 0 0.708 0 0.903 0.195L4.049 3.342 7.195 0.195C7.39 0 7.708 0 7.903 0.195C8.098 0.39 8.098 0.708 7.903 0.903L4.403 4.403C4.208 4.598 3.89 4.598 3.695 4.403L0.195 0.903C0 0.708 0 0.39 0.195 0.195Z" fill="currentColor"/>
@@ -422,31 +425,31 @@
               <button class="win-combo-item" data-value="once">
                 <span class="win-combo-item-layout">
                   <span class="win-combo-item-pill"></span>
-                  <span class="win-combo-item-content">一次</span>
+                  <span class="win-combo-item-content" data-i18n="settings.general.log-retention.once">一次</span>
                 </span>
               </button>
               <button class="win-combo-item" data-value="one_day">
                 <span class="win-combo-item-layout">
                   <span class="win-combo-item-pill"></span>
-                  <span class="win-combo-item-content">一天</span>
+                  <span class="win-combo-item-content" data-i18n="settings.general.log-retention.one-day">一天</span>
                 </span>
               </button>
               <button class="win-combo-item" data-value="three_days">
                 <span class="win-combo-item-layout">
                   <span class="win-combo-item-pill"></span>
-                  <span class="win-combo-item-content">三天</span>
+                  <span class="win-combo-item-content" data-i18n="settings.general.log-retention.three-days">三天</span>
                 </span>
               </button>
               <button class="win-combo-item" data-value="one_week">
                 <span class="win-combo-item-layout">
                   <span class="win-combo-item-pill"></span>
-                  <span class="win-combo-item-content">一周</span>
+                  <span class="win-combo-item-content" data-i18n="settings.general.log-retention.one-week">一周</span>
                 </span>
               </button>
               <button class="win-combo-item" data-value="one_month">
                 <span class="win-combo-item-layout">
                   <span class="win-combo-item-pill"></span>
-                  <span class="win-combo-item-content">一月</span>
+                  <span class="win-combo-item-content" data-i18n="settings.general.log-retention.one-month">一月</span>
                 </span>
               </button>
             </div>
@@ -455,9 +458,9 @@
       </div>
       <div class="card">
         <div class="card-left">
-          <span class="card-title">查看日志</span>
+          <span class="card-title" data-i18n="settings.general.log-dir.title">查看日志</span>
         </div>
-        <button class="add-device-btn" id="btn-log-dir">打开目录</button>
+        <button class="add-device-btn" id="btn-log-dir" data-i18n="settings.general.log-dir.button">打开目录</button>
       </div>
     </div>
 
@@ -972,7 +975,7 @@
         </div>
         <div class="card-actions">
           <button class="add-device-btn" id="about-update-action" hidden></button>
-          <button class="win-infobar-close-button" id="about-update-close" aria-label="关闭">
+          <button class="win-infobar-close-button" id="about-update-close" aria-label="关闭" data-i18n-aria-label="common.close">
             <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
               <path d="M3 3L9 9M9 3L3 9" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
@@ -981,10 +984,13 @@
       </div>
       <div class="card expandable about-info-card" id="about-info-card">
         <div class="card-left">
-          <div class="card-title">PeriTray - 外设监控</div>
+          <div class="card-title" data-i18n="settings.about.title">PeriTray - 外设监控</div>
           <div class="card-desc">© 2026 PeriTray Project. All Rights Reserved.</div>
         </div>
         <div class="card-actions">
+          <!-- 按钮里的中文版本串 ✗ 不得挪进语言包：它是 tools/check.mjs 第 6 类「五处
+               版本号一致」对本文件的取数字面量，挪走该检查就取不到数；运行时由
+               settings-about.js 以带语言的产物覆盖，中文只作首帧占位 -->
           <button class="add-device-btn" id="about-version-btn">版本 v1.4.5-beta.1</button>
           <div class="card-arrow expanded" id="arrow-about">
             <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2 4L6 8L10 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -992,39 +998,39 @@
         </div>
         <div class="card-items show" id="about-info-items">
           <div class="card-item card-item--stack">
-            <div class="section-title">功能简介</div>
+            <div class="section-title" data-i18n="settings.about.intro.title">功能简介</div>
             <div class="card-item-controls about-item-controls">
-              <p>监控并显示所有连接外设的信息，支持音频、USB、蓝牙、电池和显示器设备；</p>
-              <p>查看并控制所有已连接的音频设备，支持独立调整正在播放的设备和应用的音量。</p>
+              <p data-i18n="settings.about.intro.line1">监控并显示所有连接外设的信息，支持音频、USB、蓝牙、电池和显示器设备；</p>
+              <p data-i18n="settings.about.intro.line2">查看并控制所有已连接的音频设备，支持独立调整正在播放的设备和应用的音量。</p>
             </div>
           </div>
           <div class="card-item card-item--stack">
-            <div class="section-title">相关信息</div>
+            <div class="section-title" data-i18n="settings.about.info.title">相关信息</div>
             <div class="card-item-controls about-item-controls">
               <div class="about-link-item">
-                <span class="about-link-label">开发人员：</span>
+                <span class="about-link-label" data-i18n="settings.about.developer">开发人员：</span>
                 <a class="win-hyperlink-btn" href="#" id="about-dev">oneday5799</a>
               </div>
               <div class="about-link-item">
-                <span class="about-link-label">开源协议：</span>
+                <span class="about-link-label" data-i18n="settings.about.license">开源协议：</span>
                 <a class="win-hyperlink-btn" href="#" id="about-license">GPL-3.0 License</a>
               </div>
               <div class="about-link-item">
-                <span class="about-link-label">项目主页：</span>
-                <a class="win-hyperlink-btn" href="#" id="about-homepage">访问 GitHub 仓库</a>
+                <span class="about-link-label" data-i18n="settings.about.homepage">项目主页：</span>
+                <a class="win-hyperlink-btn" href="#" id="about-homepage" data-i18n="settings.about.homepage.link">访问 GitHub 仓库</a>
               </div>
             </div>
           </div>
           <div class="card-item card-item--stack">
-            <div class="section-title">其他链接</div>
+            <div class="section-title" data-i18n="settings.about.more.title">其他链接</div>
             <div class="card-item-controls about-item-controls">
               <div class="about-link-item">
-                <a class="win-hyperlink-btn" href="#" id="about-help">获取帮助</a>
-                <a class="win-hyperlink-btn" href="#" id="about-feedback">提供反馈</a>
-                <a class="win-hyperlink-btn" href="#" id="about-24g-devices">查看 2.4G 设备支持列表</a>
+                <a class="win-hyperlink-btn" href="#" id="about-help" data-i18n="settings.about.help">获取帮助</a>
+                <a class="win-hyperlink-btn" href="#" id="about-feedback" data-i18n="settings.about.feedback">提供反馈</a>
+                <a class="win-hyperlink-btn" href="#" id="about-24g-devices" data-i18n="settings.about.supported-devices">查看 2.4G 设备支持列表</a>
               </div>
               <div class="about-link-item">
-                <a class="win-hyperlink-btn" href="#" id="about-pr">欢迎各位PR更好的想法或改进💗</a>
+                <a class="win-hyperlink-btn" href="#" id="about-pr" data-i18n="settings.about.pr-invite">欢迎各位PR更好的想法或改进💗</a>
               </div>
             </div>
           </div>
@@ -1039,7 +1045,7 @@
               <circle cx="8" cy="5" r="1"/>
             </svg>
           </span>
-          <div class="win-infobar-content">本工具支持 Windows 10 （大概）以及 Windows 11 版本，具体兼容性请自行测试。</div>
+          <div class="win-infobar-content" data-i18n="settings.about.os-support">本工具支持 Windows 10 （大概）以及 Windows 11 版本，具体兼容性请自行测试。</div>
         </div>
         <div class="card-actions">
           <button class="win-infobar-close-button" id="infobar-close" aria-label="关闭" data-i18n-aria-label="common.close">
@@ -1055,11 +1061,11 @@
   </div>
 
   <div class="update-error-flyout" id="about-update-flyout" role="dialog" hidden>
-    <div class="update-error-flyout-title">更新检测失败</div>
+    <div class="update-error-flyout-title" data-i18n="settings.update.error-title">更新检测失败</div>
     <div class="update-error-flyout-summary" id="about-update-error-summary"></div>
     <div class="update-error-flyout-body" id="about-update-error-text"></div>
     <div class="update-error-flyout-footer">
-      <button class="dialog-btn" id="about-update-error-copy">复制</button>
+      <button class="dialog-btn" id="about-update-error-copy" data-i18n="common.copy">复制</button>
     </div>
   </div>
 

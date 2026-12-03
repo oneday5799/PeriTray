@@ -136,7 +136,9 @@ fn open_settings_inner(app: &tauri::AppHandle, tab: Option<&str>) {
     tauri::async_runtime::spawn(async move {
         let mut builder =
             tauri::WebviewWindowBuilder::new(&app, "settings", tauri::WebviewUrl::App(url.into()))
-                .title("设置 - 外设监控")
+                // ✗ 窗口题名不得再写死中文：与 settings.html 的 <title> 共用 settings.title
+                //   一枚键，留两份中文会让切换语言只刷到其中一处
+                .title(crate::i18n::t("settings.title"))
                 .inner_size(960.0, 720.0)
                 // Win11：原生标题栏 + 原生缩放边框 + 原生阴影（系统动画/贴靠/
                 // 窗口菜单白拿）；Win10：无框自绘。✗ 无框分支的判据：

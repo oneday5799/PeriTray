@@ -483,7 +483,13 @@ fn build_full_menu(
     } else {
         i18n::t("tray.auto-start.off")
     };
-    let show_i = MenuItem::with_id(app, "show", i18n::t("tray.device-info"), true, None::<&str>)?;
+    let show_i = MenuItem::with_id(
+        app,
+        "show",
+        i18n::t("common.device-info"),
+        true,
+        None::<&str>,
+    )?;
     let volume_i = MenuItem::with_id(
         app,
         "volume",
@@ -802,7 +808,7 @@ pub fn rebuild_menu_texts(_app: &tauri::AppHandle) {
     // 先取句柄、出作用域即释放锁，再逐条 apply_*（同 update_auto_text 的次序）
     let texts = crate::state::lock_unpoisoned(slot).clone();
     let Some(texts) = texts else { return };
-    apply_text(&texts.show, &i18n::t("tray.device-info"));
+    apply_text(&texts.show, &i18n::t("common.device-info"));
     apply_text(&texts.volume, &i18n::t("tray.volume-control"));
     apply_text(&texts.settings, &i18n::t("tray.settings"));
     apply_text(&texts.about, &i18n::t("tray.about"));

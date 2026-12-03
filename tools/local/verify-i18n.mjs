@@ -215,8 +215,8 @@ function buildCases(locale, ntb) {
     {
       page: "settings",
       name: "textContent 通道·哨兵抹除",
-      expr: eraseExpr(`document.querySelector("[data-i18n='settings.nav.device']")`, "textContent"),
-      want: p["settings.nav.device"],
+      expr: eraseExpr(`document.querySelector("[data-i18n='common.device-info']")`, "textContent"),
+      want: p["common.device-info"],
       note: "哨兵是外来串 ⇒ zh 遍同样能区分「替换过」与「没动」",
     },
     {

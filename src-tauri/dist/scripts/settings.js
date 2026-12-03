@@ -679,8 +679,7 @@ async function init() {
   //   窗口事件），而取包是一次跨进程 IPC 往返，排在前面会让自绘标题栏先画后摘
   //   （首帧判据见 initTitleBar 头注释）。
   initTitleBar();
-  // ✓ 取包与替换必须排在 initNavigation 之前：bindComboBox 取「当前选中文本」当值回填，
-  //   applyI18n() 若排在各 init*Tab() 之后，组合框拿到的就是未翻译的初始中文。
+  // ✓ 取包与替换必须排在 initNavigation 与各 init*Tab() 之前：判据见 i18n.js 的 applyI18n 头注释
   await i18nLoad();
   applyI18n();
   initNavigation();

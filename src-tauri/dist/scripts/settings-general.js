@@ -3,7 +3,7 @@
  * 加载序 3/9 · 提供：initGeneralTab() / initLogSettings() / initUpdateSettings()
  * 依赖：common.js(applyThemeMode/showToast) /
  *       settings.js(config/bindToggle/initComboBox/saveConfig) /
- *       i18n.js(i18nLocale) */
+ *       i18n.js(i18nLocale / t) */
 function initGeneralTab() {
   bindToggle("toggle-autostart", {
     get: () => config.auto_start,
@@ -37,7 +37,7 @@ function initGeneralTab() {
     if (val === "mica") {
       const supported = await invoke("check_material_support", { material: "mica" });
       if (!supported) {
-        showToast("当前系统不支持云母材质", null, true);
+        showToast(t("settings.general.material.mica-unsupported"), null, true);
         return;
       }
     }

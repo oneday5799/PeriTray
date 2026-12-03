@@ -3,7 +3,7 @@ use crate::device;
 use crate::process;
 use crate::standard_log;
 use crate::wmi_query::query_devices;
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 #[tauri::command]
@@ -416,6 +416,11 @@ pub fn update_config(app: tauri::AppHandle, base: Option<Config>, mut new_config
         let next = crate::i18n::Locale::parse(&config_snapshot.language)
             .unwrap_or_else(crate::i18n::resolve_system);
         crate::i18n::set(next);
+        // 已开的设置窗体题名跟着换（新建窗走 windows.rs 的同一枚键）：`set_title` 只影响
+        // 题名呈现，失败无状态后果 ⇒ 静默；窗体不存在（未开设置页）直接跳过。
+        if let Some(win) = app.get_webview_window("settings") {
+            let _ = win.set_title(&crate::i18n::t("settings.title"));
+        }
         crate::tray::rebuild_menu_texts(&app);
         crate::tray::update_tooltip();
         crate::taskbar_widget::refresh_async();
