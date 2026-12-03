@@ -18,7 +18,8 @@
  *    交给 `DrawTextW` 的地方，都必须先判 `text.is_empty()`
  *    ——`Vec::new().as_ptr()` 是**悬垂的对齐哨兵**，空串会让进程**访问违例**闪退
  * 9. 已安装钩子与 `tools/pre-commit` 模板逐字一致（`.git/hooks/` 不随仓库走，
- *    装的是旧钩子 ⇒ 模板里新增的闸门一次都不会跑，且全绿收场）
+ *    装的是旧钩子 ⇒ 模板里新增的闸门一次都不会跑，且全绿收场）；
+ *    并钉模板里承重注释闸门的触发路径三档齐全（含 `src-tauri/dist`）
  * 10. 验收脚本不得按**用户可见文案**定位窗口（`tools/local/*.py` 的 `FindWindow` 家族
  *     标题位若是字面量，必须在 Win32 类名白名单里；跨行调用、关键字形参、`f`/`r` 前缀、
  *     尾部链式调用四种形态都抓，空串与注释里的示例不报）
@@ -620,6 +621,11 @@ for (const f of fs.readdirSync(path.join(DIST, "scripts"))) {
 //
 // ⚠ 只在**钩子已安装**时报错：没装钩子的人（CI、只读 clone）不该被这条拦住，
 //   所以缺失即跳过；落后才转红，并直接给出修复命令。
+// ✓ 同一条还钉**模板自己的触发路径**必须含 `src-tauri/dist`：`tools/pre-commit` 无后缀
+//   ⇒ 不进登记表也不进符号体检，把 `src-tauri/dist` 从触发行删掉时两道闸都照样绿
+//   （钩子与模板同步改，第 9 类比的是二者一致，不是内容对错）。
+// 依据：真实踩过的形态——dist 的符号体检扩出来后，纯前端提交一次都没跑过它。
+// 位置：触发路径的正确口径由 `tools/pre-commit` 自己说明，本处只钉「三档都在」。
 {
   const tmpl = path.join(ROOT, "tools", "pre-commit");
   const hook = path.join(ROOT, ".git", "hooks", "pre-commit");
@@ -629,6 +635,27 @@ for (const f of fs.readdirSync(path.join(DIST, "scripts"))) {
         `    模板里新增的闸门（如承重注释不变量）在钩子里**不会执行**。\n` +
         `    修复：cp tools/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit`,
     );
+  }
+  if (fs.existsSync(tmpl)) {
+    const lines = read(tmpl).split(/\r?\n/);
+    const at = lines.findIndex((l) => /node\s+tools\/check-comment-invariants\.mjs/.test(l));
+    let trigger = null;
+    // 只回看紧邻的几行：越过窗口就当「没找到」，✗ 不得一路回跳到别的 `if` 上
+    //（模板里有两条同形态的触发行，误配会报出与真实缺陷无关的缺项）
+    for (let i = at - 1; i >= 0 && i >= at - 6 && trigger === null; i--) {
+      const m = lines[i].match(/^\s*if git diff --cached --name-only\s+--\s+(.+?)\s*\|\s*grep/);
+      if (m) trigger = m[1];
+    }
+    const missing = ["src-tauri/src", "src-tauri/dist", "tools"].filter(
+      (p) => !trigger || !trigger.split(/\s+/).includes(p),
+    );
+    if (at < 0 || missing.length) {
+      errors.push(
+        `tools/pre-commit 里承重注释闸门的触发路径不完整（实得 ${JSON.stringify(trigger)}）：\n` +
+          `    缺 ${missing.map((m) => `\`${m}\``).join(" / ")} ⇒ 该路径下的纯改动提交不会跑\n` +
+          `    check-comment-invariants，dist 的注释符号体检形同虚设。`,
+      );
+    }
   }
 }
 
