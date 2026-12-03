@@ -61,6 +61,10 @@ function initGeneralTab() {
   // 只写配置：切语言的即时生效链在后端（置当前语言 → 重建托盘文案 → 广播 locale-changed），
   // 本页由该广播整页重载，判据见 settings.js 的同名监听
   // ✗ 本组合框的按钮初值由 bindComboBox 抄写，装配前必须已 applyI18n()（判据见 i18n.js 的 applyI18n）
+  // ✗ 初值的 `||` 回落不得改成 `??`：`normalize_config` 在解析后就按 `VALID_LANGUAGES`
+  //   归一语言（脏值不经 `get_config` 出后端），故这里拿到的恒是合法码；`??` 只在
+  //   「空串/未登记码」这种不可达输入上生效，而那种值传进 `bindComboBox` 后
+  //   `getSelectedIndex()` 匹配不到项会塌回首项 `zh-CN` ⇒ 英文界面显示「简体中文」，比回落更错。
   initComboBox("combo-language", config.language || i18nLocale(), async (val) => {
     config.language = val;
     await saveConfig();
