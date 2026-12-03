@@ -13,7 +13,8 @@ fi
 #    dist 里注入一枚白名单外符号，钩子 exit=0，同一条闸门手动跑 exit=1）。
 # 依据：全量扫描本机实测 ≈0.33s（含 Node 启动；覆盖 .rs/.mjs/.js/.html/.css/.py），
 #   加进每次提交不挤占 AGENTS 给 pre-commit 定的 1s 预算。
-# 位置：「扫哪些文件」的唯一实现点是 check-comment-invariants.mjs 的四个文件集常量，
+# 位置：「扫哪些文件」的唯一实现点是 check-comment-invariants.mjs 的五个文件集常量
+#    （REGISTRY_DIRS / REGISTRY_EXTS / SYMBOL_DIRS / SYMBOL_EXTS / SYMBOL_FILES），
 #    本处只决定「跑不跑」，不决定「跑什么」。
 if git diff --cached --name-only -- src-tauri/src src-tauri/dist tools | grep -q .; then
   node tools/check-comment-invariants.mjs || exit 1

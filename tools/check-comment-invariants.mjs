@@ -15,9 +15,10 @@
  * 保证：登记表里的每个 (文件, 锚点) 仍在、该处 `✗`/`✓` 数量没减少、
  *         全仓总数不低于 FLOOR、`§` 指针能解析到真实章节、
  *         注释里没有白名单外符号（仅 ✓/✗/⚠/↔）/ 变体选择符 / 符号连用。
- * ⚠ 前四条只看 `src-tauri/src` + `tools`（登记锚点靠 Rust 符号正则，前端文件没有
- *    可用锚点）；只有**符号体检**多看 `src-tauri/dist` 的 `.js`/`.html`/`.css`，
- *    并连 `tools/local/*.py` 一起看。
+ * ⚠ 前四条只看 `src-tauri/src` + `tools` 的 `.rs`/`.mjs`（登记锚点靠 Rust 符号正则，
+ *    前端文件没有可用锚点）；只有**符号体检**多看 `src-tauri/dist` 的
+ *    `.js`/`.html`/`.css`、`tools/local/*.py`、`src-tauri/msix/*.ps1` 与无后缀的
+ *    `tools/pre-commit`（完整名单就是 `REGISTRY_*` / `SYMBOL_*` 五个常量）。
  *    ⇒ 前端注释里删掉一条判据不会转红，「符号写错 / 用了 emoji」会。
  * ✗ **不保证**「留下的解释都是对的」—— 哪些解释值得留是判断题，只能靠评审。
  *    登记表文件头已写明这条边界，避免它被当成「注释已达标」的证明。
@@ -39,8 +40,9 @@ const WIKI_DIR = path.resolve(ROOT, "..", "PeriTray.wiki");
 //   所以它能覆盖 `src-tauri/dist` 而登记表不能（i18n 这轮大量改前端注释，正需要它兜底）。
 // ✓ 符号禁则按**语言**生效，不按后缀名生效 ⇒ 每新增一种带注释的文件形态都必须同批登记
 //   进下面三个符号集之一（目录 / 后缀 / 无后缀文件），漏一种就是那种文件的注释完全脱保。
-// 依据：本仓曾有 `.css`（4 行判据）、`tools/local/*.py`（1189 行注释）、
-//   `src-tauri/msix/*.ps1`（8 行带符号注释）与无后缀的 `tools/pre-commit` 不在名单里。
+// 依据：以下四类注释今天合规，但扩名单前**一枚符号都扫不到**（`grep -rn` 按白名单那
+//   四枚字符计数即可复跑核对）：`src-tauri/dist/styles/*.css` 4 行 /
+//   `tools/local/*.py` 267 行 / `src-tauri/msix/*.ps1` 2 行 / `tools/pre-commit` 4 行。
 // 位置：文件集口径只在这五个常量里，`--write` 与断言⑤ 都从它们派生；
 //   ✗ 不得在别处再拼一份文件列表（判据与名单分两处 = 必然漂移）。
 const REGISTRY_DIRS = ["src-tauri/src", "tools"];
@@ -70,12 +72,15 @@ const LEX_CSS = { line: [], block: [["/*", "*/"]], str: ['"', "'"] };
 // ⚠ HTML 只给 `<!-- -->`：两份 dist 页都是外链脚本、无内联 `<script>`/`<style>`，
 //   加 C 系词法反而会把属性里的 `/` 当注释起点。
 const LEX_HTML = { line: [], block: [["<!--", "-->"]], str: [] };
-// ✓ shell / PowerShell 只有行注释：`#` 到行尾。它们的块注释（`<# #>` / here-string）
-//   本仓没用到，按行注释处理即可——多把一行当注释只会多查，不会漏。
+// ✓ `#` 系语言按**各自真实语法**给词法，✗ 不得合并成一条「有 `#` 就是行注释」：
+//   POSIX shell（`tools/pre-commit`）只有行注释；PowerShell 另有块注释 `<# #>`，
+//   块体里的行不含 `#` ⇒ 用 shell 词法扫 `.ps1` 会把那几行当代码放过（实测注入即漏）。
+// 位置：两套词法分别由 `LEX_HASH` / `LEX_PS` 承担，选择点只有 `LEX_BY_EXT` / `LEX_BY_NAME`。
 const LEX_HASH = { line: ["#"], block: [], str: ['"', "'"] };
+const LEX_PS = { line: ["#"], block: [["<#", "#>"]], str: ['"', "'"] };
 const LEX_BY_EXT = {
   ".rs": LEX_C_LIKE, ".mjs": LEX_C_LIKE, ".js": LEX_C_LIKE,
-  ".py": LEX_PY, ".css": LEX_CSS, ".html": LEX_HTML, ".ps1": LEX_HASH,
+  ".py": LEX_PY, ".css": LEX_CSS, ".html": LEX_HTML, ".ps1": LEX_PS,
 };
 // 无后缀文件按**文件名**取词法（`eachFile` 按后缀过滤，这类文件只能走 `SYMBOL_FILES`）
 const LEX_BY_NAME = { "pre-commit": LEX_HASH };
@@ -144,6 +149,44 @@ function skipString(src, i, q) {
   return i + 1;
 }
 
+/**
+ * 判断 `src[i]` 处的 `/` 是正则字面量起始还是除法。
+ * ✓ 只看**前一个有效字符**：标识符 / 数字 / `)` / `]` / 引号收尾的按除法处理，其余按正则。
+ * 依据：本仓正则里出现引号与反引号（`tools/local/verify-enum-i18n.mjs:271` 的
+ *   `/["'`]enum\./g`），把它当代码逐字符扫会让里面的反引号开一个「串」，一路吞到
+ *   文件里下一个反引号 ⇒ 该文件 35 行判据从登记表消失。`)` 保守判成除法：
+ *   `if (x) /re/` 形态本仓没有，而误判成正则的代价（吞掉后文）比误判成除法大得多。
+ */
+function isRegexStart(src, i) {
+  let j = i - 1;
+  while (j >= 0 && (src[j] === " " || src[j] === "\t" || src[j] === "\r" || src[j] === "\n")) j--;
+  if (j < 0) return true;
+  return !/[A-Za-z0-9_$)\]"'`%]/.test(src[j]);
+}
+
+/** 从正则起始 `/` 跳到字面量（含尾部 flags）之后；跨行未闭合就退回当普通字符。 */
+function skipRegex(src, i) {
+  let j = i + 1;
+  let cls = false;
+  while (j < src.length && src[j] !== "\n") {
+    const c = src[j];
+    if (c === "\\") { j += 2; continue; }
+    if (cls) {
+      if (c === "]") cls = false;
+      j++;
+      continue;
+    }
+    if (c === "[") { cls = true; j++; continue; }
+    if (c === "/") {
+      j++;
+      while (j < src.length && /[a-z]/.test(src[j])) j++;
+      return j;
+    }
+    j++;
+  }
+  return i + 1;
+}
+
 /** 返回源码里所有注释区间 `[起, 止)`；字符串内的注释符不算。 */
 function commentRanges(src, lex) {
   const opens = new Set([
@@ -169,6 +212,15 @@ function commentRanges(src, lex) {
       i = e;
       continue;
     }
+    // ✓ 只有 `lex.str` 里登记过的引号才算串起始，`/` 必须先分清**正则字面量与除法**，
+    //   ✗ 不得把任意字符当定界符去找下一个同字符：那会把 `2; // ✗ 别删` 之间的内容
+    //   当成串吞掉（除法形态），也会把正则里的引号当成串起点（`/["'`]x/g` 里的反引号
+    //   一路吞到下一个反引号，实测一次让 35 行判据从登记表消失）。
+    // 依据：`skipTemplate` 上方的反引号事故是同一类问题的第一个实例；两类现在都由
+    //   `isRegexStart` / `skipRegex` / `skipString` 显式处理。
+    // 位置：判定口径只在这里，词法表 `LEX_BY_*` 只声明每种语言有什么。
+    if (src[i] === "/") { i = isRegexStart(src, i) ? skipRegex(src, i) : i + 1; continue; }
+    if (!lex.str.includes(src[i])) { i++; continue; }
     i = skipString(src, i, src[i]);
   }
   return ranges;
