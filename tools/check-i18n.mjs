@@ -717,6 +717,7 @@ function makeAllowGate(cfg, packs, out) {
     }
     live.add(pairOf(r.a, r.b));
   }
+
   return (ks) => {
     for (let i = 0; i < ks.length; i++) {
       for (let j = i + 1; j < ks.length; j++) {
@@ -909,8 +910,9 @@ function dupAllowWrite() {
 //   把定位写成裸文件名、写成锚点行、或把匹配主体换成含 `\r` 的原文，样本一律看不见。
 // ✓ expect 条目只认 rule / msg / where / advisory 四个键，且 msg 与 where 至少给一个：拼错的
 //   字段会被静默忽略，样本就退化成「只按判据号命中」的空断言。
-// ✓ 提示级样本必须钉 `advisory: true`：归属表被改动时（把某条提示级判据挪出表外），该样本的
-//   期望当场落空。未声明该字段的样本维持「不比对」口径 ⇒ 致命样本无需全量补写。
+// ✓ 每个期望条目都必须显式声明 `advisory`（致命写 false、提示写 true）：这条是**双向**钉子——
+//   只钉提示侧时，把致命判据挪进归属表不会让任何样本落空，一道致命判据就此静默失效。
+//   声明值是**冻结的裁定**，✗ 不得改成由归属表现算（现算等于用被守护的常量自己证明自己）。
 // ✓ 期望落空与多余违例都要打印 ANCHOR MISS（样本与期望**双向全等**）：只罚期望落空时，
 //   名单/分组改动顺带触发的其它违例在样本里不可见；只报「几红几绿」而不指认判据，等于没自测。
 // ✓ 绿样本同样受锚点保护：该分支的豁免逻辑一旦失效，多出的违规同样报 MISS。
@@ -1455,8 +1457,22 @@ function runSample(dir, spec, wantDebt) {
 
 /** 期望条目允许的键。✓ 出现别的键名必须转红：拼错的 `whre` 若被静默忽略，样本就退化成
  *  「只比 msg」的空断言——这正是行号语义失去防线的那条路径。
- *  ✓ `advisory` 只有提示级样本需要钉：未声明的字段不参与比对，故致命样本零回归。 */
+ *  ✓ `advisory` 每个条目都必须声明（口径与理由见 `specProblems`）。 */
 const EXPECT_KEYS = ["rule", "msg", "where", "advisory"];
+
+/** 单个期望条目的合法性检查，返回问题描述数组（空 = 合法）。
+ *  ✓ 判据：未知键 / msg 与 where 全缺 / 未声明 `advisory` 三种都必须报。
+ *  ✓ 位置：唯一口径——样本循环与 `checkSeverityGuard` 的探针都走这里，✗ 不得在两处各写一份
+ *    判定（写两份就是「删掉一份仍然全绿」的来源）。
+ *  依据：`--selftest` 只能看见「样本命中与否」，看不见「校验本身被删」——43 条真实期望都已
+ *    声明，把缺声明那条摘掉后没有任何样本会落空，故必须有合成条目反查本函数。 */
+function specProblems(w) {
+  const bad = [];
+  for (const k of Object.keys(w)) if (!EXPECT_KEYS.includes(k)) bad.push(`未知键 ${JSON.stringify(k)}`);
+  if (w.msg === undefined && w.where === undefined) bad.push("msg 与 where 至少要给一个");
+  if (w.advisory === undefined) bad.push("未声明 advisory（致命写 false，提示写 true）");
+  return bad;
+}
 
 /** 单条期望与真实报错的比对。✓ `where` 缺席时维持「只比判据号 + 消息子串」的旧行为，
  *  带上则逐字相等（判据 5 的行号语义只有这一处能钉）。
@@ -1478,15 +1494,12 @@ function selftest() {
   try {
     fail = checkGlobCoverage();
     for (const s of SAMPLES) {
-      // ✓ 期望条目必须**显式声明 `advisory`**（缺 `advisory` 即判非法样本）：致命与提示两侧都要
-      //   有钉子。依据：只让提示级样本声明时，「把致命判据挪进 ADVISORY_RULES」不会让任何样本
-      //   落空（致命样本不比该字段），一道致命判据就此静默失效——控制方注入实证：判据 6 进
-      //   提示集后 `--selftest` 仍「30 坏 10 好」全绿。位置：默认值只在样本里写死，归属判断
-      //   仍由 ADVISORY_RULES 单点派生，✗ 不得在比对里再算一遍。
-      const badSpec = s.expect.filter((w) => Object.keys(w).some((k) => !EXPECT_KEYS.includes(k))
-        || (w.msg === undefined && w.where === undefined) || w.advisory === undefined);
+      // ✓ 期望条目必须先过 `specProblems`（未知键 / msg+where 全缺 / 缺 `advisory` 声明一律转红），
+      //   判据全文在该函数注释，此处不重复。
+      const badSpec = s.expect
+        .flatMap((w) => specProblems(w).map((p) => `${JSON.stringify(w)} → ${p}`));
       if (badSpec.length) {
-        console.log(`ANCHOR MISS  ${s.name}：期望条目非法（只认 ${EXPECT_KEYS.join("/")}，msg/where 至少给一个，且必须声明 advisory）${JSON.stringify(badSpec)}`);
+        console.log(`ANCHOR MISS  ${s.name}：期望条目非法 ${JSON.stringify(badSpec)}`);
         fail = 1;
         continue;
       }
@@ -1523,6 +1536,7 @@ function selftest() {
     }
     fail = checkAdvisoryRouting(results) || fail;
     fail = checkAdvisoryCallSite() || fail;
+    fail = checkSeverityGuard() || fail;
   } finally {
     // ✓ temp 目录在 finally 里清：中途抛异常时既不留残留，退出码也仍是失败。
     fs.rmSync(parent, { recursive: true, force: true });
@@ -1564,19 +1578,53 @@ function checkAdvisoryRouting(results) {
   return fail;
 }
 
-/** 出口路径的调用点文本钉：main 分支必须经分离函数取两侧。
- *  ✓ 依据：上面的归属防线走的是函数本身，看不见 main——把 main 里的调用删掉、退回就地 filter
- *    全量数组，那些断言都不会红，提示级就悄悄变成了硬失败。
- *  ✓ 位置：正则钉的是 main 传实参 `violations` 的那次调用，本文件的其它调用点与本注释都落不
- *    进命中数，故期望恰好 1 次；改名或挪走 main 的调用都要同步这里。 */
+/** 关键调用点的文本钉：四处都必须各存在一次——main 经分离函数取两侧、样本循环经 `specProblems`
+ *  校验期望条目、selftest 调用 severity 探针、`matchesExpect` 里 severity 参与比对的那一行。
+ *  ✓ 依据：其余防线走的都是**函数本身**，看不见调用点。把 main 的调用删掉退回就地 filter，提示级
+ *    就悄悄变成硬失败；把样本循环的 `specProblems` 换成就地判定，校验就分裂成两份口径；把探针的
+ *    调用删掉，「缺声明即非法」重新回到无锚点状态；把 severity 那行比对删掉，声明就只是摆设——
+ *    四种删除都不会让别的断言变红（注入实证）。
+ *  ⚠ 位置：三条正则各自只匹配「带实参的调用形态」，函数定义与本注释都落不进命中数，故每处期望
+ *    恰好 1 次；改名或挪走调用点要同步这里的正则。
+ *  ⚠ 信任链止于本函数：它自己的调用点没有更下游的钉子——再往下就是进程退出码，无处可钉。 */
 function checkAdvisoryCallSite() {
   const src = fs.readFileSync(import.meta.filename, "utf-8");
-  const hits = (src.match(/=\s*splitAdvisory\(\s*violations\s*\)/g) || []).length;
-  if (hits !== 1) {
-    console.log(`ANCHOR MISS  main 经分离函数取两侧的调用点 ${hits} 处（期望恰好 1 次）`);
+  const pins = [
+    [/=\s*splitAdvisory\(\s*violations\s*\)/g, "main 经分离函数取两侧的调用"],
+    [/\.flatMap\(\(\s*w\s*\)\s*=>\s*specProblems\(\s*w\s*\)/g, "样本循环经 specProblems 校验的调用"],
+    [/\n\s*fail\s*=\s*checkSeverityGuard\(\)\s*\|\|\s*fail;/g, "selftest 调用 severity 探针"],
+    [/if \(\s*w\.advisory !== undefined\s*&&\s*e\.advisory !== w\.advisory\s*\)\s*return false;/g,
+      "severity 参与期望比对的判定行"],
+  ];
+  let fail = 0;
+  for (const [re, what] of pins) {
+    const hits = (src.match(re) || []).length;
+    if (hits !== 1) {
+      console.log(`ANCHOR MISS  ${what} ${hits} 处（期望恰好 1 次）`);
+      fail = 1;
+    }
+  }
+  if (!fail) console.log(`OK  调用点文本钉：${pins.length} 处各 1`);
+  return fail;
+}
+
+/** 「期望条目必须声明 `advisory`」这条判据自身的探针：拿合成条目反查 `specProblems`。
+ *  ✓ 依据：样本循环里的校验没有独立锚点——现网期望全部已声明，把「缺声明即非法」那半句删掉后
+ *    没有任何样本会落空，`--selftest` 照旧以 0 退出（复核实证 A12）。探针直接断言「缺声明即
+ *    非法 / 补齐即合法」，改坏校验或改坏 `EXPECT_KEYS` 都会当场转红。
+ *  ⚠ 只判 `advisory` 这一维：未知键与 msg/where 全缺两维每条真实期望都会经过，不需合成条目。 */
+function checkSeverityGuard() {
+  const missing = specProblems({ rule: 1, msg: "x" });
+  const declared = specProblems({ rule: 1, msg: "x", advisory: false });
+  if (!missing.some((p) => /advisory/.test(p))) {
+    console.log("ANCHOR MISS  severity 守卫失效：缺 `advisory` 的期望条目未被判非法");
     return 1;
   }
-  console.log("OK  主流程出口：分离函数调用点 1 处");
+  if (declared.length) {
+    console.log(`ANCHOR MISS  severity 守卫误伤：已声明的合法条目被判非法 ${JSON.stringify(declared)}`);
+    return 1;
+  }
+  console.log("OK  severity 守卫：缺声明即非法、补齐即合法");
   return 0;
 }
 
