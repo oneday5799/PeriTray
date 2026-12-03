@@ -83,15 +83,15 @@ function scanFile(abs) {
     if (!COMMENT_RE.test(l)) continue;
     // ✓ 注释行带行号：断言⑤（符号体检）需要报到 file:line
     commentLines.push({ no: i + 1, text: l });
-    // ✓ 每个标记各按**出现次数**计入，不得「找到一行里有符号就 +1」。
-    // 依据：只记首个时，同一行写了两枚判据符号会漏记一枚；登记表是**下界**
-    //   （断言③ 只在 `have < n` 转红），漏记等于给那一枚开「删了没人管」的口子。
-    // 位置：AGENTS「符号连用一律禁止 / 一行一条判据」的机械兜底，唯一实现点在此。
+    // ✓ 每个标记按**注释行**计入，同一行同一符号只记一次（一行里两种符号齐备则各记 1）。
+    // 依据：AGENTS「符号只许三种含义」节明文「登记表按『含符号的注释行』计数」；按出现
+    //   次数计数会把**提及**符号的说明文字（本文件头部与断言⑤ 的判据句就有）算成额外判据，
+    //   改一句解释文字即可让断言③ 报「该处判据被删」⇒ 假红会把人训练成无视这道闸。
+    // 位置：「连用 / 同行多符号」的禁则由下面的符号体检（STACK_RE）拦，不靠计数口径兜。
     for (const k of MARKERS) {
-      const n = l.split(k).length - 1;
-      if (!n) continue;
+      if (!l.includes(k)) continue;
       const byMark = marks.get(anchor) || new Map();
-      byMark.set(k, (byMark.get(k) || 0) + n);
+      byMark.set(k, (byMark.get(k) || 0) + 1);
       marks.set(anchor, byMark);
     }
   }
