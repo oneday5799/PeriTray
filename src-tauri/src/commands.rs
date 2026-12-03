@@ -544,10 +544,11 @@ pub fn set_device_info(
         // 依据：真正的丢失发生在更早的早退——`config::apply_kind_entry` 开头
         //   `key.is_empty() || !is_known_kind(..)` 即返回（拿不到身份键的设备无处可写），
         //   此时 bool 已是「没变」，调用点收到什么都一样；落盘侧
-        //   `with_config_mut` 出锁后经 `finalize_before_persist` 无条件序列化，与 bool 无关。
+        //   `with_config_mut` 在**配置锁内**就调 `finalize_before_persist` 生成快照
+        //   （`toml::to_string_pretty(..).ok()`），出锁后才 `enqueue_persist`，
+        //   两条路都不读那三枚 bool（入队还只在序列化成功时发生）。
         // 位置：bool 的唯一消费者是 `config.rs` 里钉幂等性的那几个单测；
-        //   身份键缺口在 `wmi_query.rs` 电池行的 `device_key: None`，另案修
-        //   → 已知缺口 A30。
+        //   身份键缺口在 `wmi_query.rs` 电池行的 `device_key: None`（另案修）。
         config::apply_device_rename(c, &original, &new_name);
         config::apply_device_type(c, &device_key, &device_type);
         config::apply_conn_kind(c, &device_key, &conn_kind);
