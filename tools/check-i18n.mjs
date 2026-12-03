@@ -122,7 +122,11 @@ function readQuoted(line, start, q) {
  *  ✓ 括号配对必须走这条同一个分词器：字符串里的 `{}`、Rust 字符字面量 `'{'`、
  *    行注释 / 块注释里的 `{}` 都会让朴素 strip 版算出假闭合点。
  *  ✓ `commentAt` 同属这把分词尺子：字符串里的 `//` 不算注释、块注释状态跨行携带，
- *    块注释若在本行闭合则其后按代码算；判据 5 的「注释不计引用」只用本字段。 */
+ *    块注释若在本行闭合则其后按代码算；判据 5 的「注释不计引用」只用本字段。
+ *  ⚠ 已知漏报类（判据 5 与判据 6 同向失明、无断言兜底）：本分词器不识别 js 正则字面量，
+ *    正则内的转义斜杠（`/\//` 这类路径/URL 写法）被当成行注释起点 ⇒ 同行其后的真引用
+ *    按注释跳过。依据：真仓现 0 例（判据 5 扫的 12 个 js 文件里字面 `\/` 计数为 0）。要补
+ *    的是这把尺子对 `/` 前语境的判定并配一整批样本，✗ 不得在别处另写一份正则识别。 */
 function scanCodeLine(line, st, kind) {
   const out = [];
   let depth = 0;
@@ -325,7 +329,11 @@ function findTestModLine(lines, i) {
 
 /** Rust 测试模块豁免掩码：mask[i] 为真 ⇒ 第 i 行落在「属性行 … 模块闭合花括号行」区间内。
  *  ✓ 闭合点由 scanCodeLine 的花括号净增量推出，从 `mod … {` 行累计回到该行的起始深度为止；
- *  ⚠ 全仓花括号不配对（未闭合 raw string 等）时区间延伸到文件尾，与截断口径同向：宁严不松。 */
+ *  ⚠ 花括号不配对（未闭合 raw string 等）时区间延伸到文件尾，两条判据付出的代价**不对称**：
+ *    判据 6 少计裸中文 ⇒ 撞上「条数 < 预算」分支当场转红，「宁严不松」只在这一侧成立；
+ *    判据 5 把该区间内的引用一并豁免 ⇒ 静默漏报，没有任何断言会红。
+ *    自查：临时去掉 `checkRefs` 里按 `mask[no]` 跳过的那一行再跑判据 5，报错集合有增量
+ *    就说明区间伸到了生产代码上。 */
 function testModMask(lines) {
   const mask = new Array(lines.length).fill(false);
   const st = { block: false };
@@ -542,14 +550,21 @@ function checkRefs(cfg, packs, errors) {
     if (!patterns.length) continue;
     const mask = kind === "rs" ? testModMask(lines) : null;
     // ✓ 必须整文件匹配再回推行号：`\s` 含换行，逐行 `matchAll` 永远够不到 `i18n::tf(` 与
-    //   `"` 之间的换行，跨行写法的键因此脱离防线（改前实测：一批 70 枚新增键里 16 枚够不到）。
-    //   ✗ 报错定位不得退化成只有文件名——判据 5 的可执行性靠行号。
+    //   `"` 之间的换行。盲区量级（口径：拿生产闸门本身当 oracle——把两份包传成空表跑判据 5，
+    //   逐键查有无「引用键 X 不在两份语言包」）：一批 70 枚新增键里判据 5 共 46 枚够不到，
+    //   跨行形态 16 枚由本口径全部捞回，余 30 枚走槽位构造器、不在任何 `t()` 调用点上
+    //   （由 `a2dp_sink.rs` 的槽位用例补）。
+    //   ✗ 报错定位不得退化成只有文件名——判据 5 的可执行性靠行号，行号语义由 selftest
+    //     的跨行样本逐字钉住（期望条目带 `where`）。
     const src = lines.join("\n");
     const starts = lineStarts(lines);
     const stops = commentStops(lines, kind);
     for (const re of patterns) {
       for (const m of src.matchAll(new RegExp(re.source, "g"))) {
-        const keyAt = m.index + m[0].indexOf(m[1]);
+        // ✓ 键偏移由命中尾部反推：三条 REF 模式的 `m[0]` 恒以键串 + 一个闭引号结尾 ⇒ 尾部
+        //   回退键长必落在键串内（与键同行）。✗ 不得用 `m[0].indexOf(m[1])` 搜子串：键串与
+        //   函数名同形时命中的是前缀里那一串，行号退回锚点行、列号也偏到注释判定之前。
+        const keyAt = m.index + m[0].length - m[1].length;
         const no = lineOf(starts, keyAt);
         if (mask && mask[no]) continue;
         // ✓ 注释里的键名不计引用（口径与判据 6「注释不计裸中文」同向）：判定整条命中
@@ -666,8 +681,12 @@ function budgetWrite() {
 }
 
 // ── selftest：判据的常驻注入用例 ───────────────────────────────────
-// ✓ 每个样本声明期望命中的「判据编号 + 消息子串」：锚点粒度必须细到子分支——
-//   只按编号匹配时，删掉某个子检查仍会以同一编号命中，锚点照报 OK。
+// ✓ 每个样本声明期望命中的「判据编号 + 消息子串」，必要时再加 `where`：锚点粒度必须细到
+//   子分支——只按编号匹配时，删掉某个子检查仍会以同一编号命中，锚点照报 OK。
+// ✓ 期望条目可带 `where`：带上就必须与报错定位**逐字相等**（含行号）——只比 msg 时，
+//   把定位写成裸文件名、写成锚点行、或把匹配主体换成含 `\r` 的原文，样本一律看不见。
+// ✓ expect 条目只认 rule / msg / where 三个键，且 msg 与 where 至少给一个：拼错的字段
+//   会被静默忽略，样本就退化成「只按判据号命中」的空断言。
 // ✓ 期望落空必须打印 ANCHOR MISS；只报「几红几绿」而不指认判据，等于没自测。
 // ✓ 期望全绿的样本同样受锚点保护：该分支的豁免逻辑一旦失效，多出的违规同样报 MISS。
 const zhGood = { "app.name": "外设监控", "common.count": "共 {n} 项", "lang.zh-CN": "简体中文", "lang.en-US": "English" };
@@ -938,6 +957,65 @@ const SAMPLES = [
     expect: [],
   },
   {
+    // ✓ 跨行命中的报错行号必须是**键所在行**：整文件匹配拿到的是字符偏移，取锚点行还是键
+    //   行报出的 msg 完全相同 ⇒ 只有逐字比 `where` 才分得开这两种退化。
+    name: "S16 跨行引用的行号取键所在行",
+    files: () => {
+      const s = sampleBase();
+      s["src/widget.rs"] = 'fn f() {\n    let s = i18n::tf(\n        "no.key.crossline",\n        &[("n", "1")],\n    );\n}\n';
+      return s;
+    },
+    expect: [{ rule: 5, msg: "引用键 no.key.crossline 不在两份语言包", where: "src/widget.rs:3" }],
+  },
+  {
+    // ✓ CRLF 夹具必须给出与 LF 同一套行号：`readLines` 已剥 `\r`、`lineStarts` 按「行长 + 1」
+    //   累加 ⇒ 匹配主体只能是 `lines.join("\n")`。依据：判据 5 扫的 69 个 UI 文件里 38 个含
+    //   CRLF；把 `\r` 留在主体里的漂移量 = 键之前的行数，故夹具必须给足前置行，否则漂移不
+    //   跨行、退化看不出来（24 行短注释 + 键行 22 字符 ⇒ 漂移 26 > 22 必然错行）。
+    name: "S16b CRLF 夹具下行号仍取键所在行",
+    files: () => {
+      const s = sampleBase();
+      const pad = Array.from({ length: 24 }, (_, i) => `// 说明 ${i}`).join("\r\n");
+      s["src/widget.rs"] = `${pad}\r\nfn f() {\r\n    let s = i18n::tf(\r\n        "no.key.crlf",\r\n// 尾行是注释\r\n    );\r\n}\r\n`;
+      return s;
+    },
+    expect: [{ rule: 5, msg: "引用键 no.key.crlf 不在两份语言包", where: "src/widget.rs:27" }],
+  },
+  {
+    // ✓ 键偏移由「命中尾部」反推，不得用 `indexOf(m[1])` 在命中串里搜：`m[0]` 恒以键串加一个
+    //   闭引号结尾 ⇒ 尾部回退必落在键行；键串与函数名同形（`tf(` 换行 `"tf"`）时搜子串命中的
+    //   是前缀里的同一串，行号退回锚点行。真仓 0 例，只能靠样本钉。
+    name: "S16c 键串与锚点同形时按尾部回推",
+    files: () => {
+      const s = sampleBase();
+      s["src/widget.rs"] = 'let s = tf(\n    "tf",\n);\n';
+      return s;
+    },
+    expect: [{ rule: 5, msg: "引用键 tf 不在两份语言包", where: "src/widget.rs:2" }],
+  },
+  {
+    // ✓ 整段落在块注释里的跨行示例不得转红（S15b 只钉了 `//` 两头）：文档注释写一段调用
+    //   样例是本仓常态，区间由 `st.block` 跨行携带，锚点行与键行都要被问一遍。
+    name: "S16d 块注释区间内的跨行示例不计引用",
+    files: () => {
+      const s = sampleBase();
+      s["src/widget.rs"] = '/* 用法示例：i18n::tf(\n    "no.key.docblock",\n    &[("n", "1")],\n)\n*/\nfn f() {\n    let s = t("app.name");\n}\n';
+      return s;
+    },
+    expect: [],
+  },
+  {
+    // ✓ 跨行命中要**两端各自**问注释：锚点行是注释、键行是代码 ⇒ 不算引用（那个 `(` 不在
+    //   代码里）。同线的 S15b 两端同时落注释，区分不出「只判键行」的退化写法。
+    name: "S16e 跨行命中的锚点落在注释里不计引用",
+    files: () => {
+      const s = sampleBase();
+      s["src/widget.rs"] = '// 文档：写法是 i18n::tf(\n    "no.key.anchor-in-comment",\nlet c = t("app.name");\n';
+      return s;
+    },
+    expect: [],
+  },
+  {
     name: "GOOD 全绿基线",
     files: () => {
       const s = sampleBase();
@@ -994,12 +1072,33 @@ function runSample(dir, spec, wantDebt) {
   });
 }
 
+/** 期望条目允许的键。✓ 出现别的键名必须转红：拼错的 `whre` 若被静默忽略，样本就退化成
+ *  「只比 msg」的空断言——这正是行号语义失去防线的那条路径。 */
+const EXPECT_KEYS = ["rule", "msg", "where"];
+
+/** 单条期望与真实报错的比对。✓ `where` 缺席时维持「只比判据号 + 消息子串」的旧行为，
+ *  带上则逐字相等（判据 5 的行号语义只有这一处能钉）。
+ *  ⚠ items 侧仍按子串比：判据 6 一条违规携带整批条目，逐字比会把期望钉死在首个条目上。 */
+function matchesExpect(e, w) {
+  if (e.rule !== w.rule) return false;
+  if (w.where !== undefined && e.where !== w.where) return false;
+  if (w.msg === undefined) return true;
+  return e.msg.includes(w.msg) || (e.items || []).some((it) => it.text.includes(w.msg));
+}
+
 function selftest() {
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), "i18n-selftest-"));
   let fail = 0;
   try {
     fail = checkGlobCoverage();
     for (const s of SAMPLES) {
+      const badSpec = s.expect.filter((w) => Object.keys(w).some((k) => !EXPECT_KEYS.includes(k))
+        || (w.msg === undefined && w.where === undefined));
+      if (badSpec.length) {
+        console.log(`ANCHOR MISS  ${s.name}：期望条目非法（只认 ${EXPECT_KEYS.join("/")} 且 msg/where 至少给一个）${JSON.stringify(badSpec)}`);
+        fail = 1;
+        continue;
+      }
       const dir = path.join(parent, s.name.replace(/[^\w-]+/g, "_"));
       const spec = s.files();
       let errors;
@@ -1011,10 +1110,12 @@ function selftest() {
         continue;
       }
       const fired = [...new Set(errors.map((e) => e.rule))].sort();
-      const missed = s.expect.filter((w) => !errors.some((e) => e.rule === w.rule
-        && (e.msg.includes(w.msg) || (e.items || []).some((it) => it.text.includes(w.msg)))));
+      const missed = s.expect.filter((w) => !errors.some((e) => matchesExpect(e, w)));
       if (missed.length) {
-        console.log(`ANCHOR MISS  ${s.name}：期望 ${JSON.stringify(s.expect)}，实发判据 ${JSON.stringify(fired)}（${errors.length} 条）`);
+        // ✓ 实发定位一并打印：`where` 不符时只报「期望什么」，读的人仍要自己复跑才看得见
+        //   闸门当下算出的行号——点名行号才是这条判据的可执行部分。
+        const got = [...new Set(errors.filter((e) => missed.some((w) => e.rule === w.rule)).map((e) => e.where))];
+        console.log(`ANCHOR MISS  ${s.name}：期望 ${JSON.stringify(s.expect)}，实发判据 ${JSON.stringify(fired)}（${errors.length} 条），实发定位 ${JSON.stringify(got)}`);
         fail = 1;
       } else if (s.expect.length === 0 && errors.length > 0) {
         console.log(`ANCHOR MISS  ${s.name}：期望全绿，实发 ${errors.length} 条（判据 ${JSON.stringify(fired)}）`);
