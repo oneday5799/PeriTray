@@ -504,7 +504,7 @@ for (const f of fs.readdirSync(path.join(DIST, "scripts"))) {
   }
 }
 
-// ── `.toast` 必须能渲染换行（第 7 类的另一半）────────────────
+// ── `.toast` 必须能渲染换行（第 7 类的另一半）──────────────
 // showToast 的文案是纯文本（textContent），换行靠 `\n` + `white-space: pre-line`。
 // 少了这条样式，上面那批 `\n` 会退化成空格、两行提示挤成一行——
 // 与「文案里写 HTML 换行标签」是同一个 bug 的两面，故必须成对守住。

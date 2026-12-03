@@ -77,14 +77,14 @@ jobs:
       # ✓ 本地 pre-commit 是**暂存门控**（只在 src / dist / tools 有暂存改动时跑），
       #   CI 是**全量门控**（每次必跑）：本地省的是提交等待，CI 兜的是「没装钩子 /
       #   `--no-verify` / 钩子落后于模板」这三类漏网——前两类本地一条都不会跑。
-      # 依据：本机全量实测 ≈330ms（含 Node 启动；与 check.mjs 的 916ms 同量级，
-      #   远小于本作业的 Node 装依赖时间）。
+      # 依据：耗时口径的唯一来源是 AGENTS「提交自动闸门」的耗时基线（本文件不另记数字，
+      #   各会话实测值不同）；本闸全量跑一次远小于本作业的 Node 装依赖时间。
       - name: Comment invariants (registry anchors + symbol scan)
         run: node tools/check-comment-invariants.mjs
 
       # 语言包一致性与「UI 不硬编码中文」棘轮（CI 硬失败，无跳过开关）。
       # selftest 是同一条脚本的判据锚点用例，只挂 CI 不挂 pre-commit：pre-commit 要守住
-      # AGENTS「提交自动闸门」的耗时基线是各闸门耗时的唯一口径（本机实测：全量 233ms、selftest 263ms）。
+      # AGENTS「提交自动闸门」的耗时基线，而 selftest 不在提交链上。
       - name: i18n consistency and hardcoded-CJK ratchet
         run: node tools/check-i18n.mjs && node tools/check-i18n.mjs --selftest
 
