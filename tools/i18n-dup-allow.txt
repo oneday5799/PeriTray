@@ -5,3 +5,10 @@
 enum.pos-mode-v.fixed-center	enum.pos-mode-h.fixed-center	垂直/水平两档取值必须可分档存储，显示文本刻意共用同一条词
 enum.pos-mode-v.drag	enum.pos-mode-h.drag	同上：拖拽档两轴各自成键，同值是档位可分性的副产物而非漏翻
 settings.nav.about	tray.about	跨面同值：设置导航与托盘菜单的「关于」是同一概念，同值即复用是刻意残留
+common.close	common.toggle.off	「关闭」在中文里一名多义：窗口动作用 Close，开关态用 Turn off，英文必须分开
+common.close	settings.general.log-level.off	同上：日志级别档是状态 Off，不是动作 Close；zh 共用一条属中文更省
+common.toggle.off	settings.general.log-level.off	开关态 Turn off 与级别档 Off 分属两处 UI，语义确应不同（zh 同值不构成漏改）
+enum.category.audio	tray.audio-devices	跨面同值：枚举类目名与托盘子菜单标题指同一概念，改 en 大小写后同值即复用
+enum.category.usb	popup.volume.input	类目用复数（一类设备），音量行用单数（这一台设备）——数量本身就是语义
+popup.volume.shortcut	settings.nav.shortcut	弹窗字段是单条快捷键（Shortcut），设置导航是整页（Shortcuts）
+settings.nav.audio	tray.volume-control	设置页用全称 Volume control 说明这是一页，托盘菜单按短标签惯例只写 Volume
