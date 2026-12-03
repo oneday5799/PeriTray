@@ -1,7 +1,6 @@
 {
   "app.name": "外设监控",
   "common.unknown": "未知",
-  "common.not-available": "N/A",
   "common.count": "共 {n} 项，剩 {left}",
   "common.close": "关闭",
   "common.device-info": "设备信息",

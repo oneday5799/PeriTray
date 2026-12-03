@@ -1,7 +1,6 @@
 {
   "app.name": "Peripheral Monitor",
   "common.unknown": "Unknown",
-  "common.not-available": "N/A",
   "common.count": "{n} items, {left} left",
   "common.close": "Close",
   "common.device-info": "Device info",
