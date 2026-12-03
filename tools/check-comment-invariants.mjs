@@ -16,7 +16,8 @@
  *         全仓总数不低于 FLOOR、`§` 指针能解析到真实章节、
  *         注释里没有白名单外符号（仅 ✓/✗/⚠/↔）/ 变体选择符 / 符号连用。
  * ⚠ 前四条只看 `src-tauri/src` + `tools`（登记锚点靠 Rust 符号正则，前端文件没有
- *    可用锚点）；只有**符号体检**多看 `src-tauri/dist` 的 `.js`/`.html`。
+ *    可用锚点）；只有**符号体检**多看 `src-tauri/dist` 的 `.js`/`.html`/`.css`，
+ *    并连 `tools/local/*.py` 一起看。
  *    ⇒ 前端注释里删掉一条判据不会转红，「符号写错 / 用了 emoji」会。
  * ✗ **不保证**「留下的解释都是对的」—— 哪些解释值得留是判断题，只能靠评审。
  *    登记表文件头已写明这条边界，避免它被当成「注释已达标」的证明。
@@ -37,19 +38,116 @@ const WIKI_DIR = path.resolve(ROOT, "..", "PeriTray.wiki");
 // 依据：断言⑤ 只依赖 `commentLines` + `GLYPH_WHITELIST`，与锚点无关，
 //   所以它能覆盖 `src-tauri/dist` 而登记表不能（i18n 这轮大量改前端注释，正需要它兜底）。
 // 位置：文件集口径只在这四个常量里，`--write` 与断言⑤ 都从它们派生。
+// ✓ `SYMBOL_EXTS` 必须覆盖**仓库里所有带注释的源文件后缀**：符号禁则写的是「代码注释」，
+//   不看后缀 ⇒ 漏一种语言 = 那种语言的注释完全脱保（本仓的 `.css` 与 `tools/local/*.py`
+//   曾整体不在名单里，实测 4 行 `.css` 判据 + 1189 行 `.py` 注释一次都不被检查）。
 const REGISTRY_DIRS = ["src-tauri/src", "tools"];
 const REGISTRY_EXTS = [".rs", ".mjs"];
 const SYMBOL_DIRS = [...REGISTRY_DIRS, "src-tauri/dist"];
-const SYMBOL_EXTS = [...REGISTRY_EXTS, ".js", ".html"];
+const SYMBOL_EXTS = [...REGISTRY_EXTS, ".js", ".html", ".css", ".py"];
 
 const MOD_RE = /^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z0-9_]+)/;
 const FN_RE = /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+|static\s+)?fn\s+([A-Za-z0-9_]+)/;
 const CONST_RE = /^\s*(?:pub\s+)?(?:const|static)\s+([A-Z][A-Z0-9_]*)\s*:/;
 const IMPL_RE = /^\s*impl\s/;
-// ✓ 注释行的识别口径：`//` / `/*` / 块注释续行 `*` / HTML 注释 `<!--` `-->`。
-//   漏了 HTML 那两条，`dist/*.html` 里整段 `<!-- … -->` 判据就扫不到（静默放行）；
-//   ⚠ 与 `.rs` 一样是**行首**口径：行尾追加注释与多行块注释的中间行一律不在范围内。
-const COMMENT_RE = /^\s*(\/\/|\/\*|\*|<!--|-->)/;
+// ── 注释识别：块注释状态机（✗ 不是行首正则）──────────────────────
+// ✓ 每行的注释文本必须由**逐字符状态机**给出：行首近似（`/^\s*(\/\/|\/\*|\*|<!--)/`）
+//   只认「整行以注释符开头」，于是三类注释全漏——多行块注释的续行（`popup.css:270` 的
+//   `⚠ …` 缩进续行）、行尾注释（`taskbar_widget.rs` 的 `// ✓ 用户改音量…`）、
+//   以及 `.py` 的三引号 docstring。漏一类 = 那类注释里的违规符号静默放行。
+// 依据：本仓实测在行首口径外还有 5 行多行 HTML 注释体、4 行 `.css` 判据、
+//   1189 行 `.py` 注释、8 行带 `✓/✗/⚠` 的行尾注释完全不可见。
+// 位置：词法只在这张 `LEX_BY_*` 表里，`--write` 与断言④⑤ 共用同一次扫描结果。
+const LEX_C_LIKE = { line: ["//"], block: [["/*", "*/"]], str: ['"', "'", "`"] };
+// ✓ `.py` 的三引号按**块注释**（进 `block`）而不是按字符串处理：docstring 写的就是判据正文，
+//   按字符串跳过 ⇒ 整段脱保。代价是三引号当数据模板用的块也会被查符号——本仓只有
+//   `tools/local/inject-pin-write-tests.py` 的 `RETAIN_BLOCK` 一处，内容本身合规。
+const LEX_PY = { line: ["#"], block: [['"""', '"""'], ["'''", "'''"]], str: ['"', "'"] };
+const LEX_CSS = { line: [], block: [["/*", "*/"]], str: ['"', "'"] };
+// ⚠ HTML 只给 `<!-- -->`：两份 dist 页都是外链脚本、无内联 `<script>`/`<style>`，
+//   加 C 系词法反而会把属性里的 `/` 当注释起点。
+const LEX_HTML = { line: [], block: [["<!--", "-->"]], str: [] };
+const LEX_BY_EXT = {
+  ".rs": LEX_C_LIKE, ".mjs": LEX_C_LIKE, ".js": LEX_C_LIKE,
+  ".py": LEX_PY, ".css": LEX_CSS, ".html": LEX_HTML,
+};
+
+/**
+ * 跳过一个引号串。`'` `"` 按**单行**处理（Rust 生命周期 `\'a`、JS 撇号都不是串），
+ * 未闭合就退回当普通字符，✗ 不得把后面整段吞掉；反引号可跨行。
+ */
+function skipString(src, i, q) {
+  if (q === "`") {
+    let j = i + 1;
+    while (j < src.length) {
+      if (src[j] === "\\") j += 2;
+      else if (src[j] === q) break;
+      else j++;
+    }
+    return j + 1;
+  }
+  let j = i + 1;
+  while (j < src.length && src[j] !== "\n") {
+    if (src[j] === "\\") { j += 2; continue; }
+    if (src[j] === q) return j + 1;
+    j++;
+  }
+  return i + 1;
+}
+
+/** 返回源码里所有注释区间 `[起, 止)`；字符串内的注释符不算。 */
+function commentRanges(src, lex) {
+  const opens = new Set([
+    ...lex.block.flatMap(([o]) => o[0]), ...lex.line.map((t) => t[0]), ...lex.str,
+  ]);
+  const ranges = [];
+  let i = 0;
+  while (i < src.length) {
+    if (!opens.has(src[i])) { i++; continue; }
+    const bk = lex.block.find(([o]) => src.startsWith(o, i));
+    if (bk) {
+      const j = src.indexOf(bk[1], i + bk[0].length);
+      const e = j < 0 ? src.length : j + bk[1].length;
+      ranges.push([i, e]);
+      i = e;
+      continue;
+    }
+    const lc = lex.line.find((t) => src.startsWith(t, i));
+    if (lc) {
+      const j = src.indexOf("\n", i);
+      const e = j < 0 ? src.length : j;
+      ranges.push([i, e]);
+      i = e;
+      continue;
+    }
+    i = skipString(src, i, src[i]);
+  }
+  return ranges;
+}
+
+/** 把注释区间摊成 `[{no, text}]`：一行只出一条，`text` 是**本行落在注释里的部分**。 */
+function commentLinesOf(src, lex) {
+  const ranges = commentRanges(src, lex);
+  const lines = src.split("\n");
+  const out = [];
+  let pos = 0;
+  let r = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const end = pos + lines[i].length;
+    while (r < ranges.length && ranges[r][1] <= pos) r++;
+    let text = "";
+    for (let k = r; k < ranges.length && ranges[k][0] < end; k++) {
+      const s = Math.max(ranges[k][0], pos);
+      const e = Math.min(ranges[k][1], end);
+      if (s < e) text += `${text ? " " : ""}${src.slice(s, e)}`;
+      if (ranges[k][1] > end) break; // 跨行块注释：同一条区间后面几行还要用
+    }
+    if (text.trim()) out.push({ no: i + 1, text });
+    pos = end + 1;
+  }
+  return out;
+}
+
 
 function eachFile(dir, exts, out = []) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -67,29 +165,33 @@ function eachFile(dir, exts, out = []) {
 /** 扫一个文件，返回 Map<锚点, Map<标记, 次数>> 与该文件的注释行数组。 */
 function scanFile(abs) {
   const rel = path.relative(ROOT, abs).replace(/\\/g, "/");
-  const lines = fs.readFileSync(abs, "utf-8").split("\n");
+  const src = fs.readFileSync(abs, "utf-8");
+  const lines = src.split("\n");
+  const lex = LEX_BY_EXT[path.extname(abs)] || LEX_C_LIKE;
+  const commentByLine = new Map(commentLinesOf(src, lex).map((c) => [c.no, c.text]));
   const marks = new Map();
   const commentLines = [];
   let anchor = "<file>";
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i];
     let m = MOD_RE.exec(l);
-    if (m) { anchor = `mod ${m[1]}`; continue; }
-    m = FN_RE.exec(l);
-    if (m) { anchor = `fn ${m[1]}`; continue; }
-    m = CONST_RE.exec(l);
-    if (m) { anchor = `const ${m[1]}`; continue; }
-    if (IMPL_RE.test(l)) anchor = `${anchor.split(" fn ")[0]} impl`;
-    if (!COMMENT_RE.test(l)) continue;
+    if (m) anchor = `mod ${m[1]}`;
+    else if ((m = FN_RE.exec(l))) anchor = `fn ${m[1]}`;
+    else if ((m = CONST_RE.exec(l))) anchor = `const ${m[1]}`;
+    else if (IMPL_RE.test(l)) anchor = `${anchor.split(" fn ")[0]} impl`;
+    // ✓ 锚点行自己的行尾注释也要计入：`fn x() { // ✗ …` 的判据就挂在被保护的符号上，
+    //   旧口径在锚点行 `continue` ⇒ 这类判据既不入登记表也过不了符号体检。
+    const text = commentByLine.get(i + 1);
+    if (text === undefined) continue;
     // ✓ 注释行带行号：断言⑤（符号体检）需要报到 file:line
-    commentLines.push({ no: i + 1, text: l });
+    commentLines.push({ no: i + 1, text });
     // ✓ 每个标记按**注释行**计入，同一行同一符号只记一次（一行里两种符号齐备则各记 1）。
     // 依据：AGENTS「符号只许三种含义」节明文「登记表按『含符号的注释行』计数」；按出现
     //   次数计数会把**提及**符号的说明文字（本文件头部与断言⑤ 的判据句就有）算成额外判据，
     //   改一句解释文字即可让断言③ 报「该处判据被删」⇒ 假红会把人训练成无视这道闸。
     // 位置：「连用 / 同行多符号」的禁则由下面的符号体检（STACK_RE）拦，不靠计数口径兜。
     for (const k of MARKERS) {
-      if (!l.includes(k)) continue;
+      if (!text.includes(k)) continue;
       const byMark = marks.get(anchor) || new Map();
       byMark.set(k, (byMark.get(k) || 0) + 1);
       marks.set(anchor, byMark);
@@ -255,8 +357,9 @@ if (fs.existsSync(WIKI_DIR)) {
 //   变体选择符 U+FE0F 也拦——带 VS16 的 ⚠ 是 emoji 呈现，裸字符是唯一合规形态。
 //   同一符号双写、或 ✓ 与 ✗ 同行混排（含仅隔空格的形态）一律拦：一行只写一条判据，
 //   同行多符号会让「按行锚定的登记表」与判据条目对不上号。
-// ✓ 本条走 `SYMBOL_DIRS` 口径（含 `src-tauri/dist` 的 `.js`/`.html`）——它与锚点无关，
-//   多覆盖一处只会多报，不会像登记表那样把粒度稀释成 `<file>`。
+// ✓ 本条走 `SYMBOL_DIRS` 口径（含 `src-tauri/dist` 的 `.js`/`.html`/`.css` 与
+//   `tools/local/*.py`）——它与锚点无关，多覆盖一处只会多报，
+//   不会像登记表那样把粒度稀释成 `<file>`。
 const GLYPH_WHITELIST = new Set([0x2713, 0x2717, 0x26a0, 0x2194]);
 const STACK_RE = /✓\s*✓|✗\s*✗|⚠\s*⚠|✗\s*✓|✓\s*✗/;
 for (const rec of symbolScanned.values()) {
