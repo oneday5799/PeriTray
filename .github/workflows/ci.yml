@@ -73,6 +73,14 @@ jobs:
       - name: Frontend integrity checks
         run: node tools/check.mjs
 
+      # 承重注释不变量登记表 + 注释符号体检（AGENTS「注释体例」的机械兜底）。
+      # ✓ 本地 pre-commit 是**暂存门控**（只在 src / dist / tools 有暂存改动时跑），
+      #   CI 是**全量门控**（每次必跑）：本地省的是提交等待，CI 兜的是「没装钩子 /
+      #   `--no-verify` / 钩子落后于模板」这三类漏网——前两类本地一条都不会跑。
+      # 依据：本机全量实测 ≈230ms（与 check.mjs 的 916ms 同量级，远小于本作业的 Node 装依赖时间）。
+      - name: Comment invariants (registry anchors + symbol scan)
+        run: node tools/check-comment-invariants.mjs
+
       # 语言包一致性与「UI 不硬编码中文」棘轮（CI 硬失败，无跳过开关）。
       # selftest 是同一条脚本的判据锚点用例，只挂 CI 不挂 pre-commit：pre-commit 要守住
       # AGENTS 的 1s 预算（本机实测：全量 233ms、selftest 263ms，而 check.mjs 单条已 916ms）。
