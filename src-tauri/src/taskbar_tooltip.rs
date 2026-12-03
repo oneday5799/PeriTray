@@ -1010,14 +1010,11 @@ fn ensure_window() -> HWND {
     }
     TIP_HWND.store(hwnd as isize, Ordering::Release);
     let pal = current_palette();
+    let light_bg = pal.bg == PALETTE_LIGHT.bg;
     crate::process::append_log(&format!(
-        "[widget] tooltip: tip 窗已建 hwnd={:#x} 主题={} 圆角={}px 画布边距={}px",
+        "[widget] tooltip: tip 主题={} 窗已建 hwnd={:#x} 圆角={}px 画布边距={}px",
+        if light_bg { "浅" } else { "深" },
         hwnd as isize,
-        if pal.bg == PALETTE_LIGHT.bg {
-            "浅"
-        } else {
-            "深"
-        },
         TIP_CORNER_R_PX,
         shadow_pad(pal)
     ));
@@ -1205,13 +1202,12 @@ mod tests {
         assert_eq!(TIP_CORNER_R_PX, 4);
         // base.css:907  border: 1px solid
         assert_eq!(TIP_BORDER_PX, 1);
-        // ⚠ 字号/行高**有意偏离 base.css**（用户两次要求：「太虚太小」⇒ 14px；
-        // 与面板对齐 ⇒ 15px）。base.css 是 12px / 16px；
-        //   这里断言的是**当前的、有意为之**的偏离值。
+        // ⚠ 字号/行高**有意偏离 base.css**（12px / 16px）：这里断言的是**当前的、
+        //   有意为之**的偏离值。
         //   ✗ 改这两个值前先确认用户是否改主意——不是「顺手对齐回 CSS」。
         assert_eq!(
             TIP_FONT_PX, 15,
-            "用户 2026-09-29 要求与面板对齐到 15px（base.css 是 12px）"
+            "与面板对齐到 15px 是有意偏离 base.css 的 12px"
         );
         // ✓ 行高**不得有硬编码常数**（见 `line_h_px`）：它取自 `GetTextMetricsW`
         //   的 `tmHeight + tmExternalLeading`，换字体/字号自动跟随 ⇒ 这里只断言

@@ -45,8 +45,8 @@ src-tauri/src/state.rs	4
 src-tauri/src/taskbar_layout.rs	1
 src-tauri/src/taskbar_music.rs	3
 src-tauri/src/taskbar_orientation.rs	0
-src-tauri/src/taskbar_tooltip.rs	2
-src-tauri/src/taskbar_widget.rs	36
+src-tauri/src/taskbar_tooltip.rs	0
+src-tauri/src/taskbar_widget.rs	22
 src-tauri/src/toast.rs	0
 src-tauri/src/tray.rs	0
 src-tauri/src/update.rs	0
