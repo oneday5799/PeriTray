@@ -247,7 +247,7 @@ impl WindowFlags {
     // ✗ 不得为「系统最小化/最大化动画」恢复此位：动画只播给带 WS_CAPTION 的窗，
     // 但位一出现 DWM 即叠画系统标题 band + 三键且**单向不可消**（创建期缓存 +
     // 事后补位均触发、摘位与 FRAMECHANGED 不消、NCRP_DISABLED 在 26300 已移除），
-    // 会盖在自绘标题栏上（2026-11 真机 26300 红显法 + 帧差实测否决，→ Wiki 07
+    // 会盖在自绘标题栏上（真机 26300 红显法 + 帧差实测否决，→ Wiki 07
     // §17.10）。动画不补：Win10 无框态瞬时切换；Win11 走原生标题栏自带系统
     // 动画（应用侧 native_titlebar_mode 判据，→ Wiki 07 §17.11）。
     style |= WS_CLIPSIBLINGS;

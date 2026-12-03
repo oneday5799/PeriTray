@@ -986,8 +986,8 @@ src-tauri/src/wireless_24g/hid_link.rs	fn no_scope_keeps_everything	✗	1
 src-tauri/src/wmi_query.rs	fn mark_phone_rows_writes_only_the_icon_flag	✗	1
 src-tauri/src/wmi_query.rs	fn query_devices_with	✗	2
 tools/cdp-eval.mjs	<file>	✗	1
-tools/check-comment-invariants.mjs	<file>	✓	24
-tools/check-comment-invariants.mjs	<file>	✗	22
+tools/check-comment-invariants.mjs	<file>	✓	32
+tools/check-comment-invariants.mjs	<file>	✗	27
 tools/check-i18n.mjs	<file>	✓	113
 tools/check-i18n.mjs	<file>	✗	33
 tools/check-rust-warnings.mjs	<file>	✗	1
@@ -1009,4 +1009,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	1886
+# FLOOR	✗+✓ 总数下界	1899

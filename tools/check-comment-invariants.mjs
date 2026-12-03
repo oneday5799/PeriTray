@@ -15,12 +15,13 @@
  * 保证：登记表里的每个 (文件, 锚点) 仍在、该处 `✗`/`✓` 数量没减少、
  *         全仓总数不低于 FLOOR、`§` 指针能解析到真实章节、
  *         注释里没有白名单外符号（现值 ✓/✗/⚠/↔，唯一口径是下面的 `GLYPH_WHITELIST` 常量）/
- *         变体选择符 / 符号连用。
+ *         变体选择符 / 符号连用、生产注释里没有日期形态。
  * ⚠ 前四条只看 `src-tauri/src` + `tools` 的 `.rs`/`.mjs`（登记锚点靠 Rust 符号正则，
- *    前端文件没有可用锚点）；只有**符号体检**多看 `src-tauri/dist` 的
- *    `.js`/`.html`/`.css`、`tools/local/*.py`、`src-tauri/msix/*.ps1` 与无后缀的
- *    `tools/pre-commit`（完整名单就是 `REGISTRY_*` / `SYMBOL_*` 五个常量）。
- *    ⇒ 前端注释里删掉一条判据不会转红，「符号写错 / 用了 emoji」会。
+ *    前端文件没有可用锚点）；**符号体检**与**日期体检**多看 `src-tauri/dist`——
+ *    符号体检还覆盖 `.js`/`.html`/`.css`、`tools/local/*.py`、`src-tauri/msix/*.ps1` 与
+ *    无后缀的 `tools/pre-commit`，日期体检另补 `src-tauri/build.rs` 与 `src-tauri/tao-fork/`
+ *    （完整名单就是 `REGISTRY_*` / `SYMBOL_*` / `DATE_*` 八个常量）。
+ *    ⇒ 前端注释里删掉一条判据不会转红，「符号写错 / 用了 emoji / 写了日期」会。
  * ✗ **不保证**「留下的解释都是对的」—— 哪些解释值得留是判断题，只能靠评审。
  *    登记表文件头已写明这条边界，避免它被当成「注释已达标」的证明。
  *
@@ -44,7 +45,8 @@ const WIKI_DIR = path.resolve(ROOT, "..", "PeriTray.wiki");
 // 依据：以下四类注释今天合规，但扩名单前**一枚符号都扫不到**（按 `GLYPH_WHITELIST`
 //   里的字符做 `grep -rE … | wc -l` 即可复跑核对）：`src-tauri/dist/styles/*.css` 5 行 /
 //   `tools/local/*.py` 267 行 / `src-tauri/msix/*.ps1` 2 行 / `tools/pre-commit` 4 行。
-// 位置：文件集口径只在这五个常量里，`--write` 与断言⑤ 都从它们派生；
+// 位置：文件集口径只在这八个常量里（`DATE_*` 三个是断言⑥ 的生产侧集合，与 `SYMBOL_*` 有交集
+//   但**刻意更宽**——`build.rs` 与 `tao-fork` 只做日期体检），`--write`、断言⑤、断言⑥ 都从它们派生；
 //   ✗ 不得在别处再拼一份文件列表（判据与名单分两处 = 必然漂移）。
 const REGISTRY_DIRS = ["src-tauri/src", "tools"];
 const REGISTRY_EXTS = [".rs", ".mjs"];
@@ -678,6 +680,93 @@ for (const rec of symbolScanned.values()) {
       problems.push(`${rec.rel}:${no} 符号连用（同行至多一个）`);
     }
   }
+}
+
+// ── 断言 ⑥：生产注释禁日期形态 ──────────────────────────────────
+// ✓ 判据：`DATE_DIRS` 里的注释文本不得出现 `20YY-MM` / `20YY-MM-DD`；要留时间线一律进 Wiki，
+//   代码里最多留一句 `→ Wiki NN §x.y`。
+// 依据：日期记的是「当时怎么推出来的」，属演进史——它随分支前进腐烂（写「HEAD」的集合端点
+//   实测已从 70 枚漂到 360 枚，见 `check-i18n.mjs` 盲区量级那条），且删掉日期不影响判据成立。
+//   ⚠ 裸年份（`2026`）与平台构建号（`26300`）不在此列——它们是**可复核的事实依据**，
+//   删掉反而让「为什么不能用魔数」失去数字，故正则要求 `20\d{2}` 后**必须紧跟 `-`**。
+// ✓ 位置：日期形态只在下面四个常量里，✗ 不得在文档里另抄一份正则（双源必然漂移）。
+// ⚠ `tools/` 不在口径内：一次性验收脚本的日期与提交号是「证据位置」本身（AGENTS 注释三段
+//   里的「位置」段），钉成硬零会毁掉可复核性；而且本条的夹具自己就得含日期。
+const DATE_DIRS = ["src-tauri/src", "src-tauri/dist"];
+// ✓ 生产侧还有两处不在 `SYMBOL_DIRS` 里、必须单独补扫：`src-tauri/build.rs`（仓根单文件）
+//   与 `src-tauri/tao-fork/`（vendored 树——上游文件不受本仓符号纪律约束，故**不进**符号体检，
+//   但我们自己加的中文注释里的日期照样属演进史）。
+//   依据：实测 fork 的 112 个 `.rs` 只有 1 处日期命中 ⇒ 纳入只多一次剥离。
+//   位置：文件集仍走 `scanSet` / `scanFile` 与 `SYMBOL_EXTS`，✗ 不另写一套读取与后缀表。
+const DATE_EXTRA_DIRS = ["src-tauri/tao-fork"];
+const DATE_EXTRA_FILES = ["src-tauri/build.rs"];
+// ⚠ 区间写法（夹具钉住的两向边界）：`2020-2025` **不命中**——四位年份后没有 `-NN` 续接，
+//   而 `(?:-\d{2}){1,2}` 的下限是 1；`2025-27` **命中**——两位结尾恰好像「年-月」。
+//   后者是假红方向（改写成「2025 至 2027」即解），✗ 不得为它放宽正则：放宽会连带漏掉 `2026-11`。
+const DATE_RE = /\b20\d{2}(?:-\d{2}){1,2}\b/g;
+// ✓ 夹具是这条断言的**正向对照**：词法器一旦把某种注释形态吃掉，生产侧扫描会「零命中」
+//   并判绿——只有夹具按形态逐条要求命中数，才能区分「确实干净」与「没扫到」。
+//   依据：本仓已因「嵌套反引号模板让文件尾部 5 行判据凭空消失」踩过一次假绿。
+const DATE_CASES = [
+  { name: "行注释里的完整日期", lex: LEX_C_LIKE, lines: ["let _ = 1; // 记于 2026-09-28"], want: 1 },
+  { name: "块注释续行里的年月", lex: LEX_C_LIKE, lines: ["/* 首行", " * 2026-11 实测否决", " */"], want: 1 },
+  { name: "HTML 注释", lex: LEX_HTML, lines: ["<div></div>", "<!-- 用户 2026-09-28 要求 -->"], want: 1 },
+  { name: "字符串字面量不算", lex: LEX_C_LIKE, lines: ['const V: &str = "2026-09-28";'], want: 0 },
+  { name: "裸年份与构建号不算", lex: LEX_C_LIKE, lines: ["// 26300 与 2026 都不是日期"], want: 0 },
+  { name: "四位年份区间不算日期", lex: LEX_C_LIKE, lines: ["// 覆盖 2020-2025 与 2021-2024 两段"], want: 0 },
+  { name: "两位结尾的区间按年月命中", lex: LEX_C_LIKE, lines: ["// 区间 2025-27 会被当成年月"], want: 1 },
+];
+
+/** 跑日期夹具，返回不符项（空数组 = 全中）。✗ 不得在此 `process.exit`：断言⑥ 每次都要调它。 */
+function dateSelftest() {
+  // ✓ 条数按下界断言（同 `lexSelftest`）：删夹具会让自检当场失效。
+  const bad = DATE_CASES.length < 7
+    ? [`日期夹具只剩 ${DATE_CASES.length} 条（下界 7）⇒ 自检本身失效，✗ 不得删用例让它变绿`]
+    : [];
+  for (const c of DATE_CASES) {
+    const src = `${c.lines.join("\n")}\n`;
+    // ✓ 每次现取新正则对象：带 `g` 的共享正则在 `matchAll` / `test` 之间保留 `lastIndex`。
+    const re = new RegExp(DATE_RE.source, "g");
+    const got = commentLinesOf(src, c.lex)
+      .reduce((n, l) => n + [...l.text.matchAll(re)].length, 0);
+    if (got !== c.want) bad.push(`${c.name}：期望命中 ${c.want} 处，实得 ${got}`);
+  }
+  return bad;
+}
+
+{
+  const bad = dateSelftest();
+  if (bad.length) {
+    for (const b of bad) console.log(`  · ${b}`);
+    console.log("[check-comment-invariants] ✗ 日期夹具不符 ⇒ 断言⑥ 的零命中不可信，先修扫描");
+    process.exit(1);
+  }
+  // ✓ 记录集从 `symbolScanned` 复用（同一份注释行与行号），补扫部分才新建：
+  //   两处集合合成一个 Map，✗ 不得对同一文件扫两遍（口径漂移就从这里开始）。
+  const dateRecs = new Map();
+  for (const [rel, rec] of symbolScanned) {
+    if (DATE_DIRS.some((d) => rel.startsWith(`${d}/`))) dateRecs.set(rel, rec);
+  }
+  scanSet(DATE_EXTRA_DIRS, SYMBOL_EXTS, dateRecs);
+  for (const rel of DATE_EXTRA_FILES) {
+    const abs = path.join(ROOT, rel);
+    if (fs.existsSync(abs) && !dateRecs.has(rel)) dateRecs.set(rel, scanFile(abs));
+  }
+  let dateHits = 0;
+  for (const rec of dateRecs.values()) {
+    const re = new RegExp(DATE_RE.source, "g");
+    for (const { no, text } of rec.commentLines) {
+      for (const m of text.matchAll(re)) {
+        dateHits++;
+        problems.push(`${rec.rel}:${no} 注释含日期「${m[0]}」——演进史进 Wiki，代码只留判据`);
+      }
+    }
+  }
+  // ✓ 报告必须打出「扫了几个文件 / 命中几处」：漏登记一种文件形态与真的干净，
+  //   只能靠这行数字区分（同符号体检的 dist 计数口径）。
+  info.push(
+    `日期体检 ${dateRecs.size} 个生产文件（夹具 ${DATE_CASES.length} 条全中）命中 ${dateHits} 处`,
+  );
 }
 
 // ── 报告 ──
