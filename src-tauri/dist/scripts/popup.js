@@ -321,7 +321,7 @@ onTauriEvent("switch-tab", (e) => {
 //   不重取则 `applyI18n()` 仍用旧包；设备卡片由渲染期 `t()` 取名，不重渲染则残留旧语言。
 // ✓ 音量面板文案同为渲染期 `t()` 产出，且 `switchToTab` 在目标==当前 tab 时早退，
 //   故停在音量 tab 时必须在此显式重取，否则残留旧语言。
-// ✓ `notify: false`：本轮是文案刷新，不是用户点「刷新」，不该报「已刷新」。
+// ✓ `notify: false`：这条链路是文案刷新，不是用户点「刷新」，不该报「已刷新」。
 onTauriEvent("locale-changed", async () => {
   await i18nLoad(true);
   applyI18n();

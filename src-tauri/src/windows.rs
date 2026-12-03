@@ -551,10 +551,9 @@ pub enum SysmenuHealOutcome {
 /// 创建 TAURI_DRAG_RESIZE_BORDERS 子窗口盖住边缘吃掉点击（真机实测）。
 /// ✗ 不得为「系统最小化/最大化动画」保留 CAPTION 位：位一旦出现 DWM 即画
 /// 系统标题 band + 三键且**事后摘位不消**（创建期缓存 + 事后补位单向上锁，
-/// NCRP_DISABLED 在 26300 已移除返回 E_INVALIDARG，2026-11 实测否决，
-/// → Wiki 07 §17.10）。动画不做补齐：Win10 无框态 min/max/restore 为瞬时
-/// 切换（历史上一直如此，接受）；系统动画只由 Win11 原生标题栏形态自带
-/// （判据见 native_titlebar_mode）。
+/// NCRP_DISABLED 在 26300 已移除返回 E_INVALIDARG，→ Wiki 07 §17.10）。
+/// 动画不做补齐：Win10 无框态 min/max/restore 为瞬时切换（接受，不补齐）；
+/// 系统动画只由 Win11 原生标题栏形态自带（判据见 native_titlebar_mode）。
 #[derive(Clone, Copy)]
 pub enum FramelessProfile {
     Popup,
