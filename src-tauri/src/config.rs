@@ -653,7 +653,7 @@ fn backfill_device_name_keys(config: &mut Config) -> bool {
 fn fold_pinned_alias_into_device_names(config: &mut Config) -> bool {
     // 先收集再改：`device_names` 的插入与 `alias` 的清空都会改变被遍历的结构。
     //
-    // ✓ **折叠后必须清掉 `alias` 本身**（P0，用户 评审定案）：
+    // ✓ **折叠后必须清掉 `alias` 本身**：
     //   `resolved_display_name` 的第 1 级是 `pin.alias`、**优先于** `device_names`。
     //   若只折进全局表却留着 alias，用户日后全局改名为 Y 时：
     //   任务栏仍显示 alias「X」、其余各处显示 Y ⇒ **刚修掉的不一致原样复发**，
@@ -946,7 +946,7 @@ pub fn resolve_device_name_in(
     // ✗ 为什么必须有：前两级只看 `core_name(raw)` 与 `raw` 两个**确定的**键。
     //   当「短名键是空白、长形态键有值」时（手改配置 / 历史条目），
     //   音量页走长形态能取到别名、设备页走短名却只能回落原名
-    //   ⇒ **同一设备两套名字**，正是本轮一直在消灭的那类不一致。
+    //   ⇒ **同一设备两套名字**，正是设备名解析单一口径要消灭的那类不一致。
     //
     // ⚠ 多个同源键同时有效时按**键名排序**取第一个：`HashMap` 迭代顺序不确定，
     //   不排序就会「同一个配置每次启动显示的名字可能不同」。
@@ -1517,7 +1517,7 @@ fn persist_now(job: &PersistJob) {
         return;
     }
 
-    // #23 脏检查：内容未变化时跳过写盘（减少高频配置操作的 I/O）
+    // 脏检查：内容未变化时跳过写盘（减少高频配置操作的 I/O）
     //
     // ⚠ 守卫必须收在块内，不能提升到函数作用域：本函数末尾（写盘成功后）
     // 还要**再取一次同一把锁**，Mutex 不可重入 ⇒ 同线程重复加锁 = 直接死锁。
@@ -1724,7 +1724,7 @@ impl Drop for ConfigLockDepthGuard {
 
 /// 只读访问配置。
 ///
-/// **锁纪律（P0 死锁防护，勿破坏）**：闭包内**只允许纯内存操作**（读字段、clone、算术）。
+/// **锁纪律（死锁防护，勿破坏）**：闭包内**只允许纯内存操作**（读字段、clone、算术）。
 /// 禁止在闭包内调用任何「向主线程分发并同步等待」的 API，典型为：
 /// Tauri 菜单（`MenuItem::with_id` / `Submenu::append` / `set_text` / `set_menu` /
 /// `set_icon` / `set_tooltip`）、窗口 getter（`is_visible` / `hwnd` / `show`）、
@@ -1766,7 +1766,7 @@ fn finalize_before_persist(config: &mut Config) -> (bool, Option<String>) {
 
 /// 可变访问配置（改内存 + 归一化 + 同步日志缓存 + 序列化快照，落盘交给写线程）。
 ///
-/// **锁纪律（P0 死锁防护，勿破坏）**：同 [`with_config`]——闭包内只允许纯内存操作，
+/// **锁纪律（死锁防护，勿破坏）**：同 [`with_config`]——闭包内只允许纯内存操作，
 /// 严禁调用任何会向主线程分发并同步等待的 Tauri API、COM/WMI 查询或文件 I/O。
 pub fn with_config_mut<F, R>(f: F) -> R
 where
@@ -2793,7 +2793,7 @@ pinned_taskbar_devices = [{ key = \"c:abc\" }]
     /// 与日志队列用例同构。
     #[test]
     fn persist_queue_contract_never_loses_a_job() {
-        let marker = format!("# B11 队列契约 {}\n", std::process::id());
+        let marker = format!("# 队列契约 {}\n", std::process::id());
         for i in 0..200 {
             enqueue_persist(format!("{marker}{i}\n"));
         }
@@ -3229,7 +3229,7 @@ pinned_taskbar_devices = [{ key = \"c:abc\" }]
         );
     }
 
-    /// ✓ P0 的核心防线：`pin.alias` 折叠后必须清空。
+    /// ✓ 核心防线：`pin.alias` 折叠后必须清空。
     ///
     /// ✗ 可证伪：去掉 `to_clear` 那段（只折进 `device_names`、保留 alias），
     ///   本测试转红 —— 届时用户全局改名后任务栏显示旧 alias、别处显示新名。

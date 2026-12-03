@@ -7914,8 +7914,8 @@ fn resolve_widget_labels(devices: &[crate::device_identity::PhysicalDevice]) -> 
 /// ⇒ 每项退回 `d.name`（`pick_display_name` 的输出）。
 ///
 /// ✗ **只被 `#[cfg(test)]` 使用**（生产路径走 [`resolve_widget_labels`]）。
-/// ✗ 因此**必须**带 `#[cfg(test)]`：AGENTS.md 记过「test-only 包装函数不加
-/// `cfg(test)` ⇒ 触发 `dead_code` ⇒ 警告闸门拦提交」（E15.5 实测）。
+/// ✗ 因此**必须**带 `#[cfg(test)]`：test-only 包装函数不加
+///    `cfg(test)` ⇒ 触发 `dead_code` ⇒ 警告闸门拦提交（→ Wiki 08 §3）。
 /// 加上后既满足闸门，也让「生产不走这条」变成**可编译期验证**的事实。
 #[cfg(all(target_os = "windows", test))]
 fn build_items(devices: &[crate::device_identity::PhysicalDevice]) -> Vec<WidgetItem> {

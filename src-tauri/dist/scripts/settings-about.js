@@ -16,7 +16,7 @@ function initAboutTab() {
 
   const versionBtn = document.getElementById("about-version-btn");
   if (versionBtn) {
-    // #28 版本号加载完成前禁用检测按钮，防止静态占位文案被误当作真实版本号用于更新比对
+    // 版本号加载完成前禁用检测按钮，防止静态占位文案被误当作真实版本号用于更新比对
     versionBtn.disabled = true;
     versionBtn.addEventListener("click", (e) => {
       e.stopPropagation();

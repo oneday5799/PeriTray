@@ -273,7 +273,7 @@ fn query_pnp_devices(
             Some(n.as_str()),
         )
         .map(|k| k.encode());
-        // #21 统一 VID/PID 查询：一次提取 + 一次 Hash 查表，替代原有的 3~4 次重复解析
+        // 统一 VID/PID 查询：一次提取 + 一次 Hash 查表，替代原有的 3~4 次重复解析
         let (is_24g, display_name, device_type) =
             device_data::lookup(&u).unwrap_or((false, None, "other".to_string()));
         let wireless_24g_kind = is_24g

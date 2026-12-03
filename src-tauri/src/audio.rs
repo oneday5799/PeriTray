@@ -134,7 +134,7 @@ unsafe fn with_enumerator<R>(f: impl FnOnce(&IMMDeviceEnumerator) -> R) -> Resul
 /// ⚠ 空串语义由调用点收尾：GetDisplayName 的调用点已有
 ///   `is_empty() → "Unknown App"` 分支，GetId 的调用点用 `unwrap_or_default()`。
 pub(crate) unsafe fn pwstr_to_string(pwstr: PWSTR) -> Result<String> {
-    // #29 先保存原始指针，确保无论 to_string 成功与否都能释放 COM 内存
+    // 先保存原始指针，确保无论 to_string 成功与否都能释放 COM 内存
     let ptr = pwstr.as_ptr();
     if ptr.is_null() {
         return Ok(String::new());
@@ -179,7 +179,7 @@ fn enumerate_devices(flow: EDataFlow) -> Result<Vec<AudioDevice>> {
             for i in 0..count {
                 if let Ok(device) = collection.Item(i) {
                     if let Ok(id) = device.GetId() {
-                        // #30 单台设备 ID 转换失败跳过，不影响其他设备枚举
+                        // 单台设备 ID 转换失败跳过，不影响其他设备枚举
                         let Some(id_str) = pwstr_to_string(id).ok() else {
                             continue;
                         };
@@ -437,7 +437,7 @@ pub fn enumerate_audio_sessions(device_id: &str) -> Result<Vec<AudioSession>> {
                                     Err(_) => continue,
                                 };
                             let state = session_control2.GetState().unwrap_or(AudioSessionState(0));
-                            // #31 显式枚举过滤：只保留 Active/Inactive 状态，跳过 Expired/Invalid
+                            // 显式枚举过滤：只保留 Active/Inactive 状态，跳过 Expired/Invalid
                             match state.0 {
                                 0 | 1 => {} // Active | Inactive — 继续处理
                                 _ => continue,

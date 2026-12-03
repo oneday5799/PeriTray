@@ -62,7 +62,7 @@ window.addEventListener("focus", async () => {
     const isVolume = tabOrder[currentTabIndex] === "volume";
     const scrollTop = (isVolume ? volumeTab : deviceTab).scrollTop;
 
-    // #16 复用 loadDevices 替代手工 config 赋值 + renderDevices
+    // 复用 loadDevices 替代手工 config 赋值 + renderDevices
     await loadDevices();
 
     if (isVolume) {

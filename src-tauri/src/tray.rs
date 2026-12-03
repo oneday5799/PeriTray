@@ -877,7 +877,7 @@ pub(crate) fn simplify_device_name(name: &str) -> &str {
 
 /// 构建音频设备切换子菜单
 ///
-/// **锁纪律（P0 死锁防护，勿破坏）**：`config::with_config` 闭包内**只允许纯内存拷贝**。
+/// **锁纪律（死锁防护，勿破坏）**：`config::with_config` 闭包内**只允许纯内存拷贝**。
 ///
 /// Tauri 的菜单 API（`MenuItem::with_id` / `Submenu::append` / `set_menu` /
 /// `set_icon` / `set_tooltip` / `set_text` …）内部一律经 `run_item_main_thread!` 展开为

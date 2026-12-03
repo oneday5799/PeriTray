@@ -13,7 +13,7 @@
 // ✓ 后端 `wmi_query.rs:20-21` 的 `BT_STATUS_CONNECTED`/`BT_STATUS_PAIRED` 是中文常量，
 //   OS 原始 "OK" 在 Rust 侧就被吃掉、从不下发 ⇒ `dev.status` 恒等于这两个字面量之一。
 //   ⚠ 这是「Rust 与 JS 各持一份中文常量」的双源：理想解是后端下发语言无关的状态码
-//   + `enum.*` 词条，那要改 API，本轮不做。
+//   + `enum.*` 词条，那要改 API，未做。
 // ✗ 比较侧只用下面的值常量，不得包 `t()`：切到 en 后 `dev.status` 仍是中文，
 //   包了 t() 会让比较恒假——配色/置灰/排序全错，而中文界面怎么点都正常。
 // ✓ 显示侧一律经 `deviceStatusLabel` 取词。

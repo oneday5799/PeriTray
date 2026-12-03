@@ -447,7 +447,7 @@ fn spawn_taskbar_widget_dev(app: &tauri::AppHandle) {
         let report = crate::taskbar_widget::spawn_widget();
         let verdict = if report.ok() { "OK" } else { "FAILED" };
         crate::process::append_log(&format!(
-            "[widget] 里程碑 2 挂载结果: {} (hwnd={:#x} reparent_err={} parent={:#x} taskbar={:#x})",
+            "[widget] 挂载结果: {} (hwnd={:#x} reparent_err={} parent={:#x} taskbar={:#x})",
             verdict, report.hwnd, report.reparent_err, report.parent, report.taskbar
         ));
 
