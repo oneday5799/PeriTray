@@ -962,7 +962,7 @@ const SAMPLES = [
     },
     // ✓ 全等比对下 `Common.Bad` 的两条子判据都得钉：文法与未登记是两条独立检查，
     //   只钉一条时另一条整体失效也不会红。
-    expect: [{ rule: 1, msg: "违反文法" }, { rule: 1, msg: "命名空间首段" }],
+    expect: [{ rule: 1, advisory: false, msg: "违反文法" }, { rule: 1, advisory: false, msg: "命名空间首段" }],
   },
   {
     name: "S1b lang. 键集多出语言码",
@@ -972,7 +972,7 @@ const SAMPLES = [
       s["locales/en-US.json"]["lang.fr-FR"] = "Français";
       return s;
     },
-    expect: [{ rule: 1, msg: "lang. 键集" }],
+    expect: [{ rule: 1, advisory: false, msg: "lang. 键集" }],
   },
   {
     name: "S1c locale_codes() 口径漂移",
@@ -981,7 +981,7 @@ const SAMPLES = [
       s["src/i18n.rs"] = I18N_DRIFT;
       return s;
     },
-    expect: [{ rule: 1, msg: "locale_codes() 口径变了" }],
+    expect: [{ rule: 1, advisory: false, msg: "locale_codes() 口径变了" }],
   },
   {
     name: "S1d 命名空间首段未登记",
@@ -991,7 +991,7 @@ const SAMPLES = [
       s["locales/en-US.json"]["menu.quit"] = "Quit";
       return s;
     },
-    expect: [{ rule: 1, msg: "命名空间首段" }],
+    expect: [{ rule: 1, advisory: false, msg: "命名空间首段" }],
   },
   {
     name: "S2 en 缺键",
@@ -1000,7 +1000,7 @@ const SAMPLES = [
       delete s["locales/en-US.json"]["app.name"];
       return s;
     },
-    expect: [{ rule: 2, msg: "missing in en: app.name" }],
+    expect: [{ rule: 2, advisory: false, msg: "missing in en: app.name" }],
   },
   {
     name: "S2b zh 缺键",
@@ -1009,7 +1009,7 @@ const SAMPLES = [
       delete s["locales/zh-CN.json"]["common.count"];
       return s;
     },
-    expect: [{ rule: 2, msg: "missing in zh: common.count" }],
+    expect: [{ rule: 2, advisory: false, msg: "missing in zh: common.count" }],
   },
   {
     name: "S3 占位符改名",
@@ -1018,7 +1018,7 @@ const SAMPLES = [
       s["locales/zh-CN.json"]["common.count"] = "共 {num} 项";
       return s;
     },
-    expect: [{ rule: 3, msg: "common.count 占位符集合不一致" }],
+    expect: [{ rule: 3, advisory: false, msg: "common.count 占位符集合不一致" }],
   },
   {
     name: "S4 en 值含中文",
@@ -1027,7 +1027,7 @@ const SAMPLES = [
       s["locales/en-US.json"]["app.name"] = "外设监控";
       return s;
     },
-    expect: [{ rule: 4, msg: "en-US 键 app.name 的值含中文" }],
+    expect: [{ rule: 4, advisory: false, msg: "en-US 键 app.name 的值含中文" }],
   },
   {
     name: "S5 js 裸 t() 引用缺键",
@@ -1036,7 +1036,7 @@ const SAMPLES = [
       s["src/app.js"] = 'const a = t("no.key.js");\nconst b = tf("no.key.js2");\n';
       return s;
     },
-    expect: [{ rule: 5, msg: "引用键 no.key.js 不在两份语言包" }, { rule: 5, msg: "引用键 no.key.js2" }],
+    expect: [{ rule: 5, advisory: false, msg: "引用键 no.key.js 不在两份语言包" }, { rule: 5, advisory: false, msg: "引用键 no.key.js2" }],
   },
   {
     name: "S5b rs 限定名 i18n::t() 引用缺键",
@@ -1045,7 +1045,7 @@ const SAMPLES = [
       s["src/widget.rs"] = 'let s = i18n::t("no.key.rs");\nlet u = i18n::tf("no.key.rs2", &[]);\n';
       return s;
     },
-    expect: [{ rule: 5, msg: "引用键 no.key.rs" }, { rule: 5, msg: "引用键 no.key.rs2" }],
+    expect: [{ rule: 5, advisory: false, msg: "引用键 no.key.rs" }, { rule: 5, advisory: false, msg: "引用键 no.key.rs2" }],
   },
   {
     name: "S5c HTML data-i18n* 引用缺键",
@@ -1054,7 +1054,7 @@ const SAMPLES = [
       s["index.html"] = '<span data-i18n="no.key.html">x</span>\n<i data-i18n-title="no.key.attr">y</i>\n';
       return s;
     },
-    expect: [{ rule: 5, msg: "引用键 no.key.html" }, { rule: 5, msg: "引用键 no.key.attr" }],
+    expect: [{ rule: 5, advisory: false, msg: "引用键 no.key.html" }, { rule: 5, advisory: false, msg: "引用键 no.key.attr" }],
   },
   {
     name: "S6 裸中文超出预算",
@@ -1063,12 +1063,12 @@ const SAMPLES = [
       s["src/app.js"] = 'const a = "确定";\nconst b = "取消";\n';
       return s;
     },
-    expect: [{ rule: 6, msg: "裸中文 2 条 > 预算 0" }],
+    expect: [{ rule: 6, advisory: false, msg: "裸中文 2 条 > 预算 0" }],
   },
   {
     name: "S7 预算虚高不收紧",
     files: () => ({ ...sampleBase(), __debt: [["src/i18n.rs", 0], ["src/app.js", 2]] }),
-    expect: [{ rule: 6, msg: "裸中文 0 条 < 预算 2" }],
+    expect: [{ rule: 6, advisory: false, msg: "裸中文 0 条 < 预算 2" }],
   },
   {
     name: "S8 JS 模板字符串中文",
@@ -1077,7 +1077,7 @@ const SAMPLES = [
       s["src/app.js"] = "const el = document.body;\nel.textContent = `已保存`;\n";
       return s;
     },
-    expect: [{ rule: 6, msg: "裸中文 1 条 > 预算 0" }, { rule: 6, msg: "已保存" }],
+    expect: [{ rule: 6, advisory: false, msg: "裸中文 1 条 > 预算 0" }, { rule: 6, advisory: false, msg: "已保存" }],
   },
   {
     name: "S9 测试模块闭合后恢复计数",
@@ -1087,7 +1087,7 @@ const SAMPLES = [
       return s;
     },
     // ⚠ 期望条数是 1 而不是 2：模块内那条中文必须被豁免，只算闭合之后的生产串。
-    expect: [{ rule: 6, msg: "裸中文 1 条 > 预算 0" }, { rule: 6, msg: "模块闭合后的生产文案" }],
+    expect: [{ rule: 6, advisory: false, msg: "裸中文 1 条 > 预算 0" }, { rule: 6, advisory: false, msg: "模块闭合后的生产文案" }],
   },
   {
     name: "S10 cfg(all(test, …)) 测试模块豁免",
@@ -1103,18 +1103,18 @@ const SAMPLES = [
   {
     name: "S11 文件不在预算表",
     files: () => ({ ...sampleBase(), __debt: [["src/i18n.rs", 0]] }),
-    expect: [{ rule: 6, msg: "不在预算表" }],
+    expect: [{ rule: 6, advisory: false, msg: "不在预算表" }],
   },
   {
     name: "S12 预算表残留已不存在的文件",
     files: () => ({ ...sampleBase(), __debt: [["src/i18n.rs", 0], ["src/app.js", 0], ["src/gone.js", 3]] }),
-    expect: [{ rule: 6, msg: "预算表残留已不存在的文件 src/gone.js" }],
+    expect: [{ rule: 6, advisory: false, msg: "预算表残留已不存在的文件 src/gone.js" }],
   },
   {
     name: "S13 预算表计数非整数",
     files: () => ({ ...sampleBase(), __debt: [["src/i18n.rs", 0], ["src/app.js", "x"]] }),
     // ✓ 计数非整数的行等于没登记，故同文件还会落一条「不在预算表」——全等比对要求两条都钉。
-    expect: [{ rule: 6, msg: "预算行格式非法" }, { rule: 6, msg: "不在预算表", where: "src/app.js" }],
+    expect: [{ rule: 6, advisory: false, msg: "预算行格式非法" }, { rule: 6, advisory: false, msg: "不在预算表", where: "src/app.js" }],
   },
   {
     // ✓ 双向样本：同一条中文，带标记的行不计、不带的计入——只断言「不计」时
@@ -1125,7 +1125,7 @@ const SAMPLES = [
       s["index.html"] = '<span data-i18n="app.name">外设监控</span>\n<span>未标记中文</span>\n';
       return s;
     },
-    expect: [{ rule: 6, msg: "裸中文 1 条 > 预算 0" }, { rule: 6, msg: "未标记中文" }],
+    expect: [{ rule: 6, advisory: false, msg: "裸中文 1 条 > 预算 0" }, { rule: 6, advisory: false, msg: "未标记中文" }],
   },
   {
     // ✓ 首帧占位豁免覆盖属性值：标记行的 `aria-label` 中文与文本段一并跳过——图标按钮的
@@ -1147,7 +1147,7 @@ const SAMPLES = [
       s["src/app.js"] = 'const a = "确定"; // 该行同样含 data-i18n 字样\n';
       return s;
     },
-    expect: [{ rule: 6, msg: "裸中文 1 条 > 预算 0" }, { rule: 6, msg: "确定" }],
+    expect: [{ rule: 6, advisory: false, msg: "裸中文 1 条 > 预算 0" }, { rule: 6, advisory: false, msg: "确定" }],
   },
   {
     // ✓ 反向钉住豁免边界：没有 `data-i18n` 的行中文属性值照计——只断言「标记行不计」时，
@@ -1158,7 +1158,7 @@ const SAMPLES = [
       s["index.html"] = '<span aria-label="最小化">x</span>\n';
       return s;
     },
-    expect: [{ rule: 6, msg: "裸中文 1 条 > 预算 0" }, { rule: 6, msg: "最小化" }],
+    expect: [{ rule: 6, advisory: false, msg: "裸中文 1 条 > 预算 0" }, { rule: 6, advisory: false, msg: "最小化" }],
   },
   {
     // ✓ 跨行写法必须计入引用：`\s` 含换行，旧口径逐行 `matchAll` 够不到 `i18n::tf(` 与
@@ -1170,7 +1170,7 @@ const SAMPLES = [
       s["src/widget.rs"] = 'let s = i18n::tf(\n    "no.key.cross",\n    &[("n", "1")],\n);\n';
       return s;
     },
-    expect: [{ rule: 5, msg: "引用键 no.key.cross 不在两份语言包" }],
+    expect: [{ rule: 5, advisory: false, msg: "引用键 no.key.cross 不在两份语言包" }],
   },
   {
     // ✓ 反向钉住「注释不计引用」：整行 `//` 与**行尾** `//` 两头的注释键名都不得转红——
@@ -1193,7 +1193,7 @@ const SAMPLES = [
       s["src/widget.rs"] = 'fn f() {\n    let s = i18n::tf(\n        "no.key.crossline",\n        &[("n", "1")],\n    );\n}\n';
       return s;
     },
-    expect: [{ rule: 5, msg: "引用键 no.key.crossline 不在两份语言包", where: "src/widget.rs:3" }],
+    expect: [{ rule: 5, advisory: false, msg: "引用键 no.key.crossline 不在两份语言包", where: "src/widget.rs:3" }],
   },
   {
     // ✓ CRLF 夹具必须给出与 LF 同一套行号：`readLines` 已剥 `\r`、`lineStarts` 按「行长 + 1」
@@ -1207,7 +1207,7 @@ const SAMPLES = [
       s["src/widget.rs"] = `${pad}\r\nfn f() {\r\n    let s = i18n::tf(\r\n        "no.key.crlf",\r\n// 尾行是注释\r\n    );\r\n}\r\n`;
       return s;
     },
-    expect: [{ rule: 5, msg: "引用键 no.key.crlf 不在两份语言包", where: "src/widget.rs:27" }],
+    expect: [{ rule: 5, advisory: false, msg: "引用键 no.key.crlf 不在两份语言包", where: "src/widget.rs:27" }],
   },
   {
     // ✓ 键偏移由「命中尾部」反推，不得用 `indexOf(m[1])` 在命中串里搜：`m[0]` 恒以键串加一个
@@ -1219,7 +1219,7 @@ const SAMPLES = [
       s["src/widget.rs"] = 'let s = tf(\n    "tf",\n);\n';
       return s;
     },
-    expect: [{ rule: 5, msg: "引用键 tf 不在两份语言包", where: "src/widget.rs:2" }],
+    expect: [{ rule: 5, advisory: false, msg: "引用键 tf 不在两份语言包", where: "src/widget.rs:2" }],
   },
   {
     // ✓ 整段落在块注释里的跨行示例不得转红（S15b 只钉了 `//` 两头）：本样本的承重面是**锚点侧**
@@ -1292,6 +1292,23 @@ const SAMPLES = [
       return s;
     },
     expect: [],
+  },
+  {
+    // ✓ 名单必须**整组逐对收录**才静默：三键同值组只列一对 ⇒ 整组照报。
+    // 依据：S17b 是两键组（一对即等于全组覆盖），「查到任一在册对就静默整组」这种半覆盖
+    //   坏法在两键组上不可见；三键组才有「一对在册、另两对不在册」的中间态。
+    // 位置：同值分组只在判据 7 的唯一实现点，本样本不另算分组口径。
+    name: "S17c 半组收录仍整组提示",
+    files: () => {
+      const s = sampleBase();
+      for (const k of ["app.d1", "app.d2", "app.d3"]) {
+        s["locales/zh-CN.json"][k] = "同值";
+        s["locales/en-US.json"][k] = "Same";
+      }
+      s["__dupAllow"] = ["app.d1\tapp.d2\t同值\tSame\tSame\t只收录这一对"];
+      return s;
+    },
+    expect: [{ rule: 7, msg: "app.d1 <=> app.d2 <=> app.d3", advisory: true }],
   },
   {
     // ✓ 判据 8 红头：zh 同而 en 异——判据 7 看不见这类（双值不同组），必须单钉。
@@ -1461,10 +1478,15 @@ function selftest() {
   try {
     fail = checkGlobCoverage();
     for (const s of SAMPLES) {
+      // ✓ 期望条目必须**显式声明 `advisory`**（缺 `advisory` 即判非法样本）：致命与提示两侧都要
+      //   有钉子。依据：只让提示级样本声明时，「把致命判据挪进 ADVISORY_RULES」不会让任何样本
+      //   落空（致命样本不比该字段），一道致命判据就此静默失效——控制方注入实证：判据 6 进
+      //   提示集后 `--selftest` 仍「30 坏 10 好」全绿。位置：默认值只在样本里写死，归属判断
+      //   仍由 ADVISORY_RULES 单点派生，✗ 不得在比对里再算一遍。
       const badSpec = s.expect.filter((w) => Object.keys(w).some((k) => !EXPECT_KEYS.includes(k))
-        || (w.msg === undefined && w.where === undefined));
+        || (w.msg === undefined && w.where === undefined) || w.advisory === undefined);
       if (badSpec.length) {
-        console.log(`ANCHOR MISS  ${s.name}：期望条目非法（只认 ${EXPECT_KEYS.join("/")} 且 msg/where 至少给一个）${JSON.stringify(badSpec)}`);
+        console.log(`ANCHOR MISS  ${s.name}：期望条目非法（只认 ${EXPECT_KEYS.join("/")}，msg/where 至少给一个，且必须声明 advisory）${JSON.stringify(badSpec)}`);
         fail = 1;
         continue;
       }
