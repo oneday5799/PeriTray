@@ -316,7 +316,7 @@ onTauriEvent("switch-tab", (e) => {
   switchToTab(e.payload);
 });
 
-// 语言切换：强制重取语言包 + 重落静态标记 + 重渲染设备卡片与音量面板。
+// 语言切换：强制重取语言包 + 重落静态标记 + 重算导航指示点 + 重渲染设备卡片与音量面板。
 // ✓ 缺一不可——`i18nLoad(true)` 的 `force` 是绕开「已加载就不取」的短路，
 //   不重取则 `applyI18n()` 仍用旧包；设备卡片由渲染期 `t()` 取名，不重渲染则残留旧语言。
 // ✓ 音量面板文案同为渲染期 `t()` 产出，且 `switchToTab` 在目标==当前 tab 时早退，
@@ -325,6 +325,11 @@ onTauriEvent("switch-tab", (e) => {
 onTauriEvent("locale-changed", async () => {
   await i18nLoad(true);
   applyI18n();
+  // ✓ 文案落完必须重算顶部导航指示点：落点由 active 标签的文本宽度推导，
+  //   语言切换只改文本、不走 tab 点击处理器，不重算则按旧语言词宽偏位。
+  //   animate 传 false 取「取消动画立即落位」分支（见 updateTopNavIndicator），
+  //   语言切换是文案刷新不是用户切页，不该播位移动画。
+  updateTopNavIndicator(false);
   // ✗ 失败不得留成未处理的 Promise rejection：本路径失败后界面只停在旧文案，
   //   不产生「状态与用户操作不一致」，故 catch 后仅记日志即可
   try {
