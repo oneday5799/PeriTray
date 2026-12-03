@@ -83,11 +83,17 @@ function scanFile(abs) {
     if (!COMMENT_RE.test(l)) continue;
     // ✓ 注释行带行号：断言⑤（符号体检）需要报到 file:line
     commentLines.push({ no: i + 1, text: l });
-    const hit = MARKERS.find((k) => l.includes(k));
-    if (!hit) continue;
-    const byMark = marks.get(anchor) || new Map();
-    byMark.set(hit, (byMark.get(hit) || 0) + 1);
-    marks.set(anchor, byMark);
+    // ✓ 每个标记各按**出现次数**计入，不得「找到一行里有符号就 +1」。
+    // 依据：只记首个时，同一行写了两枚判据符号会漏记一枚；登记表是**下界**
+    //   （断言③ 只在 `have < n` 转红），漏记等于给那一枚开「删了没人管」的口子。
+    // 位置：AGENTS「符号连用一律禁止 / 一行一条判据」的机械兜底，唯一实现点在此。
+    for (const k of MARKERS) {
+      const n = l.split(k).length - 1;
+      if (!n) continue;
+      const byMark = marks.get(anchor) || new Map();
+      byMark.set(k, (byMark.get(k) || 0) + n);
+      marks.set(anchor, byMark);
+    }
   }
   return { rel, marks, commentLines };
 }
@@ -247,8 +253,8 @@ if (fs.existsSync(WIKI_DIR)) {
 // ✓ 判据：注释里只许 ✓ / ✗ / ⚠（承重与事实）与 ↔（排版箭头，与 → ⇒ 同类的
 //   文字字形，非 emoji 呈现），其余 Extended_Pictographic 一律拦。
 //   变体选择符 U+FE0F 也拦——带 VS16 的 ⚠ 是 emoji 呈现，裸字符是唯一合规形态。
-//   同一符号双写、或 ✓ 与 ✗ 同行混排（含仅隔空格的形态）一律拦：登记表按
-//   「含符号的注释行」计数，双写与同行多符号会让计数与实际判据数脱节。
+//   同一符号双写、或 ✓ 与 ✗ 同行混排（含仅隔空格的形态）一律拦：一行只写一条判据，
+//   同行多符号会让「按行锚定的登记表」与判据条目对不上号。
 // ✓ 本条走 `SYMBOL_DIRS` 口径（含 `src-tauri/dist` 的 `.js`/`.html`）——它与锚点无关，
 //   多覆盖一处只会多报，不会像登记表那样把粒度稀释成 `<file>`。
 const GLYPH_WHITELIST = new Set([0x2713, 0x2717, 0x26a0, 0x2194]);
