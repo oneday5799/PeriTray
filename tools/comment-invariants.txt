@@ -20,18 +20,29 @@
 #   ② 判定该条从来不是判据，降级为普通文档注释（去掉承重符号，文字保留在代码里）。
 
 src-tauri/src/a2dp_sink.rs	<file>	✗	1
+src-tauri/src/a2dp_sink.rs	const RELEASE_TIMEOUT	✓	1
+src-tauri/src/a2dp_sink.rs	const RELEASE_TIMEOUT	✗	2
+src-tauri/src/a2dp_sink.rs	const STEPS_SECS	✓	1
+src-tauri/src/a2dp_sink.rs	const SUPPORTED	✓	1
 src-tauri/src/a2dp_sink.rs	const WAIT_POLL	✗	1
 src-tauri/src/a2dp_sink.rs	fn abort_if_disconnected	✗	1
 src-tauri/src/a2dp_sink.rs	fn connect_internal	✓	1
 src-tauri/src/a2dp_sink.rs	fn connect_internal	✗	4
+src-tauri/src/a2dp_sink.rs	fn ensure_mta	✓	1
 src-tauri/src/a2dp_sink.rs	fn enumerate_devices	✗	1
 src-tauri/src/a2dp_sink.rs	fn fail	✗	1
+src-tauri/src/a2dp_sink.rs	fn hint_slot	✓	1
+src-tauri/src/a2dp_sink.rs	fn hint_slot	✗	1
+src-tauri/src/a2dp_sink.rs	fn hint_slot_always_actionable	✓	5
+src-tauri/src/a2dp_sink.rs	fn hint_slot_always_actionable	✗	2
 src-tauri/src/a2dp_sink.rs	fn init	✗	1
 src-tauri/src/a2dp_sink.rs	fn on_connect	✗	1
-src-tauri/src/a2dp_sink.rs	fn set_snapshot	✗	1
+src-tauri/src/a2dp_sink.rs	fn set_snapshot	✗	2
+src-tauri/src/a2dp_sink.rs	fn slot_text_substitutes_params	✗	1
 src-tauri/src/a2dp_sink.rs	fn step	✓	1
 src-tauri/src/a2dp_sink.rs	fn step	✗	2
 src-tauri/src/a2dp_sink.rs	fn supported	✗	1
+src-tauri/src/a2dp_sink.rs	fn text	✗	1
 src-tauri/src/app_icon.rs	const EXE_PATH_CACHE	✓	1
 src-tauri/src/app_icon.rs	fn normalize_image_path	✓	1
 src-tauri/src/audio_notify.rs	fn drop	✗	1
@@ -81,12 +92,12 @@ src-tauri/src/commands.rs	fn pinned_toggle_adds_then_removes	✓	1
 src-tauri/src/commands.rs	fn pinned_toggle_is_the_inverse_of_the_display_predicate	✓	1
 src-tauri/src/commands.rs	fn resolve_pin_key_by_name	✓	1
 src-tauri/src/commands.rs	fn resolve_pin_key_by_name	✗	1
-src-tauri/src/commands.rs	fn set_hotkey_config	✗	1
+src-tauri/src/commands.rs	fn set_hotkey_config	✗	2
 src-tauri/src/commands.rs	fn taskbar_devices_snapshot_within	✗	1
 src-tauri/src/commands.rs	fn toggle_pinned_taskbar_device	✓	4
 src-tauri/src/commands.rs	fn toggle_pinned_taskbar_device	✗	2
 src-tauri/src/commands.rs	fn toggle_taskbar_device_pin	✓	3
-src-tauri/src/commands.rs	fn toggle_taskbar_device_pin	✗	1
+src-tauri/src/commands.rs	fn toggle_taskbar_device_pin	✗	2
 src-tauri/src/commands.rs	fn ttl_decides_between_cache_and_live_query	✓	1
 src-tauri/src/commands.rs	fn update_config	✓	2
 src-tauri/src/commands.rs	fn update_config	✗	1
@@ -958,8 +969,8 @@ src-tauri/src/wmi_query.rs	fn query_devices_with	✗	2
 tools/cdp-eval.mjs	<file>	✗	1
 tools/check-comment-invariants.mjs	<file>	✓	1
 tools/check-comment-invariants.mjs	<file>	✗	9
-tools/check-i18n.mjs	<file>	✓	43
-tools/check-i18n.mjs	<file>	✗	13
+tools/check-i18n.mjs	<file>	✓	54
+tools/check-i18n.mjs	<file>	✗	15
 tools/check-rust-warnings.mjs	<file>	✗	1
 tools/check.mjs	<file>	✓	5
 tools/check.mjs	<file>	✗	3
@@ -974,4 +985,4 @@ tools/strip-comment-narrative.mjs	<file>	✗	2
 tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✗	2
 
-# FLOOR	✗+✓ 总数下界	1615
+# FLOOR	✗+✓ 总数下界	1658
