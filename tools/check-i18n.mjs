@@ -5,7 +5,8 @@
 //
 // ── 「非日志中文串」识别口径（唯一实现点：isUiLiteral + fileLiterals + testModMask）──
 // ✓ 一条中文字面量算 UI 串，当且仅当：不在测试模块区间、不在注释、
-//   且所在行或前两行不含 append_log / append_verbose_log / _log!( / println! / assert! / assert_ / panic! / frontend_log / feLog。
+//   且所在行或前两行不含 append_log / append_verbose_log / _log!( / println! / assert! / assert_ / panic! / frontend_log / feLog；
+//   但命中 UI 汇点表（`UI_SINKS`）的行窗口**优先级更高**——汇点内的中文一律算 UI 串。
 // ✓ 测试模块区间从 `#[cfg(test)]` / `#[cfg(all(test, …))]` 属性行起，到紧随的
 //   `mod … {` 闭合花括号行止；✗ 不得截断到文件尾——嵌套测试模块之后还接着大段生产代码。
 // ✓ 单条目 `#[cfg(test)] fn` 不豁免（其后的生产区域仍要计数）。
@@ -14,7 +15,8 @@
 //   ✗ 别在别的脚本里再写一份同口径实现。
 // ⚠ 已知盲区一：日志宏窗口只回溯两行，跨三行以上的日志调用会把中文误判成 UI 串。
 //   正解是判「上一行的调用括号是否仍未闭合」，未实现；判据宁可假红（收紧预算表或
-//   改写成单行日志），不可假绿。
+//   改写成单行日志），不可假绿。反向（把 UI 串误豁免成日志）曾真实发生——`set_load_error`
+//   的行恰好贴着 `standard_log!`，成品句假绿；该方向由 `UI_SINKS` 堵，不再依赖邻接运气。
 // ⚠ 已知盲区二：跨行模板字符串不计——未闭合的反引号按普通代码字符处理。
 //   现仓库里成对的跨行反引号全部出现在中文注释里（反引号被当引号用），
 //   引入跨行态会让一个游离反引号把后续整行吞进字符串段。
@@ -91,6 +93,13 @@ const ADVISORY_RULES = new Set([7, 8, 9]);
 //   开发者面、不进语言包；未在册时 `feLog("中文")` 与 `invoke("frontend_log", …)` 的消息行
 //   按 UI 残留计数，预算表因此永远归不到 0。位置：本表唯一消费点是 isUiLiteral 的行窗口判定。
 const LOG_HINTS = ["append_log", "append_verbose_log", "_log!(", "println!", "assert!", "assert_", "panic!", "frontend_log", "feLog"];
+// ✓ UI 汇点表：命中行的中文字面量**必达用户界面**，优先级高于日志豁免（判定唯一实现点
+//   在 isUiLiteral，✗ 别处不得再抄一份语义）。依据：`set_load_error` 把句子存进静态、
+//   `get_config_load_error` 原样送前端弹 15s toast；`showToast(` / `show_toast(` 直接进
+//   通知；`TextSlot::plain` / `SlotDetail::Key` 装的是任务栏槽位键（键旁路即 UI 通道）。
+// ✗ 不得把「返回值可能被显示」的一般函数塞进来——只登记现仓已核实直达用户的汇点；
+//   新表面出现时同批扩本表并补 --selftest 的成对样本（豁免侧 + 命中侧各一条）。
+const UI_SINKS = ["set_load_error", "show_toast(", "showToast(", "TextSlot::plain", "SlotDetail::Key"];
 // UI 文件口径 = 下面每条 glob 的全部命中（✗ 不维护白名单常量：新文件必须自动进表）。
 const UI_GLOBS = [
   ["src-tauri/dist", /\.html$/],
@@ -298,8 +307,13 @@ function scanCssLine(line, st) {
   return out;
 }
 
-/** 判据 6 的行窗口口径：所在行或前两行含日志宏 / assert / panic 关键字 ⇒ 不算 UI 串。 */
+/** 判据 6 的行窗口口径：所在行或前两行含日志宏 / assert / panic 关键字 ⇒ 不算 UI 串；
+ *  但**字面量所在行自己**命中 `UI_SINKS` ⇒ 即便贴着日志宏也照判 UI（汇点优先——
+ *  存进 `set_load_error` 的句子必然流向用户，日志邻接不得把它豁免掉）。
+ *  ✓ 汇点只看本行不看窗口：槽位构造行紧邻日志行是常态（a2dp_sink 实测 4 条纯日志
+ *    被两行窗口误判成 UI），而「句子恰好写在汇点调用的下一行」形态现仓不存在。 */
 function isUiLiteral(lines, idx0) {
+  if (UI_SINKS.some((h) => lines[idx0].includes(h))) return true;
   for (let i = Math.max(0, idx0 - 2); i <= idx0; i++) {
     if (LOG_HINTS.some((h) => lines[i].includes(h))) return false;
   }
@@ -1420,6 +1434,30 @@ const SAMPLES = [
       return s;
     },
     expect: [{ rule: 7, msg: "名单条目已失效", where: "dup-allow.txt:1", advisory: true }],
+  },
+  {
+    // ✓ UI 汇点优先：`set_load_error` 行贴着 `standard_log!`（现仓真实发生过的形态），
+    //   仍必须照判 UI 串——「日志邻接豁免」吃掉汇点就是假绿的来源。
+    name: "S22 日志宏邻接豁免不掉 UI 汇点",
+    files: () => {
+      const s = sampleBase();
+      s["src/widget.rs"] =
+        "standard_log!(\"[x] ok\");\nset_load_error(format!(\"配置文件解析失败，已恢复默认设置。{}\", hint));\n";
+      return s;
+    },
+    expect: [{ rule: 6, advisory: false, msg: "裸中文 1 条 > 预算 0" }, { rule: 6, advisory: false, msg: "配置文件解析失败" }],
+  },
+  {
+    // ✓ 对照侧：同形但无汇点仍要豁免——「汇点优先」写反成「一律照判」会让本样本报红；
+    //   日志宏自身的豁免能力不因新增汇点表而失效。
+    name: "S22b 非汇点的邻接日志照旧豁免",
+    files: () => {
+      const s = sampleBase();
+      s["src/widget.rs"] =
+        "standard_log!(\"[x] ok\");\nlet msg = format!(\"配置已按默认值重建\");\nprintln!(\"{}\", msg);\n";
+      return s;
+    },
+    expect: [],
   },
   {
     name: "GOOD 全绿基线",

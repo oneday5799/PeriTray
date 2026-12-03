@@ -1195,20 +1195,54 @@ fn config_path() -> std::path::PathBuf {
     crate::process::writable_root().join("config.toml")
 }
 
-/// 启动时配置解析失败的原因（含备份路径）。只在 `init_config` 写入一次，供前端提示。
-/// 非清除式：popup 与 settings 两个窗口都会读，读到的是同一条信息。
-static CONFIG_LOAD_ERROR: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+/// 启动时配置解析失败的**状态**（只存数据，不存成品文案）。只在 `init_config`
+/// 写入一次，供前端提示。非清除式：popup 与 settings 两个窗口都会读，读到的是同一条信息。
+///
+/// ✓ 成品句必须留到 `get_load_error` 调用时按语言包现拼，✗ 不得把拼好的句子存进本静态。
+///   依据：`init_config` 跑在 `i18n::set` **之前**（主流程要先拿到配置里的语言值才能定
+///   语言，见 `main.rs` 的 `i18n::set` 调用序），置值时刻 `current()` 还是编译期默认
+///   en-US ⇒ 存成品句会让中文系统的「配置损坏」提示定格成英文。
+///   位置：文案的唯一拼装点在 `get_load_error`，日志侧就地拼（见 `init_config` 末段）。
+static CONFIG_LOAD_ERROR: OnceLock<Mutex<Option<LoadFailed>>> = OnceLock::new();
 
-fn set_load_error(msg: String) {
-    let slot = CONFIG_LOAD_ERROR.get_or_init(|| Mutex::new(None));
-    *crate::state::lock_unpoisoned(slot) = Some(msg);
+/// 解析失败的两类结局。**两条出口的严重性不同**（可手工恢复 / 不可恢复）⇒ 用类型区分，
+/// ✗ 不得塌缩回单一 `Option<String>`（成品句一旦进静态就得在语言未定时渲染）。
+#[derive(Clone)]
+enum LoadFailed {
+    /// 磁盘原文已另存为该路径（不可逆路径留下了唯一的救生索）
+    BackedUp(std::path::PathBuf),
+    /// 备份也失败——后续任意一次写入都会用默认值覆盖原文
+    BackupFailed,
 }
 
-/// 供前端查询的「启动期配置错误」。`None` 表示本次启动读取正常。
-pub fn get_load_error() -> Option<String> {
+fn set_load_error(rec: LoadFailed) {
+    let slot = CONFIG_LOAD_ERROR.get_or_init(|| Mutex::new(None));
+    *crate::state::lock_unpoisoned(slot) = Some(rec);
+}
+
+/// 日志侧只读访问：返回原始状态、不渲染文案（日志不本地化，文案口径见 `get_load_error`）。
+fn load_error_state() -> Option<LoadFailed> {
     CONFIG_LOAD_ERROR
         .get()
         .and_then(|slot| crate::state::lock_unpoisoned(slot).clone())
+}
+
+/// 供前端查询的「启动期配置错误」。`None` 表示本次启动读取正常。
+/// ✓ 句子在**本函数被调用时**才按 `i18n::t` 拼装——命令到达前端时启动链已置好语言；
+///   ✗ 不得把成品句改存回静态（依据与位置见 `CONFIG_LOAD_ERROR` 注释）。
+pub fn get_load_error() -> Option<String> {
+    let rec = load_error_state()?;
+    let hint = match &rec {
+        LoadFailed::BackedUp(path) => {
+            let path = path.display().to_string();
+            crate::i18n::tf("error.config.backed-up", &[("path", &path)])
+        }
+        LoadFailed::BackupFailed => crate::i18n::t("error.config.backup-failed"),
+    };
+    Some(crate::i18n::tf(
+        "error.config.load-failed",
+        &[("hint", &hint)],
+    ))
 }
 
 /// 解析失败时把磁盘原文另存为 `config.toml.bak`。
@@ -1263,14 +1297,13 @@ pub fn init_config() {
                     // 解析失败：**先备份磁盘原文，再回退默认值**——默认值一旦被后续
                     // 写入落盘，原始配置就永久消失（唯一不可逆路径）。
                     let bak = backup_broken_config(&path);
-                    let hint = match &bak {
-                        Some(p) => format!("原配置已备份为 {}，可据此手工恢复", p.display()),
-                        None => "原配置备份失败，请先手工复制 config.toml 再改设置".to_string(),
-                    };
                     // stderr 直出：日志门控依赖本文件解析成功，失败时必须可见
-                    eprintln!("[config] parse error: {}（{}）", e, hint);
-                    standard_log!("[config] parse error: {}（{}）", e, hint);
-                    set_load_error(format!("配置文件解析失败，已恢复默认设置。{}", hint));
+                    eprintln!("[config] parse error: {}", e);
+                    standard_log!("[config] parse error: {}", e);
+                    set_load_error(match bak {
+                        Some(p) => LoadFailed::BackedUp(p),
+                        None => LoadFailed::BackupFailed,
+                    });
                     Config::default()
                 }
             },
@@ -1335,9 +1368,20 @@ pub fn init_config() {
     // 安装版没有控制台，上面那句 `eprintln!` 也无处可见。若不强制打开，
     // 「配置为什么坏了」将没有任何可查的证据（只剩前端一条提示）。
     // 注意：仅本次运行生效，不写盘、不改用户配置。
-    if let Some(err) = get_load_error() {
+    // ✓ 日志侧按存储状态就地拼中文，✗ 不得复用 `get_load_error` 的成品句——此刻
+    //   语言尚未落定（`i18n::set` 还在主流程后面），而日志文案保持中文、不本地化。
+    //   位置：UI 文案唯一拼装点在 `get_load_error`，两侧共用同一份 `LoadFailed` 状态。
+    if let Some(rec) = load_error_state() {
         LOG_LEVEL.store(1, Ordering::Relaxed);
-        standard_log!("[config] {}", err);
+        match rec {
+            LoadFailed::BackedUp(p) => standard_log!(
+                "[config] 配置文件解析失败，已恢复默认设置（原配置已备份为 {}）",
+                p.display()
+            ),
+            LoadFailed::BackupFailed => {
+                standard_log!("[config] 配置文件解析失败，已恢复默认设置（原配置备份失败）")
+            }
+        }
     }
     // 初始化脏检查缓存：读取磁盘文件内容作为基准
     if let Ok(content) = std::fs::read_to_string(config_path()) {

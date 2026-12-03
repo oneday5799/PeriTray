@@ -52,7 +52,7 @@
 //! | 符号 | 定义处 | 说明 |
 //! |---|---|---|
 //! | `LAST_CONFIG_CONTENT` | `config.rs` | 脏检查基准（上次成功写盘的内容） |
-//! | `CONFIG_LOAD_ERROR` | `config.rs` | 启动期解析错误信息 |
+//! | `CONFIG_LOAD_ERROR` | `config.rs` | 启动期解析失败状态（只存数据，文案在 `get_load_error` 现拼） |
 //! | `TRAY_POS` / `POPUP_POS` / `TRAY_MONITOR` | 本文件 | 坐标与托盘所在显示器信息 |
 //! | `LAST_MTIME` | `device_data.rs` | 用户数据文件 mtime（守卫必须收在块内，见该处注释） |
 //! | `DEVICE_DATA` | `device_data.rs` | `RwLock`，设备自定义数据 |

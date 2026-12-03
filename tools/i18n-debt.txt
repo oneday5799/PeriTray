@@ -30,7 +30,7 @@ src-tauri/src/bluetooth.rs	0
 src-tauri/src/bt_ble.rs	0
 src-tauri/src/classify.rs	10
 src-tauri/src/commands.rs	3
-src-tauri/src/config.rs	4
+src-tauri/src/config.rs	2
 src-tauri/src/dedup.rs	2
 src-tauri/src/device.rs	2
 src-tauri/src/device_data.rs	0
