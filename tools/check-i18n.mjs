@@ -34,6 +34,17 @@
 // ⚠ 代价：与标记同行的**非 i18n 属性**漏翻的硬编码中文（`title="中文"` 一类）判据 6
 //   看不见，由 `--lang en-US` 真机遍与评审兜——不为此把口径拆成逐属性白名单。
 // ✓ 位置：样本 S14 / S14b / S14c / S14d 双向钉住「标记行不计、无标记行计入、JS 不豁免」。
+//
+// ── 「同值重复 / 翻译漂移 / 尖括号」三条提示（判据 7/8/9，advisory：✗ 不得影响 exit 码）──
+// ✓ 判据 7 按 {zh 值, en 值} 分组，组内 >1 键即提示；判据 8 按 zh 值分组、组内 en 取值不唯一即
+//   提示（翻译漏改的信号）；判据 9 逐键查包值含 `<` 即提示——applyI18n 只有 textContent /
+//   placeholder / aria-label / tip 四条通道、data-i18n-html 是禁则，含尖括号的值会原样渲染成垃圾字符。
+// ✓ 7/8 的静默单位是「键对」：组内**全部**键对都列在 tools/i18n-dup-allow.txt 才整组静默；
+//   判据 9 不认名单（含 `<` 是逐键事实，不是口径问题）。
+//   依据：本仓存在刻意同值的分档键（档位取值必须可分），✗ 把判据 7 做成硬失败会逼着把
+//   不同 surface 的文案合并成一键。
+// ✓ 提示输出必须列全键名与取值——只报「有 N 组重复」不指向任何动作。
+// ✓ 位置：分组口径唯一实现点是 checkDupAdvice；✗ 不得在别处再算一遍同值关系。
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -57,6 +68,7 @@ const LANG_CODES = ["zh-CN", "en-US"]; // 与 src-tauri/src/i18n.rs 的 locale_c
 //   共享正则在 `test`/`exec` 之间保留 `lastIndex`，复用常量会漏判同一 key 的第二个占位符。
 const PLACEHOLDER = /\{([a-z][a-z0-9_]*)\}/g;
 const DEBT_FILE = "tools/i18n-debt.txt";
+const DUP_ALLOW_FILE = "tools/i18n-dup-allow.txt";
 const I18N_RS = "src-tauri/src/i18n.rs";
 // ✓ 日志关键字必须带边界形态（`assert!` / `assert_`）：裸 `assert` 会让任意含该子串的
 //   行连带豁免其后两行，把真正的 UI 文案藏进窗口里。
@@ -637,11 +649,88 @@ function checkBudget(cfg, errors) {
   }
 }
 
+/** 豁免名单取数：行格式必须严格是 `<键A>\t<键B>\t<理由>`；`#` 注释与空行跳过。
+ *  ✓ 非法行必须提示并指到行号，且该条**不生效**：静默当成「无此条」时目标键对会重新
+ *    出现在提示里（可见方向）；若宽容地把整行按首个 TAB 拆成键对，误配会静默消掉无关组。 */
+function parseDupAllow(cfg, out) {
+  const allow = new Set();
+  const abs = path.join(cfg.root, cfg.dupAllow);
+  if (!fs.existsSync(abs)) return allow;
+  const rows = fs.readFileSync(abs, "utf-8").split(/\r?\n/);
+  for (let i = 0; i < rows.length; i++) {
+    const raw = rows[i];
+    if (raw === "" || raw.startsWith("#")) continue;
+    const f = raw.split("\t");
+    if (f.length !== 3 || !f[0] || !f[1] || f[2].trim() === "") {
+      out.push({ rule: 7, advisory: true, where: `${cfg.dupAllow}:${i + 1}`, msg: `豁免行格式非法（须 <键A> TAB <键B> TAB <理由>）：${JSON.stringify(raw)}`, fix: "补齐 TAB 与理由；该行当前未生效" });
+      continue;
+    }
+    allow.add(f[0] <= f[1] ? `${f[0]}\t${f[1]}` : `${f[1]}\t${f[0]}`);
+  }
+  return allow;
+}
+
+/** 判据 7/8/9：同值重复 / zh 同 en 异 / 值含尖括号 三条 advisory 提示（同一套分组判定，✗ 不各写一遍）。
+ *  ✓ 组内键排序、组间按组首键排序——输出必须确定性，随机序会让两次运行的提示无法逐字比对。
+ *  ✓ 7 与 8 共用键对判定 fullyAllowed：名单逐对齐全才整组静默，半收录仍提示。
+ *  ✓ 位置：本函数是同值关系口径的唯一实现点。 */
+function checkDupAdvice(cfg, packs, out) {
+  if (!packs.zh || !packs.en) return;
+  const allow = parseDupAllow(cfg, out);
+  const keys = Object.keys(packs.zh).filter((k) => k in packs.en).sort();
+  const pairOf = (a, b) => (a <= b ? a + "\t" + b : b + "\t" + a);
+  const fullyAllowed = (ks) => {
+    for (let i = 0; i < ks.length; i++) {
+      for (let j = i + 1; j < ks.length; j++) {
+        if (!allow.has(pairOf(ks[i], ks[j]))) return false;
+      }
+    }
+    return true;
+  };
+  const packsWhere = cfg.packs.zh + " / " + cfg.packs.en;
+
+  // 判据 7：按 {zh 值, en 值} 双值分组，组内 >1 键即提示（名单已列全的组跳过）。
+  const bySig = new Map();
+  for (const k of keys) {
+    const sig = packs.zh[k] + "\u0000" + packs.en[k];
+    if (!bySig.has(sig)) bySig.set(sig, []);
+    bySig.get(sig).push(k);
+  }
+  const sortedGroups = [...bySig.values()].filter((ks) => ks.length > 1).sort((a, b) => (a[0] < b[0] ? -1 : 1));
+  for (const ks of sortedGroups) {
+    if (fullyAllowed(ks)) continue;
+    const zv = packs.zh[ks[0]];
+    const ev = packs.en[ks[0]];
+    out.push({ rule: 7, advisory: true, where: packsWhere, msg: "同值重复键 " + ks.join(" <=> ") + "（zh=" + JSON.stringify(zv) + " en=" + JSON.stringify(ev) + "）", fix: "确属漏翻就合并/改值；刻意同值则把每个键对连同理由写入 tools/i18n-dup-allow.txt" });
+  }
+
+  // 判据 8：按 zh 值分组，组内 en 取值不唯一 ⇒ 翻译漏改信号。
+  const byZh = new Map();
+  for (const k of keys) {
+    if (!byZh.has(packs.zh[k])) byZh.set(packs.zh[k], []);
+    byZh.get(packs.zh[k]).push(k);
+  }
+  const driftGroups = [...byZh.entries()].filter(([, ks]) => ks.length > 1).sort((a, b) => (a[1][0] < b[1][0] ? -1 : 1));
+  for (const [zv, ks] of driftGroups) {
+    if (new Set(ks.map((k) => packs.en[k])).size < 2 || fullyAllowed(ks)) continue;
+    out.push({ rule: 8, advisory: true, where: packsWhere, msg: "zh 同值 " + JSON.stringify(zv) + " 但 en 取值不同: " + ks.map((k) => k + "=" + JSON.stringify(packs.en[k])).join(", "), fix: "核对是否翻译漏改；语义确应不同则改 zh 分档或把键对写入豁免名单" });
+  }
+
+  // 判据 9：包值含 `<` 的条目——渲染只有 textContent / placeholder / aria-label / tip 四条
+  //   通道、data-i18n-html 是禁则，尖括号会原样显示成垃圾字符。✗ 只提示，不改任何包值。
+  for (const k of keys) {
+    if (packs.zh[k].includes("<") || packs.en[k].includes("<")) {
+      out.push({ rule: 9, advisory: true, where: packsWhere, msg: "键 " + k + " 的包值含 '<'：zh=" + JSON.stringify(packs.zh[k]) + " en=" + JSON.stringify(packs.en[k]), fix: "去掉尖括号或改用全角/文字表述（渲染走 textContent，原样显示）" });
+    }
+  }
+}
+
 function collectViolations(cfg) {
   const errors = [];
   const packs = checkPacks(cfg, errors);
   checkRefs(cfg, packs, errors);
   checkBudget(cfg, errors);
+  checkDupAdvice(cfg, packs, errors);
   return errors;
 }
 
@@ -661,6 +750,7 @@ const prodCfg = () => ({
   localeSrc: I18N_RS,
   uiFiles: listUiFiles(ROOT),
   debt: DEBT_FILE,
+  dupAllow: DUP_ALLOW_FILE,
 });
 
 /** 收预算表：✓ 必须先过一致性判据 1–5——语言包已损坏时收表会把「引用键缺失」一类
@@ -1034,6 +1124,85 @@ const SAMPLES = [
     expect: [],
   },
   {
+    // ✓ 判据 7 红头：同值组未被名单收录必须提示且列全键名——只测绿头时「名单永远生效」
+    //   与「分组根本不跑」两种坏法都看不见。
+    name: "S17 同值重复键未入名单出提示",
+    files: () => {
+      const s = sampleBase();
+      s["locales/zh-CN.json"]["app.dup-a"] = "同值";
+      s["locales/zh-CN.json"]["app.dup-b"] = "同值";
+      s["locales/en-US.json"]["app.dup-a"] = "Same";
+      s["locales/en-US.json"]["app.dup-b"] = "Same";
+      s["__dupAllow"] = ["# 空名单：这对未收录"];
+      return s;
+    },
+    expect: [{ rule: 7, msg: "app.dup-a <=> app.dup-b" }],
+  },
+  {
+    // ✓ 判据 7 绿头 + 名单方向无关：反向键对同样静默——「读了名单但没应用」的变体
+    //   在红头样本下同样绿，必须靠这条反向钉。
+    name: "S17b 同值重复键名单全覆盖即静默",
+    files: () => {
+      const s = sampleBase();
+      s["locales/zh-CN.json"]["app.dup-a"] = "同值";
+      s["locales/zh-CN.json"]["app.dup-b"] = "同值";
+      s["locales/en-US.json"]["app.dup-a"] = "Same";
+      s["locales/en-US.json"]["app.dup-b"] = "Same";
+      s["__dupAllow"] = ["app.dup-b\tapp.dup-a\t反向书写同样生效"];
+      return s;
+    },
+    expect: [],
+  },
+  {
+    // ✓ 判据 8 红头：zh 同而 en 异——判据 7 看不见这类（双值不同组），必须单钉。
+    name: "S18 zh 同值 en 不同出提示",
+    files: () => {
+      const s = sampleBase();
+      s["locales/zh-CN.json"]["app.z-a"] = "同文";
+      s["locales/zh-CN.json"]["app.z-b"] = "同文";
+      s["locales/en-US.json"]["app.z-a"] = "One";
+      s["locales/en-US.json"]["app.z-b"] = "Two";
+      return s;
+    },
+    expect: [{ rule: 8, msg: "app.z-a" }, { rule: 8, msg: "app.z-b" }],
+  },
+  {
+    // ✓ 判据 8 绿头：zh 无重复 ⇒ 静默（防「无条件提示」变体）。
+    name: "S18b zh 不重复判据 8 静默",
+    files: () => {
+      const s = sampleBase();
+      s["locales/zh-CN.json"]["app.z-a"] = "甲";
+      s["locales/zh-CN.json"]["app.z-b"] = "乙";
+      s["locales/en-US.json"]["app.z-a"] = "One";
+      s["locales/en-US.json"]["app.z-b"] = "Two";
+      return s;
+    },
+    expect: [],
+  },
+  {
+    // ✓ 判据 9 红头：任一包值含 `<` 即按键提示（渲染只有 textContent/placeholder/
+    //   aria-label/tip 四条通道，尖括号原样上屏）。
+    name: "S19 包值含尖括号出提示",
+    files: () => {
+      const s = sampleBase();
+      s["locales/zh-CN.json"]["app.lt"] = "提示<占位>";
+      s["locales/en-US.json"]["app.lt"] = "Tip <x>";
+      return s;
+    },
+    expect: [{ rule: 9, msg: "键 app.lt 的包值含 '<'" }],
+  },
+  {
+    // ✓ 判据 9 绿头：同键不含 `<` ⇒ 静默（防「无条件提示」变体）。
+    name: "S19b 值不含尖括号即静默",
+    files: () => {
+      const s = sampleBase();
+      s["locales/zh-CN.json"]["app.lt"] = "提示";
+      s["locales/en-US.json"]["app.lt"] = "Tip";
+      return s;
+    },
+    expect: [],
+  },
+  {
     name: "GOOD 全绿基线",
     files: () => {
       const s = sampleBase();
@@ -1081,12 +1250,16 @@ function runSample(dir, spec, wantDebt) {
   }
   const rows = wantDebt || uiFiles.map((f) => [f, 0]);
   fs.writeFileSync(path.join(dir, "debt.txt"), `${rows.map(([f, n]) => `${f}\t${n}`).join("\n")}\n`);
+  if (Array.isArray(spec.__dupAllow)) {
+    fs.writeFileSync(path.join(dir, "dup-allow.txt"), `${spec.__dupAllow.join("\n")}\n`);
+  }
   return collectViolations({
     root: dir,
     packs: { zh: "locales/zh-CN.json", en: "locales/en-US.json" },
     localeSrc: "src/i18n.rs",
     uiFiles: uiFiles.sort(),
     debt: "debt.txt",
+    dupAllow: "dup-allow.txt",
   });
 }
 
@@ -1166,11 +1339,15 @@ if (flags[0] === "--selftest") selftest();
 else if (flags[0] === "--budget-write") budgetWrite();
 else {
   const cfg = prodCfg();
-  const errors = collectViolations(cfg);
+  const violations = collectViolations(cfg);
+  // ✓ 判据 7/8/9 是 advisory：打印但 ✗ 不得进入不通过计数与退出码——同值是否刻意只有人能判。
+  const errors = violations.filter((e) => !e.advisory);
+  const notices = violations.filter((e) => e.advisory);
   for (const e of errors) console.log(fmt(e));
+  for (const n of notices) console.log(fmt(n));
   if (errors.length) {
     console.log(`[i18n] ✗ ${errors.length} 项不通过（判据 ${[...new Set(errors.map((e) => e.rule))].sort().join("/")}）`);
     process.exit(1);
   }
-  console.log("[i18n] 通过：六条判据全绿");
+  console.log(`[i18n] 通过：致命判据全绿${notices.length ? `；提示 ${notices.length} 条（判据 7/8/9 advisory，不影响退出码）` : ""}`);
 }
