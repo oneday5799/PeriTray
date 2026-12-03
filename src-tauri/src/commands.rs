@@ -413,8 +413,10 @@ pub fn update_config(app: tauri::AppHandle, base: Option<Config>, mut new_config
     // ✓ 本命令是同步命令，这里只做纯内存赋值与 `set_text`
     // ✗ 不得现查设备（WMI 单轮实测 517~684ms，见 `state.rs::DEVICES_CACHE`；架构纪律 6）。
     if config_snapshot.language != lang_before {
+        // ✗ 回落不得直调无缓存的 `resolve_system`：带 `OnceLock` 的同源入口是
+        //   `i18n::system_default()`（口径唯一落点在该函数 doc，AGENTS 界面文案纪律）。
         let next = crate::i18n::Locale::parse(&config_snapshot.language)
-            .unwrap_or_else(crate::i18n::resolve_system);
+            .unwrap_or_else(crate::i18n::system_default);
         crate::i18n::set(next);
         // 已开的设置窗体题名跟着换（新建窗走 windows.rs 的同一枚键）：`set_title` 只影响
         // 题名呈现，失败无状态后果 ⇒ 静默；窗体不存在（未开设置页）直接跳过。

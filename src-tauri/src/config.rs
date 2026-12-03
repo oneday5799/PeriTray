@@ -2151,15 +2151,39 @@ mod tests {
         assert!(!normalized, "合法语言值不得报告归一化");
     }
 
-    /// serde 默认值与 `i18n::system_default()` 必须同源：两处各调一次系统解析
-    /// 就会漂移。⚠ 本用例只钉「同源」；「解析只发生一次、锁内零 FFI」由
-    /// `system_default` 的 `OnceLock` 结构 + 评审保证，未单测覆盖。
+    /// serde 默认值必须**接线**到缓存入口 `system_default()`：两处各调一次系统解析
+    /// 就会漂移，绕开 `OnceLock` 还把 FFI 带进持锁路径（架构纪律 1）。
+    /// ✓ 判据：`default_language` 函数体必须引用 `system_default`、不得直调
+    ///   `resolve_system`——两侧同算的值比对对「换了调用对象」完全失明
+    ///   （都调 `resolve_system` 时返回值仍相等、用例照绿），故用 `include_str!`
+    ///   钉调用点文本，再断言**接线**（`Config::default().language` == `default_language()`
+    ///   且可被 `Locale::parse` 解析）。
+    /// ⚠ 「解析只发生一次」仍由 `OnceLock` 结构保证（i18n.rs 的 `system_default` 注），
+    ///   本用例不为此加生产插桩。
     #[test]
-    fn default_language_shares_source_with_system_default() {
+    fn default_language_wires_the_cached_entry() {
+        const SRC: &str = include_str!("config.rs");
+        let body = SRC
+            .split_once("fn default_language() -> String {")
+            .and_then(|(_, rest)| rest.split_once('}').map(|(inner, _)| inner))
+            .expect("必须能切出 default_language 的函数体");
+        assert!(
+            body.contains("system_default("),
+            "default_language 必须接线到带缓存的 system_default"
+        );
+        assert!(
+            !body.contains("resolve_system("),
+            "default_language 不得直调无缓存的 resolve_system"
+        );
+        let lang = Config::default().language;
         assert_eq!(
+            lang,
             super::default_language(),
-            crate::i18n::system_default().as_str(),
-            "serde 默认值必须与 i18n 系统语言同源"
+            "Config 整体默认与 serde 字段默认必须同源"
+        );
+        assert!(
+            crate::i18n::Locale::parse(&lang).is_some(),
+            "默认值必须是可解析的语言码: {lang}"
         );
     }
 
