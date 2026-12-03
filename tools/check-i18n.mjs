@@ -1637,7 +1637,7 @@ function checkAdvisoryCallSite() {
 
 /** 「期望条目必须声明 `advisory`」这条判据自身的探针：拿合成条目反查 `specProblems`。
  *  ✓ 依据：样本循环里的校验没有独立锚点——现网期望全部已声明，把「缺声明即非法」那半句删掉后
- *    没有任何样本会落空，`--selftest` 照旧以 0 退出（复核实证 A12）。探针直接断言「缺声明即
+ *    没有任何样本会落空，`--selftest` 照旧以 0 退出。探针直接断言「缺声明即
  *    非法 / 补齐即合法」，改坏校验或改坏 `EXPECT_KEYS` 都会当场转红。
  *  ⚠ 只判 `advisory` 这一维：未知键与 msg/where 全缺两维每条真实期望都会经过，不需合成条目。 */
 function checkSeverityGuard() {

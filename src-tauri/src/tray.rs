@@ -34,7 +34,7 @@ static TRAY_ICON: OnceLock<Mutex<Option<TrayIcon<tauri::Wry>>>> = OnceLock::new(
 fn apply_tooltip(tray: &TrayIcon<tauri::Wry>, tooltip: String) {
     debug_assert!(
         !config::config_lock_held(),
-        "P0-4：持配置锁时调用 TrayIcon::set_tooltip，会与主线程构成 AB/BA 永久死锁"
+        "持配置锁时调用 TrayIcon::set_tooltip，会与主线程构成 AB/BA 永久死锁"
     );
     let _ = tray.set_tooltip(Some(tooltip));
 }
@@ -42,7 +42,7 @@ fn apply_tooltip(tray: &TrayIcon<tauri::Wry>, tooltip: String) {
 fn apply_text(item: &MenuItem<tauri::Wry>, text: &str) {
     debug_assert!(
         !config::config_lock_held(),
-        "P0-4：持配置锁时调用 MenuItem::set_text，会与主线程构成 AB/BA 永久死锁"
+        "持配置锁时调用 MenuItem::set_text，会与主线程构成 AB/BA 永久死锁"
     );
     let _ = item.set_text(text);
 }
@@ -50,7 +50,7 @@ fn apply_text(item: &MenuItem<tauri::Wry>, text: &str) {
 fn apply_submenu_text(item: &Submenu<tauri::Wry>, text: &str) {
     debug_assert!(
         !config::config_lock_held(),
-        "P0-4：持配置锁时调用 Submenu::set_text，会与主线程构成 AB/BA 永久死锁"
+        "持配置锁时调用 Submenu::set_text，会与主线程构成 AB/BA 永久死锁"
     );
     let _ = item.set_text(text);
 }
@@ -58,7 +58,7 @@ fn apply_submenu_text(item: &Submenu<tauri::Wry>, text: &str) {
 fn apply_icon(tray: &TrayIcon<tauri::Wry>, icon: Image<'static>) {
     debug_assert!(
         !config::config_lock_held(),
-        "P0-4：持配置锁时调用 TrayIcon::set_icon，会与主线程构成 AB/BA 永久死锁"
+        "持配置锁时调用 TrayIcon::set_icon，会与主线程构成 AB/BA 永久死锁"
     );
     let _ = tray.set_icon(Some(icon));
 }
@@ -66,7 +66,7 @@ fn apply_icon(tray: &TrayIcon<tauri::Wry>, icon: Image<'static>) {
 fn apply_menu(tray: &TrayIcon<tauri::Wry>, menu: Menu<tauri::Wry>) {
     debug_assert!(
         !config::config_lock_held(),
-        "P0-4：持配置锁时调用 TrayIcon::set_menu，会与主线程构成 AB/BA 永久死锁"
+        "持配置锁时调用 TrayIcon::set_menu，会与主线程构成 AB/BA 永久死锁"
     );
     let _ = tray.set_menu(Some(menu));
 }

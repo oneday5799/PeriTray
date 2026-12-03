@@ -1185,7 +1185,7 @@ mod tests {
         assert!(PanicSite::Main.shows_dialog());
         assert!(
             !PanicSite::Background.shows_dialog(),
-            "后台线程弹模态框会永久阻塞栈展开（B12 根因）"
+            "后台线程弹模态框会永久阻塞栈展开"
         );
     }
 
@@ -1291,7 +1291,7 @@ mod tests {
         let flag = unwound.clone();
         let joined = std::thread::spawn(move || {
             let _guard = DropFlag(flag);
-            panic!("B12 注入：后台线程 panic");
+            panic!("注入：后台线程 panic");
         })
         .join();
         panic::set_hook(prev);

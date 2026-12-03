@@ -11,7 +11,7 @@
  * ✗ 勿改用 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS 环境变量：应用显式设置了
  *   additional_browser_args 时该变量不参与 WebView2 命令行（实测无效）。
  *
- * 为什么需要它：本仓的前端验收（B14 / L1-L2）用的是「无头 Edge + 探针 HTML」——
+ * 为什么需要它：本仓的前端验收（L1-L2）用的是「无头 Edge + 探针 HTML」——
  * 那是**离线桩**，证明不了「真实应用里跑起来是什么样」。本工具补上这一层：
  * 连的是**真实进程**、**真实 dist**、**真实 IPC**。
  *
