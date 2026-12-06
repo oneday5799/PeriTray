@@ -113,7 +113,8 @@ pre-commit 钩子那次提交只花 **19s**。
 
 ## 5. 提交
 
-- 标题固定 **`chore(release): vX.Y.Z`**，版本号 5 处 + notes 文件放在**同一个提交**。
+- 版本号 5 处必须在**同一个提交**里一起落库；**不再强制单独成提交**——可并入当版最后一次
+  内容提交，或按习惯仍用标题 `chore(release): vX.Y.Z`。notes 文件不入库（§3），随 `-F` 喂给 tag（§6）。
 - ⚠ **pre-commit 钩子**：总跑 `node tools/check.mjs`；暂存了 `src-tauri/{src,Cargo.toml,Cargo.lock}` 时
   再跑 `cargo fmt --check` + `cargo check` + `node tools/check-clippy.mjs --optional` ⇒ 提交很慢，用 `run_in_background`。
 - ⚠ `git commit -F <文件>` 的路径必须是 **Windows 形式**（`C:/Users/...`）；MSYS 形式 `/c/...` 会让 git
@@ -122,14 +123,15 @@ pre-commit 钩子那次提交只花 **19s**。
 ## 6. 打标签 + 推送
 
 ```bash
-git tag vX.Y.Z <sha>                                   # 轻量标签（v1.3.6 实测 cat-file -t = commit，非 annotated）
+git tag -a --cleanup=whitespace vX.Y.Z -F <notes文件>   # 附注 tag：轻量 tag 会被 CI 取提交说明当正文
 git -c http.schannelCheckRevoke=false push origin main
 git -c http.schannelCheckRevoke=false push origin vX.Y.Z
 git -c http.schannelCheckRevoke=false ls-remote --tags origin vX.Y.Z    # 核对远端 == 本地
 ```
 
-⚠ 推 tag 会触发 `release.yml`（build x64+arm64 → release job）。**release 正文从该 tag 的树里读**，
-所以 notes 文件必须在该 tag 的提交里。
+⚠ 推 tag 会触发 `release.yml`（build x64+arm64 → release job）。release 正文取自**附注 tag 的消息**
+（不入库）⇒ 打完先 `git cat-file tag vX.Y.Z | sed '1,/^$/d'` 核对再 push（`--cleanup=whitespace`
+防 `## ✨ 新功能` 这类分节标题被 strip 吃掉）。
 
 ## 7. 发布后核对（必做）
 

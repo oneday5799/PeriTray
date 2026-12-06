@@ -34,8 +34,9 @@ body 只留
 1600 字符、P75 50 行）。**超线不是错，是触发两个自问**——「是不是塞了第二个主题」
 「哪些该进 Wiki」；两个都答「否」再考虑保留长度（实测反例见 Wiki 12 §4）。
 
-- 发版版本号 bump **单独成提交**：`chore(release): vX.Y.Z`
-  （bump 后必须让 `src-tauri/dist/` 与之同步——完整判据见「Release Notes 风格规范」）
+- 发版版本号 bump **不强制单独成提交**：可并入当版最后一次内容提交，或按习惯仍单独用
+  `chore(release): vX.Y.Z`。✓ 无论哪种形态，五处版本号与 `src-tauri/dist/` 必须在**同一个
+  提交**里同步落库——完整判据见「Release Notes 风格规范」。
 - 提交闸门（pre-commit 跑什么 / Rust 三闸门 / `check.mjs` 十类）**只写一份**，
   见下文「提交自动闸门」
 - ✓ **用户可见文案是单一口径的硬约束**：新增/修改一句界面文案必须走语言包，
@@ -184,8 +185,8 @@ OpenRazer / `ck/` …）。这些一律进 Wiki，代码里最多留一句 `→ 
 - 节内按用户影响程度排序；末尾以 `**完整变更列表**：<compare 链接>` 收尾
 - 信息源 = 本版全部 commits 的 body
 
-**发布流程**：打**附注** tag → CI 自动发布（五处版本号同步 → `chore(release)` 提交并 push
-→ `git tag -a vX.Y.Z -F <notes>` 并 push）。✓ **必须是附注 tag**：轻量 tag 的 ref 指向
+**发布流程**：bump 五处版本号（单独提交或并入当版提交均可）→ push → 打**附注** tag →
+CI 自动发布（`git tag -a vX.Y.Z -F <notes>` 并 push）。✓ **必须是附注 tag**：轻量 tag 的 ref 指向
 commit，CI 会取到**提交说明**当正文发出去。✗ **tag 一旦推送即不可改**。
 beta 跳过 Wiki 校准轮，正式版必做。**详见 Wiki 09。**
 ✓ **打 tag 必须带 `--cleanup=whitespace`**：`git tag -a -F` 默认走 `strip`，
