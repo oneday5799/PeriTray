@@ -9,7 +9,7 @@
  *             attachSessionTooltip/showSessionTip/hideSessionTip/reconcileCards/registerContextMenu/
  *             clampMenuPosition/hideAllContextMenus/createSubmenuShell/createCheckIcon/
  *             showDeviceInfoDialog/createComboBox/bindComboBox/
- *             createDialog/closeDialog/showToast/describeShortcutError/
+ *             createDialog/closeDialog/showToast/describeShortcutError/errDetail/
  *             bindShortcutRecorder
  * 依赖：window.__TAURI__（由 Tauri 运行时注入）；被两页全部脚本依赖
  *       ⚠ 本文件顶层的 `const invoke` 同时是 **settings 页全部脚本的 invoke 来源**
@@ -1317,6 +1317,19 @@ window.closeDialog = function (overlay) {
     overlay.remove();
   }
 };
+
+// ── 用户可见错误文本（唯一归一入口） ────────────────────────────
+
+/// 把 catch 到的任意值归一成**可上屏**的一句话。
+/// ✓ 字符串原样透传：后端 `Err(String)` 载荷是已本地化的用户可见通道（→ Wiki 17 §2）。
+/// ✗ 对象 / JS 异常不得 `String()` 上屏——`TypeError: …` 与 `[object Object]` 是开发者面文本；
+///   原文只进 console，界面回落 `common.unknown`（空串同样回落，避免「加载失败: 」悬空）。
+/// 位置：「错误对象 → 用户可见文本」的唯一实现点；调用方 ✗ 各自 `String(e)`。
+function errDetail(e) {
+  if (typeof e === "string" && e.trim() !== "") return e;
+  console.error("[errDetail] non-string error kept off the UI:", e);
+  return t("common.unknown");
+}
 
 // ── Toast 通知 ──────────────────────────────────────────
 

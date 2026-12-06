@@ -7,7 +7,7 @@
  *       快照水合与 24g-battery-updated/devices-changed/a2dp-changed 推送订阅（静默重拉）
  * 依赖：common.js（getInvoke/onTauriEvent/CATEGORIES/getDisplayName/showToast/registerContextMenu/
  *       clampMenuPosition/hideAllContextMenus/showDeviceInfoDialog/createSubmenuShell/reconcileCards/
- *       enumLabel）/ i18n.js（t/tf）
+ *       enumLabel/errDetail）/ i18n.js（t/tf）
  */
 // ── 蓝牙状态：数据值与显示词分离 ──────────────────────────
 // ✓ 后端 `wmi_query.rs:20-21` 的 `BT_STATUS_CONNECTED`/`BT_STATUS_PAIRED` 是中文常量，
@@ -204,7 +204,7 @@ async function loadDevices(fresh24g = false, opts = {}) {
       if (notify) showToast(t("popup.refresh.failed"), null, true);
       else if (!hasCards && !hydrated) {
         // 错误对象文本走 textContent 通道（判据见 showListPlaceholder），不被当标记解析
-        showListPlaceholder(list, tf("popup.load.failed", { detail: e }));
+        showListPlaceholder(list, tf("popup.load.failed", { detail: errDetail(e) }));
       }
     }
   }

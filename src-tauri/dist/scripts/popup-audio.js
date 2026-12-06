@@ -1,7 +1,7 @@
 /* popup-audio.js — 主窗口·音量控制 tab：设备/会话音量滑块渲染与调节/mute 切换/
  *            滚轮微调与 tooltip/强制静音记账/volume-changed 监听
  * 加载序 3/5 · 提供：loadAudioDevices()/loadAudioSessions()（render* 为内部函数）
- * 依赖：common.js(getInvoke/onTauriEvent/describeShortcutError/attachSessionTooltip/showToast/createSubmenuShell/
+ * 依赖：common.js(getInvoke/onTauriEvent/describeShortcutError/attachSessionTooltip/showToast/errDetail/createSubmenuShell/
  *       formatDeviceName/registerContextMenu/clampMenuPosition/hideAllContextMenus/
  *       showDeviceInfoDialog/createDialog/closeDialog/bindShortcutRecorder/attachTooltip)
  *       / i18n.js（t/tf）/ popup-devices.js(showListPlaceholder，仅运行时调用：本文件加载序在前，
@@ -556,7 +556,7 @@ async function loadAudioDevices() {
   } catch (e) {
     if (list.querySelectorAll(".card.audio-device").length === 0) {
       // 错误对象文本走 textContent 通道（判据见 popup-devices.js 的 showListPlaceholder）
-      showListPlaceholder(list, tf("popup.load.failed", { detail: e }));
+      showListPlaceholder(list, tf("popup.load.failed", { detail: errDetail(e) }));
     }
   }
 }
@@ -751,7 +751,7 @@ async function loadAudioSessions(deviceId) {
   } catch (e) {
     if (list.querySelectorAll(".card.session").length === 0) {
       // 同上：失败文案走 textContent 通道
-      showListPlaceholder(list, tf("popup.load.failed", { detail: e }));
+      showListPlaceholder(list, tf("popup.load.failed", { detail: errDetail(e) }));
     }
   }
 }
@@ -987,7 +987,7 @@ function buildSpatialSoundSubmenu(menu, device, state) {
       try {
         await invoke("set_spatial_sound", { deviceId: device.id, formatGuid: format.guid || null });
       } catch (e) {
-        showToast(tf("popup.volume.spatial-failed", { detail: e }), null, true);
+        showToast(tf("popup.volume.spatial-failed", { detail: errDetail(e) }), null, true);
       }
     });
   }
@@ -1003,7 +1003,7 @@ async function setSessionDevice(session, direction, deviceId) {
     loadAudioSessions(selectedDeviceId);
   } catch (e) {
     console.error("Failed to set session device:", e);
-    showToast(tf("popup.volume.set-device-failed", { detail: e }), null, true);
+    showToast(tf("popup.volume.set-device-failed", { detail: errDetail(e) }), null, true);
   }
 }
 
