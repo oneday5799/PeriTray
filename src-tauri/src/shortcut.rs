@@ -331,8 +331,8 @@ fn cycle_device_shortcut(app: &tauri::AppHandle, key: &str) {
             {
                 let icon = crate::windows::resolve_toast_icon();
                 crate::toast::show_toast(
-                    "音频设备切换提示",
-                    &format!("音频设备已切换到「{}」", display),
+                    &crate::i18n::t("notify.shortcut.device-switch.title"),
+                    &crate::i18n::tf("notify.shortcut.device-switch.text", &[("name", &display)]),
                     icon.as_deref(),
                 );
             }
@@ -483,7 +483,7 @@ mod tests {
         assert_eq!(
             merge_failed_keys(vec!["Ctrl+Alt+1".into()], Vec::new()),
             vec!["Ctrl+Alt+1".to_string()],
-            "常规侧有失败、设备侧全成功 ⇒ 只报常规侧（B15 之前这里是空的）"
+            "常规侧有失败、设备侧全成功 ⇒ 只报常规侧"
         );
         assert!(
             merge_failed_keys(Vec::new(), Vec::new()).is_empty(),

@@ -136,7 +136,9 @@ fn open_settings_inner(app: &tauri::AppHandle, tab: Option<&str>) {
     tauri::async_runtime::spawn(async move {
         let mut builder =
             tauri::WebviewWindowBuilder::new(&app, "settings", tauri::WebviewUrl::App(url.into()))
-                .title("设置 - 外设监控")
+                // ✗ 窗口题名不得再写死中文：与 settings.html 的 <title> 共用 settings.title
+                //   一枚键，留两份中文会让切换语言只刷到其中一处
+                .title(crate::i18n::t("settings.title"))
                 .inner_size(960.0, 720.0)
                 // Win11：原生标题栏 + 原生缩放边框 + 原生阴影（系统动画/贴靠/
                 // 窗口菜单白拿）；Win10：无框自绘。✗ 无框分支的判据：
@@ -549,10 +551,9 @@ pub enum SysmenuHealOutcome {
 /// 创建 TAURI_DRAG_RESIZE_BORDERS 子窗口盖住边缘吃掉点击（真机实测）。
 /// ✗ 不得为「系统最小化/最大化动画」保留 CAPTION 位：位一旦出现 DWM 即画
 /// 系统标题 band + 三键且**事后摘位不消**（创建期缓存 + 事后补位单向上锁，
-/// NCRP_DISABLED 在 26300 已移除返回 E_INVALIDARG，2026-11 实测否决，
-/// → Wiki 07 §17.10）。动画不做补齐：Win10 无框态 min/max/restore 为瞬时
-/// 切换（历史上一直如此，接受）；系统动画只由 Win11 原生标题栏形态自带
-/// （判据见 native_titlebar_mode）。
+/// NCRP_DISABLED 在 26300 已移除返回 E_INVALIDARG，→ Wiki 07 §17.10）。
+/// 动画不做补齐：Win10 无框态 min/max/restore 为瞬时切换（接受，不补齐）；
+/// 系统动画只由 Win11 原生标题栏形态自带（判据见 native_titlebar_mode）。
 #[derive(Clone, Copy)]
 pub enum FramelessProfile {
     Popup,
@@ -1404,7 +1405,7 @@ mod tests {
         assert!(
             elapsed < std::time::Duration::from_millis(450),
             "3 次等待必须重叠（预期 ≈200ms）；实测 {elapsed:?}。\
-             若接近 600ms，说明 wait_for_dpi_settle 退化成了阻塞 sleep（P2-10 回归）"
+             若接近 600ms，说明 wait_for_dpi_settle 退化成了阻塞 sleep"
         );
         assert!(
             elapsed >= std::time::Duration::from_millis(150),

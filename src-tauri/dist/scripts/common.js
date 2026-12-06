@@ -2,8 +2,8 @@
  *            右键菜单族（默认菜单屏蔽/注册/钳位/关闭/子菜单外壳 createSubmenuShell/勾选图标 createCheckIcon）/
  *            设备显示名解析（simplifyDeviceName/lookupDeviceAlias/formatDeviceName/getDisplayName）/
  *            对话框与 toast/快捷键录制器（码表为本文件内部实现细节，不对外）/
- *            共享数据（CATEGORIES 设备分类/A2DP_ACTIVE_STATES Sink 占用态）
- * 加载序 1/N · 提供：window 全局 API —— CATEGORIES/A2DP_ACTIVE_STATES/initTheme/applyThemeMode/applyMaterialMode/
+ *            共享数据（CATEGORIES 设备分类/A2DP_ACTIVE_STATES Sink 占用态/enumLabel 枚举显示名）
+ * 加载序 2/N（i18n.js 之后）· 提供：window 全局 API —— CATEGORIES/A2DP_ACTIVE_STATES/enumLabel/enumOptions/initTheme/applyThemeMode/applyMaterialMode/
  *             getInvoke/getDisplayName/simplifyDeviceName/lookupDeviceAlias/formatDeviceName/
  *             attachTooltip/
  *             attachSessionTooltip/showSessionTip/hideSessionTip/reconcileCards/registerContextMenu/
@@ -34,7 +34,7 @@
 const invoke = (...args) => {
   const core = window.__TAURI__ && window.__TAURI__.core;
   if (!core || typeof core.invoke !== "function") {
-    return Promise.reject(new Error("Tauri API 未就绪"));
+    return Promise.reject(new Error(t("common.tauri-not-ready")));
   }
   return core.invoke(...args);
 };
@@ -49,13 +49,32 @@ function onTauriEvent(name, handler) {
   return true;
 }
 
+// 设备分组元数据：`key` 是后端下发的分组标识（`device_groups` / `dev.dt`，PascalCase），
+// `icon` 是运行时字符（产品文本，不进包）。
+// ✓ 表里只存**词条键**，显示名一律在渲染点现取（`t(cat.labelKey)`）：本表在脚本顶层求值，
+//   那时 `i18nLoad()` 的取包往返还没回来，存死字符串首帧只能是键名、且切语言不刷新。
+//   位置：消费点 = popup-devices.js（分组标题 / 更改分组子菜单）+ settings-devices.js（分组卡）。
 window.CATEGORIES = [
-  { key: "Audio", label: "音频设备", subtitle: "扬声器、耳机等音频设备", icon: "🔊" },
-  { key: "Usb", label: "输入设备", subtitle: "键盘、鼠标等USB设备", icon: "⌨️" },
-  { key: "Battery", label: "电池", subtitle: "电池设备", icon: "🔋" },
-  { key: "Monitor", label: "显示器", subtitle: "显示器设备", icon: "🖥️" },
-  { key: "Other", label: "其他设备", subtitle: "未归类的设备", icon: "📦" },
+  { key: "Audio", labelKey: "enum.category.audio", subtitleKey: "enum.category.audio-desc", icon: "🔊" },
+  { key: "Usb", labelKey: "enum.category.usb", subtitleKey: "enum.category.usb-desc", icon: "⌨️" },
+  { key: "Battery", labelKey: "enum.category.battery", subtitleKey: "enum.category.battery-desc", icon: "🔋" },
+  { key: "Monitor", labelKey: "enum.category.monitor", subtitleKey: "enum.category.monitor-desc", icon: "🖥️" },
+  { key: "Other", labelKey: "enum.category.other", subtitleKey: "enum.category.other-desc", icon: "📦" },
 ];
+
+/// 枚举存储值 → 当前语言的显示名（设备类型 / 连接方式 / 分组的唯一入口）。
+/// ✓ 唯一实现点：「修改信息」对话框下拉、弹窗设备卡连接标签、任务栏 tooltip 共用这一份，
+///   ✗ 任何一页都不许再自带「键 → 中文」表（历史上对话框与卡片各一份、已分叉）。
+/// ✓ 键名文法 = `enum.<kind>.<config-key>`，与 `config::DEVICE_TYPES` / `CONN_KINDS` 对应；
+///   ✗ 空键不拼成 `enum.<kind>.`——空值项的显示名走 `common.default`。
+/// ⚠ 存储值到键名要过两步归一（`_`→`-`、转小写）：语言包键受 tools/check-i18n.mjs 的
+///   `KEY_RE` 约束（只允许小写字母 / 数字 / 连字符），而 `wireless_24g` 带下划线，
+///   逐字建键会被判据 1 拦下。归一只放在本函数，✗ 不得散到各调用点。
+///   防线：tools/local/verify-enum-i18n.mjs 拿 config.rs 的实际值现算键名再查双包。
+function enumLabel(kind, key) {
+  if (!key) return t("common.default");
+  return t(`enum.${kind}.${String(key).replace(/_/g, "-").toLowerCase()}`);
+}
 
 // A2DP Sink「占用中」状态集合：popup 设备卡（标签/按钮）与设置页设备行共用
 // 同一判据。✗ 物理只留这一份——两页各写一份必然漂移（审查实测已分叉）；
@@ -343,7 +362,7 @@ window.clampMenuPosition = function (menu, x, y) {
 // ── 任务栏「已钉设备」名单（**设备页与音量页共用**）────────────────────
 //
 // ✓ 为什么放 `common.js` 而不是某个 tab 的脚本：两个 tab 的右键菜单都要读它，
-// 而 `popup-audio.js`（加载序 2/4）**先于** `popup-devices.js`（3/4）执行
+// 而 `popup-audio.js`（加载序 3/5）**先于** `popup-devices.js`（4/5）执行
 // ⇒ 放在 devices 里会让 audio 在定义时拿到 `undefined`。共用状态必须回到
 // 最先加载的公共层——这是加载序决定的，不是风格偏好。
 //
@@ -850,23 +869,32 @@ window.createComboBox = function ({ options, value, onChange }) {
 // 下拉选项与后端白名单（config::DEVICE_TYPES / CONN_KINDS）一一对应；
 // 空值 = 自动探测（后端把空值当清除键，恢复自动派生）。
 // ✗ 选项增删必须与后端两个常量数组同步，前端不单方面扩集合。
+// ✓ 表里只存**存储值**（顺序即下拉顺序），显示名在装配点走 `enumLabel` 现取——
+//   与设备卡连接标签同源；顶层存中文则是「首帧键名 + 切语言不刷新」双重失效，
+//   判据见上方 CATEGORIES。
 const DEVICE_TYPE_OPTIONS = [
-  ["", "默认"],
-  ["phone", "手机"],
-  ["tablet", "平板"],
-  ["headphones", "耳机"],
-  ["speaker", "音箱"],
-  ["gamepad", "手柄"],
-  ["keyboard", "键盘"],
-  ["mouse", "鼠标"],
+  "",
+  "phone",
+  "tablet",
+  "headphones",
+  "speaker",
+  "gamepad",
+  "keyboard",
+  "mouse",
 ];
 
 const CONN_KIND_OPTIONS = [
-  ["", "默认"],
-  ["wired", "有线"],
-  ["bluetooth", "蓝牙"],
-  ["wireless_24g", "2.4G"],
+  "",
+  "wired",
+  "bluetooth",
+  "wireless_24g",
 ];
+
+/// 存储值数组 → createComboBox 的 [值, 显示名] 配对（显示名按当前语言现算）。
+/// 位置：本文件唯一的下拉装配点（typeCombo / connCombo 共用）。
+function enumOptions(kind, values) {
+  return values.map((v) => [v, enumLabel(kind, v)]);
+}
 
 window.showDeviceInfoDialog = function ({
   deviceName,
@@ -882,10 +910,10 @@ window.showDeviceInfoDialog = function ({
   input.type = "text";
   input.className = "dialog-input";
   input.value = displayName;
-  input.placeholder = "输入新名称";
+  input.placeholder = t("dialog.device.name-placeholder");
 
-  const typeCombo = createComboBox({ options: DEVICE_TYPE_OPTIONS, value: deviceType || "" });
-  const connCombo = createComboBox({ options: CONN_KIND_OPTIONS, value: connKind || "" });
+  const typeCombo = createComboBox({ options: enumOptions("device-type", DEVICE_TYPE_OPTIONS), value: deviceType || "" });
+  const connCombo = createComboBox({ options: enumOptions("conn-kind", CONN_KIND_OPTIONS), value: connKind || "" });
 
   // 三行「标签 + 控件」复用 .card-item 行样式 —— 与设置页低电量通知·电量阈值
   // 行同一套类（同一视觉口径，不另写一套行样式）
@@ -910,8 +938,8 @@ window.showDeviceInfoDialog = function ({
   nameRow.className = "card-item";
   nameRow.appendChild(input);
   fields.appendChild(nameRow);
-  fields.appendChild(makeFieldRow("设备类型", typeCombo.root));
-  fields.appendChild(makeFieldRow("连接方式", connCombo.root));
+  fields.appendChild(makeFieldRow(t("dialog.device.type"), typeCombo.root));
+  fields.appendChild(makeFieldRow(t("dialog.device.conn-kind"), connCombo.root));
 
   const buttons = [];
 
@@ -924,7 +952,7 @@ window.showDeviceInfoDialog = function ({
 
   // 「恢复默认」= 三项全部清空：命名清空走后端归并删除，类型/连接清空走覆盖表删键
   buttons.push({
-    text: "恢复默认",
+    text: t("common.restore-default"),
     className: "danger",
     onClick: async () => {
       const invoke = getInvoke();
@@ -945,13 +973,13 @@ window.showDeviceInfoDialog = function ({
   });
 
   buttons.push({
-    text: "取消",
+    text: t("common.cancel"),
     className: "cancel",
     onClick: () => close(),
   });
 
   buttons.push({
-    text: "确定",
+    text: t("common.confirm"),
     className: "confirm",
     onClick: async () => {
       const newName = input.value.trim();
@@ -973,7 +1001,7 @@ window.showDeviceInfoDialog = function ({
   });
 
   const overlay = createDialog({
-    title: "修改信息",
+    title: t("dialog.device.edit-info"),
     content: [fields],
     buttons,
   });
@@ -1002,16 +1030,20 @@ window.showDeviceInfoDialog = function ({
 // ── 快捷键（共享工具） ───────────────────────────────────
 
 // 快捷键保存失败文案归一：后端错误串 -> 用户可读提示（toast/hint 呈现方式由调用方决定）
+// ✓ 下面两个 `includes` 的中文是**后端错误串的分类值**，恒来自后端中文输出：占用错误串
+//   在 `commands.rs` 里被明确判为「不得迁入语言包」，包一化后比较恒假
+//   ⇒ 三种占用/不支持塌成同一条提示，且只在英文界面下犯。
+// ✗ 这两个 `includes` 的中文不得 `t()` 化，也不得换成语言包同文案词条做比较。
 window.describeShortcutError = function (err, display) {
   const msg = String(err);
   // 顺序要紧：「已被其他程序占用」不含「已被占用」子串，但仍显式先判，
   // 以免日后有人把文案改成含该子串而落到下面那条更含糊的提示上。
   if (msg.includes("被其他程序占用")) {
-    return `"${display}" 已被其他程序占用，请换一个快捷键。`;
+    return tf("toast.shortcut.occupied-by-other", { key: display });
   }
   return msg.includes("已被占用")
-    ? `"${display}" 已被其他功能占用，请选择其他快捷键。`
-    : "暂不支持该快捷键。";
+    ? tf("toast.shortcut.occupied-in-app", { key: display })
+    : t("toast.shortcut.unsupported");
 };
 
 // ── 快捷键录制（共享工具） ────────────────────────────────
@@ -1119,7 +1151,7 @@ window.bindShortcutRecorder = function (input, clearBtn, getSavedKey, onSaved, o
     recording = false;
     keys.clear();
     input.classList.remove("recording");
-    input.placeholder = "点击录制快捷键";
+    input.placeholder = t("common.shortcut.record");
     setRecordingFlag(false);
   }
 
@@ -1136,7 +1168,7 @@ window.bindShortcutRecorder = function (input, clearBtn, getSavedKey, onSaved, o
     keys.clear();
     input.value = "";
     input.classList.add("recording");
-    input.placeholder = "请按下组合键...";
+    input.placeholder = t("common.shortcut.press-keys");
     setRecordingFlag(true);
   });
 
@@ -1183,7 +1215,7 @@ window.bindShortcutRecorder = function (input, clearBtn, getSavedKey, onSaved, o
       keys.add({ display: code[3], key: code });
     } else {
       restoreSaved();
-      if (onError) onError("暂不支持该快捷键。");
+      if (onError) onError(t("toast.shortcut.unsupported"));
       return;
     }
 
@@ -1193,7 +1225,7 @@ window.bindShortcutRecorder = function (input, clearBtn, getSavedKey, onSaved, o
       recording = false;
       input.value = display;
       input.classList.remove("recording");
-      input.placeholder = "点击录制快捷键";
+      input.placeholder = t("common.shortcut.record");
       // 延迟释放录制标志，确保本次按键的全局快捷键分发已被抑制
       setTimeout(() => setRecordingFlag(false), 300);
       if (onSaved) onSaved(display, shortcut.replace("Win", "Super"));
@@ -1216,7 +1248,7 @@ window.bindShortcutRecorder = function (input, clearBtn, getSavedKey, onSaved, o
     keys.clear();
     input.value = display;
     input.classList.remove("recording");
-    input.placeholder = "点击录制快捷键";
+    input.placeholder = t("common.shortcut.record");
     // 延迟释放录制标志，确保本次按键的全局快捷键分发已被抑制
     setTimeout(() => setRecordingFlag(false), 300);
     if (onSaved) onSaved(display, canonicalKey);
@@ -1318,6 +1350,19 @@ window.showToast = function (msg, onClick, isError, durationMs) {
   }, durationMs || 5000);
 };
 
+// ── 设备快捷键注册失败提示（唯一取词点）────────────────────
+// ✓ 整句与列表分隔符只在这里取词：启动拉取与 `shortcut-register-failed` 监听两条路径
+//   都要播报同一句话，✗ 不得在调用点各写一份中文（必然只改到一处）。
+//   `common.list-separator` 是**排版**不是文案：zh 用顿号「、」，en 必须用「, 」。
+function showShortcutRegisterError(keys, durationMs) {
+  window.showToast(
+    tf("toast.shortcut.register-failed", { keys: keys.join(t("common.list-separator")) }),
+    null,
+    true,
+    durationMs
+  );
+}
+
 // ── 启动时配置解析失败提示───────────────────────
 // 后端解析 config.toml 失败时会回退默认值，并把磁盘原文备份为 config.toml.bak。
 // 不提示的话，用户只会看到「设置全变回默认」，容易误判成静默丢数据。
@@ -1344,12 +1389,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   try {
     const keys = await invoke("get_shortcut_register_failed");
     if (Array.isArray(keys) && keys.length) {
-      window.showToast(
-        `快捷键 ${keys.join("、")} 注册失败：可能已被其他程序占用`,
-        null,
-        true,
-        15000
-      );
+      showShortcutRegisterError(keys, 15000);
       invoke("frontend_log", {
         tag: "shortcut-register-failed",
         msg: `启动拉取 ${keys.join(",")}`,
@@ -1368,12 +1408,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 onTauriEvent("shortcut-register-failed", (event) => {
   const keys = Array.isArray(event.payload) ? event.payload : [];
   if (!keys.length) return;
-  window.showToast(
-    `快捷键 ${keys.join("、")} 注册失败：可能已被其他程序占用`,
-    null,
-    true,
-    8000
-  );
+  showShortcutRegisterError(keys, 8000);
   // 留一条后端记录：证明提示链路真的走到了前端（否则异常会被静默吞掉，
   // 而「用户到底有没有被告知」将无从查证）——与 config 提示同一手法。
   const invoke = getInvoke();
@@ -1391,12 +1426,12 @@ onTauriEvent("update-available", (event) => {
   const isStore = info.release_url && info.release_url.startsWith("ms-windows-store://");
   if (isStore) {
     window.showToast(
-      "Microsoft Store 有新版本可用\n点击前往更新",
+      t("toast.update.store-found"),
       () => invoke("open_url", { url: info.release_url })
     );
   } else {
     window.showToast(
-      `发现新版本 ${info.latest_version}（当前 ${info.current_version}）\n点击前往下载`,
+      tf("toast.update.found", { latest: info.latest_version, current: info.current_version }),
       () => invoke("open_url", { url: info.release_url })
     );
   }

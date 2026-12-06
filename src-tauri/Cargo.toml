@@ -35,6 +35,8 @@ windows-core-061 = { package = "windows-core", version = "0.61" }
 webview2-com-sys = "0.38"
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
+    # GetUserDefaultLocaleName（i18n 首启语言判定，见 src/i18n.rs）
+    "Win32_Globalization",
     "Win32_Security",
     # 注意：Win32_Security 并无直接 use，但 CreateEventW（Threading，tray.rs 事件线程）
     # 的签名引用 SECURITY_ATTRIBUTES，绑定存在性依赖此 feature，勿删

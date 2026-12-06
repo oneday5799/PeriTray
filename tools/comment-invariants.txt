@@ -5,11 +5,11 @@
 #   因为行号会随任何编辑漂移，锚定行号会让这份登记表在第一次改动后就全红。
 #   符号名稳定 ⇒ 登记表可长期当回归防线。
 #
-# 断言（本文件被篡改 ⇒ 闸门转红）：
-#   ① 表内每个 (路径, 锚点) 现在必须仍然存在 —— 符号被删/改名即红；
-#   ② 代码里 ✗+✓ 的总数不得低于表末记录的 FLOOR —— 整体删注释即红；
-#   ③ 每行第 4 列的标记数不得低于表内记录 —— 单点删注释即红；
-#   ④ 注释里不得有白名单外符号（仅 ✓/✗/⚠/↔）/ 变体选择符 / 符号连用 —— 违者即红。
+# 断言：本表与代码不符（锚点丢失 / 单点计数下降 / 全仓 ✗+✓ 总数低于表末 FLOOR）、
+#   或注释里出现白名单外符号与符号连用 ⇒ 闸门转红。
+#   ✗ 断言条数与白名单字符**不在此列举**——唯一口径是 tools/check-comment-invariants.mjs
+#   的实现（白名单 = 那里的 GLYPH_WHITELIST 常量）。依据：`--write` 只重写行数据与
+#   FLOOR、保留本头原样 ⇒ 抄在头里的清单永不因实现变化而转红，是一份会说假话的副本。
 #
 # ⚠ 本表**只保证「承重的判据还在」，不保证「留下的解释都是对的」** ——
 #   后者是判断题，只能靠评审。见 Wiki 14 §1（判据自身的承重性）。
@@ -20,18 +20,29 @@
 #   ② 判定该条从来不是判据，降级为普通文档注释（去掉承重符号，文字保留在代码里）。
 
 src-tauri/src/a2dp_sink.rs	<file>	✗	1
+src-tauri/src/a2dp_sink.rs	const RELEASE_TIMEOUT	✓	1
+src-tauri/src/a2dp_sink.rs	const RELEASE_TIMEOUT	✗	2
+src-tauri/src/a2dp_sink.rs	const STEPS_SECS	✓	1
+src-tauri/src/a2dp_sink.rs	const SUPPORTED	✓	1
 src-tauri/src/a2dp_sink.rs	const WAIT_POLL	✗	1
 src-tauri/src/a2dp_sink.rs	fn abort_if_disconnected	✗	1
 src-tauri/src/a2dp_sink.rs	fn connect_internal	✓	1
 src-tauri/src/a2dp_sink.rs	fn connect_internal	✗	4
+src-tauri/src/a2dp_sink.rs	fn ensure_mta	✓	1
 src-tauri/src/a2dp_sink.rs	fn enumerate_devices	✗	1
 src-tauri/src/a2dp_sink.rs	fn fail	✗	1
+src-tauri/src/a2dp_sink.rs	fn hint_slot	✓	1
+src-tauri/src/a2dp_sink.rs	fn hint_slot	✗	1
+src-tauri/src/a2dp_sink.rs	fn hint_slot_always_actionable	✓	5
+src-tauri/src/a2dp_sink.rs	fn hint_slot_always_actionable	✗	2
 src-tauri/src/a2dp_sink.rs	fn init	✗	1
 src-tauri/src/a2dp_sink.rs	fn on_connect	✗	1
-src-tauri/src/a2dp_sink.rs	fn set_snapshot	✗	1
+src-tauri/src/a2dp_sink.rs	fn set_snapshot	✗	2
+src-tauri/src/a2dp_sink.rs	fn slot_text_substitutes_params	✗	1
 src-tauri/src/a2dp_sink.rs	fn step	✓	1
 src-tauri/src/a2dp_sink.rs	fn step	✗	2
 src-tauri/src/a2dp_sink.rs	fn supported	✗	1
+src-tauri/src/a2dp_sink.rs	fn text	✗	1
 src-tauri/src/app_icon.rs	const EXE_PATH_CACHE	✓	1
 src-tauri/src/app_icon.rs	fn normalize_image_path	✓	1
 src-tauri/src/audio_notify.rs	fn drop	✗	1
@@ -40,12 +51,13 @@ src-tauri/src/audio_notify.rs	fn OnSessionDisconnected	✗	1
 src-tauri/src/audio_notify.rs	fn post_sync_callbacks	✗	1
 src-tauri/src/audio_notify.rs	fn sync_callbacks	✗	1
 src-tauri/src/audio_notify.rs	fn sync_session_callbacks	✗	1
+src-tauri/src/audio_spatial.rs	fn query	✓	1
 src-tauri/src/audio.rs	<file>	✓	1
 src-tauri/src/audio.rs	<file>	✗	1
 src-tauri/src/audio.rs	const MIN_STEM_LEN	✓	1
 src-tauri/src/audio.rs	fn aumid_matches_exe_path_only_in_the_aumid_contains_direction	✗	2
-src-tauri/src/audio.rs	fn default_output_device_id	✓	2
-src-tauri/src/audio.rs	fn default_output_device_id	✗	1
+src-tauri/src/audio.rs	fn default_output_device_id	✓	3
+src-tauri/src/audio.rs	fn default_output_device_id	✗	2
 src-tauri/src/audio.rs	fn find_media_sessions	✓	1
 src-tauri/src/audio.rs	fn find_session_volume	✓	4
 src-tauri/src/audio.rs	fn find_session_volume	✗	4
@@ -65,6 +77,9 @@ src-tauri/src/commands.rs	fn devices_for_taskbar	✗	1
 src-tauri/src/commands.rs	fn devices_for_taskbar_within	✓	1
 src-tauri/src/commands.rs	fn devices_for_taskbar_within	✗	2
 src-tauri/src/commands.rs	fn forced_refresh_ignores_a_perfectly_fresh_cache	✗	1
+src-tauri/src/commands.rs	fn get_config	✓	1
+src-tauri/src/commands.rs	fn get_locale_pack	✓	1
+src-tauri/src/commands.rs	fn get_locale_pack	✗	1
 src-tauri/src/commands.rs	fn get_pinned_taskbar_list	✓	1
 src-tauri/src/commands.rs	fn get_pinned_taskbar_list	✗	1
 src-tauri/src/commands.rs	fn get_taskbar_devices	✓	1
@@ -78,13 +93,20 @@ src-tauri/src/commands.rs	fn pinned_toggle_adds_then_removes	✓	1
 src-tauri/src/commands.rs	fn pinned_toggle_is_the_inverse_of_the_display_predicate	✓	1
 src-tauri/src/commands.rs	fn resolve_pin_key_by_name	✓	1
 src-tauri/src/commands.rs	fn resolve_pin_key_by_name	✗	1
-src-tauri/src/commands.rs	fn set_hotkey_config	✗	1
+src-tauri/src/commands.rs	fn set_device_info	✓	1
+src-tauri/src/commands.rs	fn set_device_info	✗	1
+src-tauri/src/commands.rs	fn set_hotkey_config	✗	2
 src-tauri/src/commands.rs	fn taskbar_devices_snapshot_within	✗	1
 src-tauri/src/commands.rs	fn toggle_pinned_taskbar_device	✓	4
 src-tauri/src/commands.rs	fn toggle_pinned_taskbar_device	✗	2
 src-tauri/src/commands.rs	fn toggle_taskbar_device_pin	✓	3
-src-tauri/src/commands.rs	fn toggle_taskbar_device_pin	✗	1
+src-tauri/src/commands.rs	fn toggle_taskbar_device_pin	✗	3
 src-tauri/src/commands.rs	fn ttl_decides_between_cache_and_live_query	✓	1
+src-tauri/src/commands.rs	fn update_config	✓	2
+src-tauri/src/commands.rs	fn update_config	✗	2
+src-tauri/src/config.rs	const CONFIG_LOAD_ERROR	✗	1
+src-tauri/src/config.rs	const VALID_LANGUAGES	✗	1
+src-tauri/src/config.rs	const VALID_THEME_MODES	✓	1
 src-tauri/src/config.rs	const VALID_THEME_MODES	✗	1
 src-tauri/src/config.rs	fn apply_device_rename	✓	2
 src-tauri/src/config.rs	fn apply_device_rename	✗	2
@@ -99,6 +121,9 @@ src-tauri/src/config.rs	fn blank_alias_does_not_shadow_a_valid_one	✓	1
 src-tauri/src/config.rs	fn cfg_with_pins	✓	1
 src-tauri/src/config.rs	fn clamp_display_name	✗	2
 src-tauri/src/config.rs	fn clamp_display_name_counts_chars_not_bytes	✓	1
+src-tauri/src/config.rs	fn config_path	✓	1
+src-tauri/src/config.rs	fn config_path	✗	1
+src-tauri/src/config.rs	fn default_theme_mode	✗	1
 src-tauri/src/config.rs	fn deserialize	✗	2
 src-tauri/src/config.rs	fn device_type_and_conn_kind_overrides_roundtrip	✓	1
 src-tauri/src/config.rs	fn fold_pinned_alias_becomes_a_global_device_name	✗	2
@@ -106,10 +131,13 @@ src-tauri/src/config.rs	fn fold_pinned_alias_into_device_names	✓	1
 src-tauri/src/config.rs	fn fold_pinned_alias_into_device_names	✗	3
 src-tauri/src/config.rs	fn fold_pinned_alias_respects_existing_and_ignores_garbage	✓	1
 src-tauri/src/config.rs	fn fold_pinned_alias_respects_existing_and_ignores_garbage	✗	1
-src-tauri/src/config.rs	fn init_config	✓	1
-src-tauri/src/config.rs	fn init_config	✗	1
+src-tauri/src/config.rs	fn init_config	✓	2
+src-tauri/src/config.rs	fn init_config	✗	2
 src-tauri/src/config.rs	fn is_known_kind	✗	2
 src-tauri/src/config.rs	fn legacy_unlocked_position_migrates_to_drag	✓	2
+src-tauri/src/config.rs	fn load_error_state	✓	1
+src-tauri/src/config.rs	fn load_error_state	✗	1
+src-tauri/src/config.rs	fn load_path_normalizes_invalid_language	✓	1
 src-tauri/src/config.rs	fn matches_pinned_taskbar	✓	1
 src-tauri/src/config.rs	fn migrate_taskbar_position_value	✓	1
 src-tauri/src/config.rs	fn migrate_taskbar_position_value	✗	1
@@ -203,9 +231,20 @@ src-tauri/src/device_identity.rs	fn resolved_display_name	✗	3
 src-tauri/src/device_identity.rs	fn selectable_devices_keep_entries_without_any_data	✗	1
 src-tauri/src/device_identity.rs	fn set_phone	✗	1
 src-tauri/src/device.rs	fn wireless_24g_kind_accepts_driver_type_literals	✗	1
+src-tauri/src/i18n.rs	<file>	✓	1
+src-tauri/src/i18n.rs	<file>	✗	2
+src-tauri/src/i18n.rs	fn load	✓	1
+src-tauri/src/i18n.rs	fn load	✗	2
+src-tauri/src/i18n.rs	fn locale_codes	✓	1
+src-tauri/src/i18n.rs	fn locale_codes	✗	1
+src-tauri/src/i18n.rs	fn lookup_in	✓	1
+src-tauri/src/i18n.rs	fn lookup_in	✗	1
+src-tauri/src/i18n.rs	fn set	✓	1
 src-tauri/src/main.rs	const EVENT_LOOP_TICK	✗	1
+src-tauri/src/main.rs	fn format_item_debug	✗	1
 src-tauri/src/main.rs	fn handle_window_event	✗	1
 src-tauri/src/main.rs	fn install_panic_hook	✗	1
+src-tauri/src/main.rs	fn main	✓	2
 src-tauri/src/main.rs	fn main	✗	3
 src-tauri/src/main.rs	fn make_panic_hook	✗	1
 src-tauri/src/main.rs	fn spawn_dev_open_settings	✓	1
@@ -222,6 +261,9 @@ src-tauri/src/media_activate.rs	fn is_browser_exe	✓	1
 src-tauri/src/media_activate.rs	fn launch_exe	✓	1
 src-tauri/src/media_activate.rs	fn launch_exe	✗	2
 src-tauri/src/media_activate.rs	fn shell_apps_folder	✗	3
+src-tauri/src/popup.rs	fn compute_position	✓	1
+src-tauri/src/popup.rs	fn compute_position	✗	1
+src-tauri/src/popup.rs	fn create	✗	3
 src-tauri/src/popup.rs	fn show	✗	1
 src-tauri/src/process.rs	const CRASH_LOG_DIR	✓	3
 src-tauri/src/process.rs	const CRASH_LOG_DIR	✗	1
@@ -247,6 +289,7 @@ src-tauri/src/taskbar_layout.rs	const EVENT_WAITED_AT	✓	1
 src-tauri/src/taskbar_layout.rs	const IDLE_INTERVAL_MS	✗	1
 src-tauri/src/taskbar_layout.rs	const MAX_ELEMENTS	✗	2
 src-tauri/src/taskbar_layout.rs	const RECT_MATCH_TOL_PX	✗	1
+src-tauri/src/taskbar_layout.rs	const STARTED	✓	2
 src-tauri/src/taskbar_layout.rs	const TTL_MS	✗	1
 src-tauri/src/taskbar_layout.rs	fn auto_slot	✓	2
 src-tauri/src/taskbar_layout.rs	fn auto_slot	✗	2
@@ -254,6 +297,7 @@ src-tauri/src/taskbar_layout.rs	fn auto_slot_on_axis	✓	1
 src-tauri/src/taskbar_layout.rs	fn auto_slot_on_axis	✗	2
 src-tauri/src/taskbar_layout.rs	fn auto_slot_on_axis_projects_the_cache_by_orientation	✗	2
 src-tauri/src/taskbar_layout.rs	fn auto_slot_requires_a_reliable_fresh_probe	✗	3
+src-tauri/src/taskbar_layout.rs	fn clear_cached_probe_also_requests_a_tracked_reset	✗	1
 src-tauri/src/taskbar_layout.rs	fn collect_uia	✗	4
 src-tauri/src/taskbar_layout.rs	fn container_filter_reveals_the_real_gap_sample	✓	1
 src-tauri/src/taskbar_layout.rs	fn container_filter_reveals_the_real_gap_sample	✗	1
@@ -278,13 +322,16 @@ src-tauri/src/taskbar_layout.rs	fn interactive_condition	✗	1
 src-tauri/src/taskbar_layout.rs	fn intersects	✗	2
 src-tauri/src/taskbar_layout.rs	fn is_layout_change_excludes_invalidated_but_keeps_every_real_change	✗	2
 src-tauri/src/taskbar_layout.rs	fn keep_innermost_drops_containers_but_keeps_adjacent_buttons	✓	1
+src-tauri/src/taskbar_layout.rs	fn keep_innermost_drops_containers_but_keeps_adjacent_buttons	✗	1
 src-tauri/src/taskbar_layout.rs	fn merge_observed_drops_only_what_recheck_confirms_gone	✗	1
 src-tauri/src/taskbar_layout.rs	fn merge_observed_refreshes_matched_rect_instead_of_duplicating	✗	1
 src-tauri/src/taskbar_layout.rs	fn merge_observed_takes_new_blocks_immediately	✓	1
-src-tauri/src/taskbar_layout.rs	fn probe_loop	✓	5
-src-tauri/src/taskbar_layout.rs	fn probe_loop	✗	4
+src-tauri/src/taskbar_layout.rs	fn merge_observed_tolerance_never_merges_adjacent_buttons	✓	1
+src-tauri/src/taskbar_layout.rs	fn probe_loop	✓	6
+src-tauri/src/taskbar_layout.rs	fn probe_loop	✗	5
 src-tauri/src/taskbar_layout.rs	fn probe_once	✓	1
 src-tauri/src/taskbar_layout.rs	fn probe_once	✗	1
+src-tauri/src/taskbar_layout.rs	fn probe_started	✓	3
 src-tauri/src/taskbar_layout.rs	fn projection_uses_main_axis_edges	✓	1
 src-tauri/src/taskbar_layout.rs	fn pump_messages	✓	1
 src-tauri/src/taskbar_layout.rs	fn pump_messages	✗	1
@@ -337,6 +384,16 @@ src-tauri/src/taskbar_music.rs	fn subscribe	✗	1
 src-tauri/src/taskbar_music.rs	fn worker_loop_survives_incoming_message	✓	1
 src-tauri/src/taskbar_orientation.rs	<file>	✓	2
 src-tauri/src/taskbar_orientation.rs	<file>	✗	2
+src-tauri/src/taskbar_orientation.rs	fn edge_compares_against_screen_center	✓	1
+src-tauri/src/taskbar_orientation.rs	fn edge_of	✓	1
+src-tauri/src/taskbar_orientation.rs	fn edge_of	✗	1
+src-tauri/src/taskbar_orientation.rs	fn edge_of_rect	✓	1
+src-tauri/src/taskbar_orientation.rs	fn edge_of_rect	✗	1
+src-tauri/src/taskbar_orientation.rs	fn main_span	✓	1
+src-tauri/src/taskbar_orientation.rs	fn main_span	✗	1
+src-tauri/src/taskbar_orientation.rs	fn orientation_flipped	✓	1
+src-tauri/src/taskbar_orientation.rs	fn screen_main_anchor	✓	1
+src-tauri/src/taskbar_orientation.rs	fn vertical_char_step	✗	2
 src-tauri/src/taskbar_tooltip.rs	<file>	✓	1
 src-tauri/src/taskbar_tooltip.rs	<file>	✗	5
 src-tauri/src/taskbar_tooltip.rs	const DELAY_MS	✓	1
@@ -349,6 +406,8 @@ src-tauri/src/taskbar_tooltip.rs	const TIP_FONT_PX	✗	1
 src-tauri/src/taskbar_tooltip.rs	const TIP_MAX_W_PX	✓	1
 src-tauri/src/taskbar_tooltip.rs	const TIP_MAX_W_PX	✗	2
 src-tauri/src/taskbar_tooltip.rs	const TIP_PAD_BOT_PX	✓	1
+src-tauri/src/taskbar_tooltip.rs	fn at_top_taskbar_places_below	✓	1
+src-tauri/src/taskbar_tooltip.rs	fn at_top_taskbar_places_below	✗	1
 src-tauri/src/taskbar_tooltip.rs	fn blend_over	✓	1
 src-tauri/src/taskbar_tooltip.rs	fn blend_over	✗	1
 src-tauri/src/taskbar_tooltip.rs	fn blit_text_opaque	✓	1
@@ -364,8 +423,8 @@ src-tauri/src/taskbar_tooltip.rs	fn destroy	✗	1
 src-tauri/src/taskbar_tooltip.rs	fn ensure_font	✗	1
 src-tauri/src/taskbar_tooltip.rs	fn ensure_window	✓	2
 src-tauri/src/taskbar_tooltip.rs	fn ensure_window	✗	1
-src-tauri/src/taskbar_tooltip.rs	fn eq	✓	1
-src-tauri/src/taskbar_tooltip.rs	fn eq	✗	1
+src-tauri/src/taskbar_tooltip.rs	fn eq	✓	2
+src-tauri/src/taskbar_tooltip.rs	fn eq	✗	2
 src-tauri/src/taskbar_tooltip.rs	fn gap_between_items_must_not_hide_the_tooltip	✓	2
 src-tauri/src/taskbar_tooltip.rs	fn line_height_comes_from_font_metrics_and_fits_glyphs	✗	1
 src-tauri/src/taskbar_tooltip.rs	fn palettes_differ_and_dark_is_reachable	✓	2
@@ -380,9 +439,13 @@ src-tauri/src/taskbar_tooltip.rs	fn shadow_offset_sign_matches_css_not_fluent_fl
 src-tauri/src/taskbar_tooltip.rs	fn stamp_rounded	✓	1
 src-tauri/src/taskbar_tooltip.rs	fn sync	✓	1
 src-tauri/src/taskbar_tooltip.rs	fn sync	✗	4
+src-tauri/src/taskbar_tooltip.rs	fn tip_goes_to_the_screen_side_for_vertical_taskbars	✓	1
 src-tauri/src/taskbar_tooltip.rs	fn tip_hwnd_for_probe	✗	1
 src-tauri/src/taskbar_tooltip.rs	fn tip_px	✓	1
+src-tauri/src/taskbar_tooltip.rs	fn tip_rect_for	✓	1
 src-tauri/src/taskbar_tooltip.rs	fn tip_rect_for	✗	2
+src-tauri/src/taskbar_tooltip.rs	fn tip_rect_geometry	✓	1
+src-tauri/src/taskbar_tooltip.rs	fn tip_rect_geometry_handles_bottom_and_top	✓	1
 src-tauri/src/taskbar_tooltip.rs	fn vertical_taskbar_is_classified_as_left	✓	1
 src-tauri/src/taskbar_tooltip.rs	fn visual_constants_match_base_css_tooltip	✓	2
 src-tauri/src/taskbar_tooltip.rs	fn visual_constants_match_base_css_tooltip	✗	1
@@ -395,7 +458,7 @@ src-tauri/src/taskbar_widget.rs	<file>	✓	1
 src-tauri/src/taskbar_widget.rs	<file>	✗	7
 src-tauri/src/taskbar_widget.rs	const A	✓	1
 src-tauri/src/taskbar_widget.rs	const A	✗	3
-src-tauri/src/taskbar_widget.rs	const AUTO_GAP_MARGIN_DIP	✓	1
+src-tauri/src/taskbar_widget.rs	const AUTO_GAP_MARGIN_DIP	✓	2
 src-tauri/src/taskbar_widget.rs	const AUTO_GAP_MARGIN_DIP	✗	4
 src-tauri/src/taskbar_widget.rs	const BACKDROP_RADIUS_DIP	✓	1
 src-tauri/src/taskbar_widget.rs	const BACKDROP_RADIUS_DIP	✗	1
@@ -405,6 +468,7 @@ src-tauri/src/taskbar_widget.rs	const BADGE_STACK_GAP_DIP	✓	1
 src-tauri/src/taskbar_widget.rs	const CACHE_CAP	✗	2
 src-tauri/src/taskbar_widget.rs	const D	✓	2
 src-tauri/src/taskbar_widget.rs	const D	✗	1
+src-tauri/src/taskbar_widget.rs	const DATA_EVENTS	✓	1
 src-tauri/src/taskbar_widget.rs	const DATA_EVENTS	✗	2
 src-tauri/src/taskbar_widget.rs	const DESIRED_W	✗	1
 src-tauri/src/taskbar_widget.rs	const DEVICE_CACHE_TTL_MS	✗	1
@@ -414,7 +478,8 @@ src-tauri/src/taskbar_widget.rs	const DST	✓	1
 src-tauri/src/taskbar_widget.rs	const EDGE_MARGIN	✓	1
 src-tauri/src/taskbar_widget.rs	const EDGE_MARGIN	✗	1
 src-tauri/src/taskbar_widget.rs	const EDGE_MARGIN_DIP	✓	1
-src-tauri/src/taskbar_widget.rs	const FORCE_REPAINT	✓	1
+src-tauri/src/taskbar_widget.rs	const FORCE_REPAINT	✓	2
+src-tauri/src/taskbar_widget.rs	const FORCE_REPAINT	✗	1
 src-tauri/src/taskbar_widget.rs	const HOVER_BACKDROP_ALPHA_DARK	✓	1
 src-tauri/src/taskbar_widget.rs	const HOVER_BACKDROP_ALPHA_DARK	✗	1
 src-tauri/src/taskbar_widget.rs	const HOVER_BACKDROP_ALPHA_LIGHT	✓	1
@@ -430,15 +495,23 @@ src-tauri/src/taskbar_widget.rs	const ITEM_GAP_DIP	✗	1
 src-tauri/src/taskbar_widget.rs	const ITEM_MAX_W_DIP	✓	1
 src-tauri/src/taskbar_widget.rs	const ITEM_MAX_W_DIP	✗	1
 src-tauri/src/taskbar_widget.rs	const LADDER	✗	1
+src-tauri/src/taskbar_widget.rs	const LAST_TASKBAR_SIG	✓	1
 src-tauri/src/taskbar_widget.rs	const LAST_X	✓	1
 src-tauri/src/taskbar_widget.rs	const LAST_X	✗	1
 src-tauri/src/taskbar_widget.rs	const LOGGED_DECISION	✓	1
 src-tauri/src/taskbar_widget.rs	const LOGGED_DECISION	✗	1
 src-tauri/src/taskbar_widget.rs	const MAINTENANCE_TICK_SECS	✗	1
-src-tauri/src/taskbar_widget.rs	const MUSIC_TEXT_MAX_W_DIP	✓	19
-src-tauri/src/taskbar_widget.rs	const MUSIC_TEXT_MAX_W_DIP	✗	11
+src-tauri/src/taskbar_widget.rs	const MUSIC_COLUMN_GAP_DIP	✓	2
+src-tauri/src/taskbar_widget.rs	const MUSIC_COLUMN_GAP_DIP	✗	1
+src-tauri/src/taskbar_widget.rs	const MUSIC_COVER_GAP_DIP	✓	1
+src-tauri/src/taskbar_widget.rs	const MUSIC_TEXT_MAX_LEN_DIP	✓	1
+src-tauri/src/taskbar_widget.rs	const MUSIC_TEXT_MAX_LEN_DIP	✗	2
+src-tauri/src/taskbar_widget.rs	const MUSIC_TEXT_MAX_W_DIP	✓	20
+src-tauri/src/taskbar_widget.rs	const MUSIC_TEXT_MAX_W_DIP	✗	12
 src-tauri/src/taskbar_widget.rs	const N	✓	1
 src-tauri/src/taskbar_widget.rs	const NS_COVER	✗	2
+src-tauri/src/taskbar_widget.rs	const ORIENTATION_WAKE_MS	✓	4
+src-tauri/src/taskbar_widget.rs	const ORIENTATION_WAKE_MS	✗	1
 src-tauri/src/taskbar_widget.rs	const PAD_X_DIP	✓	1
 src-tauri/src/taskbar_widget.rs	const PRESS_CURSOR	✓	1
 src-tauri/src/taskbar_widget.rs	const REFRESH_EVERY_TICKS	✗	1
@@ -449,21 +522,24 @@ src-tauri/src/taskbar_widget.rs	const SLOT_STALE	✗	1
 src-tauri/src/taskbar_widget.rs	const SLOT_VALID	✓	1
 src-tauri/src/taskbar_widget.rs	const SLOT_VALID	✗	1
 src-tauri/src/taskbar_widget.rs	const SNAPSHOT	✓	1
-src-tauri/src/taskbar_widget.rs	const STARTED	✓	7
-src-tauri/src/taskbar_widget.rs	const STARTED	✗	6
+src-tauri/src/taskbar_widget.rs	const STARTED	✓	14
+src-tauri/src/taskbar_widget.rs	const STARTED	✗	7
 src-tauri/src/taskbar_widget.rs	const SWITCH_ANIM_FRAME_MS	✗	1
 src-tauri/src/taskbar_widget.rs	const SWITCH_ANIM_TIMEOUT_MS	✗	1
 src-tauri/src/taskbar_widget.rs	const SWITCH_DARK impl	✗	1
+src-tauri/src/taskbar_widget.rs	const TASKBAR_CLASS_W	✓	5
+src-tauri/src/taskbar_widget.rs	const TASKBAR_CLASS_W	✗	3
 src-tauri/src/taskbar_widget.rs	const WIDGET_ANIMATING	✗	1
 src-tauri/src/taskbar_widget.rs	const WIDGET_MAX_ITEMS	✓	2
 src-tauri/src/taskbar_widget.rs	const WM_APP_RAISE	✗	1
 src-tauri/src/taskbar_widget.rs	const WM_APP_REFRESH	✓	1
 src-tauri/src/taskbar_widget.rs	const WM_APP_REFRESH	✗	1
 src-tauri/src/taskbar_widget.rs	const WM_APP_SWITCH_END	✓	1
+src-tauri/src/taskbar_widget.rs	const WM_APP_TASKBAR_MOVED	✓	1
 src-tauri/src/taskbar_widget.rs	const WM_APP_TOOLTIP_SHOW	✗	1
 src-tauri/src/taskbar_widget.rs	fn activate_music	✓	2
 src-tauri/src/taskbar_widget.rs	fn activate_music	✗	1
-src-tauri/src/taskbar_widget.rs	fn advance_switch_target	✓	3
+src-tauri/src/taskbar_widget.rs	fn advance_switch_target	✓	4
 src-tauri/src/taskbar_widget.rs	fn advance_switch_target	✗	4
 src-tauri/src/taskbar_widget.rs	fn align_in_slot	✓	1
 src-tauri/src/taskbar_widget.rs	fn align_in_slot	✗	6
@@ -477,7 +553,7 @@ src-tauri/src/taskbar_widget.rs	fn apply_from_config	✓	3
 src-tauri/src/taskbar_widget.rs	fn apply_from_config	✗	6
 src-tauri/src/taskbar_widget.rs	fn apply_wheel_volume	✓	1
 src-tauri/src/taskbar_widget.rs	fn apply_wheel_volume	✗	1
-src-tauri/src/taskbar_widget.rs	fn auto_gap	✓	3
+src-tauri/src/taskbar_widget.rs	fn auto_gap	✓	4
 src-tauri/src/taskbar_widget.rs	fn auto_gap	✗	2
 src-tauri/src/taskbar_widget.rs	fn auto_gap_margin_follows_taskbar_dpi_not_content_dpi	✓	2
 src-tauri/src/taskbar_widget.rs	fn auto_gap_margin_follows_taskbar_dpi_not_content_dpi	✗	1
@@ -503,9 +579,15 @@ src-tauri/src/taskbar_widget.rs	fn blend_over	✓	1
 src-tauri/src/taskbar_widget.rs	fn blend_over_antialiased_edge_is_not_eroded	✓	1
 src-tauri/src/taskbar_widget.rs	fn blend_over_opaque_source_replaces_destination	✗	1
 src-tauri/src/taskbar_widget.rs	fn blit_clips_both_directions_on_horizontal_offset	✓	1
+src-tauri/src/taskbar_widget.rs	fn blit_cover_premul	✓	1
+src-tauri/src/taskbar_widget.rs	fn blit_cover_premul	✗	2
+src-tauri/src/taskbar_widget.rs	fn blit_helpers_match_source_over_and_clip_out_of_bounds	✓	2
+src-tauri/src/taskbar_widget.rs	fn blit_helpers_match_source_over_and_clip_out_of_bounds	✗	1
+src-tauri/src/taskbar_widget.rs	fn blit_premul_icon	✓	2
+src-tauri/src/taskbar_widget.rs	fn blit_premul_icon	✗	2
 src-tauri/src/taskbar_widget.rs	fn blit_premul_scaled	✗	1
-src-tauri/src/taskbar_widget.rs	fn blit_text_mask	✓	1
-src-tauri/src/taskbar_widget.rs	fn blit_text_mask	✗	3
+src-tauri/src/taskbar_widget.rs	fn blit_text_mask	✓	3
+src-tauri/src/taskbar_widget.rs	fn blit_text_mask	✗	4
 src-tauri/src/taskbar_widget.rs	fn box_downscale	✓	2
 src-tauri/src/taskbar_widget.rs	fn box_downscale	✗	1
 src-tauri/src/taskbar_widget.rs	fn box_downscale_keeps_icon_edge_sharp	✓	1
@@ -519,6 +601,8 @@ src-tauri/src/taskbar_widget.rs	fn build_items_with_opt_labels	✗	3
 src-tauri/src/taskbar_widget.rs	fn cache_store	✓	1
 src-tauri/src/taskbar_widget.rs	fn catmull_rom_upscale_ex	✗	2
 src-tauri/src/taskbar_widget.rs	fn center_y	✓	1
+src-tauri/src/taskbar_widget.rs	fn clamp_rect_to_main	✓	2
+src-tauri/src/taskbar_widget.rs	fn clamp_rect_to_main_pins_the_axis_into_the_bitmap	✓	1
 src-tauri/src/taskbar_widget.rs	fn clamp_rel_x	✗	1
 src-tauri/src/taskbar_widget.rs	fn clamp_rel_x_never_returns_negative_when_widget_overflows_taskbar	✓	1
 src-tauri/src/taskbar_widget.rs	fn commit	✗	2
@@ -543,13 +627,17 @@ src-tauri/src/taskbar_widget.rs	fn create_dib	✗	1
 src-tauri/src/taskbar_widget.rs	fn create_font	✓	2
 src-tauri/src/taskbar_widget.rs	fn create_font	✗	2
 src-tauri/src/taskbar_widget.rs	fn create_font_cleartype	✓	1
+src-tauri/src/taskbar_widget.rs	fn create_font_rotated	✓	2
+src-tauri/src/taskbar_widget.rs	fn create_font_rotated	✗	1
 src-tauri/src/taskbar_widget.rs	fn current	✗	1
 src-tauri/src/taskbar_widget.rs	fn current_content	✓	2
 src-tauri/src/taskbar_widget.rs	fn current_content	✗	2
+src-tauri/src/taskbar_widget.rs	fn current_edge_name	✓	1
+src-tauri/src/taskbar_widget.rs	fn current_orientation	✗	1
 src-tauri/src/taskbar_widget.rs	fn current_panel	✓	1
 src-tauri/src/taskbar_widget.rs	fn destroy	✗	1
-src-tauri/src/taskbar_widget.rs	fn destroy_font	✓	11
-src-tauri/src/taskbar_widget.rs	fn destroy_font	✗	9
+src-tauri/src/taskbar_widget.rs	fn destroy_font	✓	12
+src-tauri/src/taskbar_widget.rs	fn destroy_font	✗	10
 src-tauri/src/taskbar_widget.rs	fn destroy_widget	✓	2
 src-tauri/src/taskbar_widget.rs	fn destroy_widget	✗	2
 src-tauri/src/taskbar_widget.rs	fn dev_switch_hit	✓	1
@@ -558,13 +646,21 @@ src-tauri/src/taskbar_widget.rs	fn device_tooltip_text_takes_the_shared_core	✓
 src-tauri/src/taskbar_widget.rs	fn disconnected_pinned_hidden_when_not_persistent	✗	1
 src-tauri/src/taskbar_widget.rs	fn drag_begin	✓	1
 src-tauri/src/taskbar_widget.rs	fn drag_finish	✗	3
+src-tauri/src/taskbar_widget.rs	fn draw_badge_row	✓	2
+src-tauri/src/taskbar_widget.rs	fn draw_badge_row	✗	2
 src-tauri/src/taskbar_widget.rs	fn draw_blank	✓	2
 src-tauri/src/taskbar_widget.rs	fn draw_frame	✓	1
 src-tauri/src/taskbar_widget.rs	fn draw_items_render	✓	22
 src-tauri/src/taskbar_widget.rs	fn draw_items_render	✗	18
+src-tauri/src/taskbar_widget.rs	fn draw_items_vertical	✓	7
+src-tauri/src/taskbar_widget.rs	fn draw_items_vertical	✗	5
 src-tauri/src/taskbar_widget.rs	fn draw_music	✗	1
-src-tauri/src/taskbar_widget.rs	fn draw_music_render	✓	4
-src-tauri/src/taskbar_widget.rs	fn draw_music_render	✗	8
+src-tauri/src/taskbar_widget.rs	fn draw_music_render	✓	7
+src-tauri/src/taskbar_widget.rs	fn draw_music_render	✗	11
+src-tauri/src/taskbar_widget.rs	fn draw_music_vertical	✓	13
+src-tauri/src/taskbar_widget.rs	fn draw_music_vertical	✗	4
+src-tauri/src/taskbar_widget.rs	fn draw_vertical_text	✓	1
+src-tauri/src/taskbar_widget.rs	fn draw_vertical_text	✗	1
 src-tauri/src/taskbar_widget.rs	fn drawn_text_width_equals_the_width_the_layout_reserved	✓	1
 src-tauri/src/taskbar_widget.rs	fn ease_out_cubic	✓	1
 src-tauri/src/taskbar_widget.rs	fn ease_out_cubic_hits_both_ends_and_never_regresses	✓	1
@@ -600,12 +696,14 @@ src-tauri/src/taskbar_widget.rs	fn format_volume	✗	1
 src-tauri/src/taskbar_widget.rs	fn free_dib	✗	2
 src-tauri/src/taskbar_widget.rs	fn get	✓	2
 src-tauri/src/taskbar_widget.rs	fn get	✗	3
+src-tauri/src/taskbar_widget.rs	fn hit_and_anchor_project_onto_the_main_axis	✓	1
 src-tauri/src/taskbar_widget.rs	fn hit_rect	✓	1
 src-tauri/src/taskbar_widget.rs	fn hit_rect	✗	2
 src-tauri/src/taskbar_widget.rs	fn hit_test_item_rects	✓	1
 src-tauri/src/taskbar_widget.rs	fn hit_test_item_rects	✗	2
 src-tauri/src/taskbar_widget.rs	fn hit_test_music	✓	1
 src-tauri/src/taskbar_widget.rs	fn hit_test_music	✗	2
+src-tauri/src/taskbar_widget.rs	fn horizontal_music_painter_has_no_inline_pixel_loop	✓	1
 src-tauri/src/taskbar_widget.rs	fn hover_backdrop_alpha_for	✓	1
 src-tauri/src/taskbar_widget.rs	fn hover_backdrop_alpha_for	✗	1
 src-tauri/src/taskbar_widget.rs	fn hover_backdrop_alpha_matches_fluent_flyout	✗	1
@@ -617,15 +715,23 @@ src-tauri/src/taskbar_widget.rs	fn inside_rounded_rect	✗	3
 src-tauri/src/taskbar_widget.rs	fn inside_rounded_rect_handles_out_of_range_and_zero_radius	✓	1
 src-tauri/src/taskbar_widget.rs	fn is_top_sibling	✗	1
 src-tauri/src/taskbar_widget.rs	fn item	✓	2
+src-tauri/src/taskbar_widget.rs	fn item_index_at	✓	2
+src-tauri/src/taskbar_widget.rs	fn item_index_at_maps_cursor_onto_the_main_axis	✓	1
 src-tauri/src/taskbar_widget.rs	fn item_rect_on_screen	✗	2
+src-tauri/src/taskbar_widget.rs	fn item_rect_on_screen_for	✗	1
 src-tauri/src/taskbar_widget.rs	fn item_rects_are_disjoint	✗	1
 src-tauri/src/taskbar_widget.rs	fn item_rects_match_draw_loop	✗	1
-src-tauri/src/taskbar_widget.rs	fn item_row_texts	✗	1
+src-tauri/src/taskbar_widget.rs	fn item_rects_survive_poisoning	✓	2
+src-tauri/src/taskbar_widget.rs	fn item_rects_vertical	✓	1
+src-tauri/src/taskbar_widget.rs	fn item_row_texts	✓	1
+src-tauri/src/taskbar_widget.rs	fn item_row_texts	✗	3
 src-tauri/src/taskbar_widget.rs	fn m96	✓	1
 src-tauri/src/taskbar_widget.rs	fn mark_slot_stale	✓	1
 src-tauri/src/taskbar_widget.rs	fn mark_slot_stale	✗	2
 src-tauri/src/taskbar_widget.rs	fn mask_ink_rows	✗	1
 src-tauri/src/taskbar_widget.rs	fn mask_ink_rows_finds_first_and_last_inked_row	✓	1
+src-tauri/src/taskbar_widget.rs	fn measure_device_rows	✓	1
+src-tauri/src/taskbar_widget.rs	fn measure_device_rows	✗	3
 src-tauri/src/taskbar_widget.rs	fn measure_text	✓	1
 src-tauri/src/taskbar_widget.rs	fn measure_text	✗	1
 src-tauri/src/taskbar_widget.rs	fn measure_text_on_empty_slice_returns_zero_and_never_touches_gdi	✓	1
@@ -640,11 +746,15 @@ src-tauri/src/taskbar_widget.rs	fn music_and_device_text_caps_are_different_valu
 src-tauri/src/taskbar_widget.rs	fn music_and_device_text_caps_are_different_values	✗	1
 src-tauri/src/taskbar_widget.rs	fn music_body_x	✓	1
 src-tauri/src/taskbar_widget.rs	fn music_body_x	✗	1
+src-tauri/src/taskbar_widget.rs	fn music_text_cap	✓	1
+src-tauri/src/taskbar_widget.rs	fn music_tip_text	✓	3
+src-tauri/src/taskbar_widget.rs	fn music_tip_text	✗	1
+src-tauri/src/taskbar_widget.rs	fn music_tip_text_keeps_three_lines_in_both_states	✓	2
 src-tauri/src/taskbar_widget.rs	fn music_worker_needed	✓	1
 src-tauri/src/taskbar_widget.rs	fn music_worker_needed	✗	2
 src-tauri/src/taskbar_widget.rs	fn music_worker_starts_only_when_the_music_switch_is_on	✓	1
 src-tauri/src/taskbar_widget.rs	fn music_worker_starts_only_when_the_music_switch_is_on	✗	3
-src-tauri/src/taskbar_widget.rs	fn muted_device_shows_muted_instead_of_percent	✗	1
+src-tauri/src/taskbar_widget.rs	fn muted_device_shows_muted_instead_of_percent	✗	2
 src-tauri/src/taskbar_widget.rs	fn of	✓	1
 src-tauri/src/taskbar_widget.rs	fn ok	✓	2
 src-tauri/src/taskbar_widget.rs	fn ok	✗	1
@@ -659,6 +769,8 @@ src-tauri/src/taskbar_widget.rs	fn panel_follows_the_candidate_set_not_the_memor
 src-tauri/src/taskbar_widget.rs	fn panel_from_code	✗	1
 src-tauri/src/taskbar_widget.rs	fn pinned_dev	✓	1
 src-tauri/src/taskbar_widget.rs	fn pinned_dev	✗	1
+src-tauri/src/taskbar_widget.rs	fn place_widget_vertical	✓	1
+src-tauri/src/taskbar_widget.rs	fn place_widget_vertical	✗	2
 src-tauri/src/taskbar_widget.rs	fn plan_tick	✓	2
 src-tauri/src/taskbar_widget.rs	fn plan_tick	✗	3
 src-tauri/src/taskbar_widget.rs	fn plan_tick_never_raises_while_not_alive	✓	1
@@ -667,6 +779,7 @@ src-tauri/src/taskbar_widget.rs	fn plan_tick_refreshes_only_on_the_thirty_second
 src-tauri/src/taskbar_widget.rs	fn plan_tick_remounts_immediately_when_taskbar_handle_changed	✗	1
 src-tauri/src/taskbar_widget.rs	fn position_locked	✓	2
 src-tauri/src/taskbar_widget.rs	fn position_locked	✗	1
+src-tauri/src/taskbar_widget.rs	fn positioning_chain_projects_every_step_onto_the_main_axis	✗	1
 src-tauri/src/taskbar_widget.rs	fn post_refresh	✗	1
 src-tauri/src/taskbar_widget.rs	fn post_switch_end	✗	1
 src-tauri/src/taskbar_widget.rs	fn press_begin	✗	1
@@ -680,6 +793,8 @@ src-tauri/src/taskbar_widget.rs	fn pressed_after_hover	✓	1
 src-tauri/src/taskbar_widget.rs	fn pressed_after_hover	✗	2
 src-tauri/src/taskbar_widget.rs	fn pressed_state_is_cleared_on_all_release_paths	✗	2
 src-tauri/src/taskbar_widget.rs	fn probe	✓	1
+src-tauri/src/taskbar_widget.rs	fn publish_device_panel	✓	4
+src-tauri/src/taskbar_widget.rs	fn publish_device_panel	✗	3
 src-tauri/src/taskbar_widget.rs	fn publish_item_rects	✓	1
 src-tauri/src/taskbar_widget.rs	fn publish_item_rects	✗	2
 src-tauri/src/taskbar_widget.rs	fn publish_music_layout	✓	1
@@ -710,12 +825,14 @@ src-tauri/src/taskbar_widget.rs	fn resolve_rel_x_clamps_the_persisted_drag_posit
 src-tauri/src/taskbar_widget.rs	fn resolve_rel_x_clamps_the_persisted_drag_position	✗	1
 src-tauri/src/taskbar_widget.rs	fn resolve_rel_x_priority_is_locked_then_custom_then_last_then_aligned	✓	1
 src-tauri/src/taskbar_widget.rs	fn resolve_widget_labels	✗	3
-src-tauri/src/taskbar_widget.rs	fn rounded_rect_coverage_is_graded_not_binary	✓	2
+src-tauri/src/taskbar_widget.rs	fn rotated_text_mask_is_taller_than_wide	✓	1
+src-tauri/src/taskbar_widget.rs	fn rounded_rect_coverage_is_graded_not_binary	✓	3
 src-tauri/src/taskbar_widget.rs	fn rounded_rect_coverage_is_graded_not_binary	✗	5
 src-tauri/src/taskbar_widget.rs	fn rounded_rect_coverage_n	✓	1
 src-tauri/src/taskbar_widget.rs	fn rounded_rect_coverage_never_drifts_from_the_hard_predicate	✗	2
 src-tauri/src/taskbar_widget.rs	fn row_tooltip_text	✓	1
-src-tauri/src/taskbar_widget.rs	fn row_widget_text	✓	2
+src-tauri/src/taskbar_widget.rs	fn row_widget_text	✓	3
+src-tauri/src/taskbar_widget.rs	fn row_widget_text	✗	2
 src-tauri/src/taskbar_widget.rs	fn rows_muted_volume_counts_as_present	✓	1
 src-tauri/src/taskbar_widget.rs	fn scale_cached	✗	1
 src-tauri/src/taskbar_widget.rs	fn scale_cached_premul	✓	1
@@ -740,6 +857,7 @@ src-tauri/src/taskbar_widget.rs	fn start_music	✗	2
 src-tauri/src/taskbar_widget.rs	fn store	✓	1
 src-tauri/src/taskbar_widget.rs	fn stretch_only_widens_the_gap_before_switch	✓	2
 src-tauri/src/taskbar_widget.rs	fn stretch_only_widens_the_gap_before_switch	✗	1
+src-tauri/src/taskbar_widget.rs	fn strip_line_comments	✗	1
 src-tauri/src/taskbar_widget.rs	fn stroke_rounded_rect	✓	1
 src-tauri/src/taskbar_widget.rs	fn stroke_rounded_rect	✗	2
 src-tauri/src/taskbar_widget.rs	fn stroke_rounded_rect_draws_a_hollow_ring	✓	1
@@ -758,18 +876,34 @@ src-tauri/src/taskbar_widget.rs	fn taskbar_dpi	✓	2
 src-tauri/src/taskbar_widget.rs	fn taskbar_dpi	✗	2
 src-tauri/src/taskbar_widget.rs	fn taskbar_hwnd	✓	1
 src-tauri/src/taskbar_widget.rs	fn taskbar_hwnd	✗	1
+src-tauri/src/taskbar_widget.rs	fn taskbar_moved_branch_forces_repaint_then_marks_slot_stale	✓	1
 src-tauri/src/taskbar_widget.rs	fn taskbar_rect	✓	1
+src-tauri/src/taskbar_widget.rs	fn taskbar_signature_changed	✓	1
+src-tauri/src/taskbar_widget.rs	fn taskbar_signature_changed	✗	1
 src-tauri/src/taskbar_widget.rs	fn theme_switch_gets_own_cache_entry	✓	1
 src-tauri/src/taskbar_widget.rs	fn theme_switch_gets_own_cache_entry	✗	1
 src-tauri/src/taskbar_widget.rs	fn tiny	✓	1
 src-tauri/src/taskbar_widget.rs	fn tooltip_diag	✗	1
 src-tauri/src/taskbar_widget.rs	fn tooltip_item_text	✓	1
 src-tauri/src/taskbar_widget.rs	fn tooltip_item_text	✗	1
+src-tauri/src/taskbar_widget.rs	fn tooltip_item_text_labels_follow_the_row_layout	✓	1
 src-tauri/src/taskbar_widget.rs	fn tooltip_item_text_labels_follow_the_row_layout	✗	1
 src-tauri/src/taskbar_widget.rs	fn tooltip_label_follows_alias_then_rename_then_short_name	✓	1
 src-tauri/src/taskbar_widget.rs	fn tooltip_label_follows_alias_then_rename_then_short_name	✗	1
 src-tauri/src/taskbar_widget.rs	fn unsharp_mask_premul	✓	1
 src-tauri/src/taskbar_widget.rs	fn update_relay_volume_matches_only_endpointless_entries	✓	1
+src-tauri/src/taskbar_widget.rs	fn vertical_device_panel_dispatches_to_the_vertical_painter	✓	1
+src-tauri/src/taskbar_widget.rs	fn vertical_drag_target_maps_main_to_y	✗	1
+src-tauri/src/taskbar_widget.rs	fn vertical_item_rects_stack_along_the_main_axis	✓	1
+src-tauri/src/taskbar_widget.rs	fn vertical_music_body_is_max_of_text_and_buttons	✓	1
+src-tauri/src/taskbar_widget.rs	fn vertical_music_geometry	✓	2
+src-tauri/src/taskbar_widget.rs	fn vertical_music_geometry_stacks_everything	✓	1
+src-tauri/src/taskbar_widget.rs	fn vertical_music_geometry_without_switch_ends_at_the_last_button	✓	1
+src-tauri/src/taskbar_widget.rs	fn vertical_music_panel_dispatches_to_the_vertical_painter	✓	1
+src-tauri/src/taskbar_widget.rs	fn vertical_music_text_and_buttons_are_mutually_exclusive	✓	1
+src-tauri/src/taskbar_widget.rs	fn vertical_music_text_and_buttons_are_mutually_exclusive	✗	1
+src-tauri/src/taskbar_widget.rs	fn vertical_text_columns_are_centered_and_side_by_side	✗	1
+src-tauri/src/taskbar_widget.rs	fn vertical_text_skips_empty_segments_without_gdi	✓	1
 src-tauri/src/taskbar_widget.rs	fn volume_decimals_follow_the_fine_adjust_switch	✓	1
 src-tauri/src/taskbar_widget.rs	fn volume_rounds_rather_than_truncates	✓	1
 src-tauri/src/taskbar_widget.rs	fn volume_worker_loop	✓	1
@@ -796,23 +930,33 @@ src-tauri/src/taskbar_widget.rs	fn wheel_write_relay	✓	2
 src-tauri/src/taskbar_widget.rs	fn widget_absent_when_both_component_switches_off	✗	3
 src-tauri/src/taskbar_widget.rs	fn widget_alive	✓	1
 src-tauri/src/taskbar_widget.rs	fn widget_labels_are_wired_to_the_resolver	✓	1
+src-tauri/src/taskbar_widget.rs	fn widget_offset_centers_on_the_cross_axis	✓	1
 src-tauri/src/taskbar_widget.rs	fn widget_visibility_is_switch_and_list	✓	1
 src-tauri/src/taskbar_widget.rs	fn widget_y_offset	✓	1
+src-tauri/src/taskbar_widget.rs	fn widget_y_offset_for	✓	1
+src-tauri/src/taskbar_widget.rs	fn widget_y_offset_for	✗	1
 src-tauri/src/taskbar_widget.rs	fn window_screen_rect	✓	1
 src-tauri/src/taskbar_widget.rs	fn window_screen_rect	✗	1
 src-tauri/src/taskbar_widget.rs	fn zero_battery_shows_percent_but_unreadable_shows_na	✓	1
 src-tauri/src/taskbar_widget.rs	fn zero_battery_still_counts_as_having_data	✓	1
 src-tauri/src/taskbar_widget.rs	mod tests	✓	1
+src-tauri/src/tray.rs	const WIN_SOUND_ITEMS	✓	1
 src-tauri/src/tray.rs	fn addr	✗	1
 src-tauri/src/tray.rs	fn apply_devices_cache	✓	1
 src-tauri/src/tray.rs	fn build_audio_devices_menu	✓	1
 src-tauri/src/tray.rs	fn build_tooltip_text	✓	1
+src-tauri/src/tray.rs	fn init_auto_start	✓	1
 src-tauri/src/tray.rs	fn pick_tray_icon	✗	1
+src-tauri/src/tray.rs	fn rebuild_audio_devices_menu_once	✗	1
+src-tauri/src/tray.rs	fn rebuild_menu_texts	✗	2
 src-tauri/src/tray.rs	fn start_theme_watcher	✗	3
 src-tauri/src/tray.rs	fn taskbar_theme_reader	✓	1
 src-tauri/src/tray.rs	fn theme_changed_for_taskbar	✓	1
 src-tauri/src/tray.rs	fn theme_watch_state_now	✓	1
+src-tauri/src/tray.rs	fn update_auto_text	✓	2
+src-tauri/src/tray.rs	fn update_auto_text	✗	2
 src-tauri/src/tray.rs	fn update_tray_icon	✓	1
+src-tauri/src/tray.rs	fn win_sound_label	✓	1
 src-tauri/src/update.rs	fn real_window	✓	1
 src-tauri/src/webview.rs	fn create	✗	1
 src-tauri/src/webview.rs	fn guid_eq	✗	2
@@ -831,7 +975,7 @@ src-tauri/src/windows.rs	const SWP_FRAMECHANGED	✗	2
 src-tauri/src/windows.rs	const SWP_NOZORDER	✗	4
 src-tauri/src/windows.rs	const WS_THICKFRAME	✗	2
 src-tauri/src/windows.rs	fn browser_args	✗	1
-src-tauri/src/windows.rs	fn open_settings_inner	✗	5
+src-tauri/src/windows.rs	fn open_settings_inner	✗	6
 src-tauri/src/windows.rs	fn spawn_frameless_healer	✗	1
 src-tauri/src/windows.rs	fn system_dark_mode	✓	1
 src-tauri/src/windows.rs	fn wait_for_dpi_settle	✓	1
@@ -842,18 +986,27 @@ src-tauri/src/wireless_24g/hid_link.rs	fn no_scope_keeps_everything	✗	1
 src-tauri/src/wmi_query.rs	fn mark_phone_rows_writes_only_the_icon_flag	✗	1
 src-tauri/src/wmi_query.rs	fn query_devices_with	✗	2
 tools/cdp-eval.mjs	<file>	✗	1
-tools/check-comment-invariants.mjs	<file>	✓	1
-tools/check-comment-invariants.mjs	<file>	✗	9
+tools/check-comment-invariants.mjs	<file>	✓	32
+tools/check-comment-invariants.mjs	<file>	✗	27
+tools/check-i18n.mjs	<file>	✓	113
+tools/check-i18n.mjs	<file>	✗	33
 tools/check-rust-warnings.mjs	<file>	✗	1
-tools/check.mjs	<file>	✓	3
-tools/check.mjs	<file>	✗	1
+tools/check.mjs	<file>	✓	12
+tools/check.mjs	<file>	✗	11
 tools/generate-app-icons.mjs	<file>	✗	3
-tools/generate-widget-icons.mjs	<file>	✓	4
-tools/generate-widget-icons.mjs	<file>	✗	6
+tools/generate-widget-icons.mjs	<file>	✓	5
+tools/generate-widget-icons.mjs	<file>	✗	5
 tools/local/verify-b14.mjs	<file>	✗	2
+tools/local/verify-enum-i18n.mjs	<file>	✓	25
+tools/local/verify-enum-i18n.mjs	<file>	✗	16
+tools/local/verify-i18n.mjs	<file>	✓	13
+tools/local/verify-i18n.mjs	<file>	✗	4
 tools/local/verify-l1l2.mjs	<file>	✗	2
+tools/local/verify-update-i18n.mjs	<file>	✓	2
+tools/local/verify-update-i18n.mjs	<file>	✗	3
 tools/strip-comment-narrative.mjs	<file>	✗	2
 tools/svg-offset.mjs	<file>	✗	5
-tools/verify-batch-4.mjs	<file>	✗	2
+tools/verify-batch-4.mjs	<file>	✓	5
+tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	1346
+# FLOOR	✗+✓ 总数下界	1900

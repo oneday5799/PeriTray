@@ -13,7 +13,7 @@
  * ── 为什么需要本脚本（判据的真实缺陷）────────────────────────────
  * 原先 `tools/pre-commit` 与 CI 都用同一句朴素判据：`cargo check | grep "^warning"`。
  * 该判据**无法区分「rustc 的 lint 警告」与「Cargo 自己的产物 I/O 诊断」**，
- * 于 在提交 T3-2 时**误拦**（下称「锁文件噪音」）：
+ * 曾**误拦**过一次（下称「锁文件噪音」）：
  *
  *   warning: error deleting lock file for incremental compilation session
  *            directory `...\incremental\PeriTray-<hash>\s-<hash>.lock`: 拒绝访问。 (os error 5)

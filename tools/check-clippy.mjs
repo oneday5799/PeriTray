@@ -77,7 +77,7 @@ const OPTIONAL = process.argv.includes("--optional");
  *    `unknown lint (E0602)` 的形式让 CI 变红，而不是静默失效（已实测）。
  */
 const BASELINE_ALLOW = [
-  // ⚠ 这是**有意保留的决定，不是遗漏**（批 3 逐处判过）：
+  // ⚠ 这是**有意保留的决定，不是遗漏**（评审时逐处判过）：
   // 两处命中是 `dedup.rs::try_insert`（14 参 / 107 行 / 2 个调用点）与
   // `wmi_query.rs::query_pnp_devices`（8 参 / 115 行 / 1 个调用点）。
   // 清掉它得把参数收进结构体——那是**真重构**（约 222 行 + 3 个调用点），

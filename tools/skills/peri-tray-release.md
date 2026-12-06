@@ -142,6 +142,13 @@ curl -sS --ssl-no-revoke "https://api.github.com/repos/oneday5799/PeriTray/relea
 逐项核对：`conclusion=success` · `prerelease` 与「tag 是否含 `-`」一致 · **附件恰好 4 个
 （`PeriTray_<ver>_{x64,arm64}-setup.exe` + 同名 `_portable.zip`，2026-11-21 v1.4.5-beta.1 实测）**
 · 正文含手写的各分组标题、且 **compare 链接只出现 1 次**。
+✓ **安装器语言**：`src-tauri/tauri.conf.json` 的 `bundle.windows.nsis.languages` 须为
+`["English", "SimpChinese"]` 且 **English 居首**（NSIS 按系统 UI 语言自动选向导语言、
+表内无匹配时回落首项即默认英文；✗ 不开 `displayLanguageSelector`——安装器不该弹选择框）。
+⚠ **卸载向导的语言框是模板固有行为**：`MUI_LANGDLL_REGISTRY_*` 的值全程无人写入 ⇒
+`MUI_UNGETLANGUAGE` 必走 `MUI_LANGDLL_DISPLAY` 分支，与安装器的开关无关；压制需自定义
+nsi 模板，本期不做 ⇒ 用户报「卸载时弹语言框」不是本次配置改动引入的。
+⚠ 向导**实际显示语言**取决于用户系统显示语言，切换它需注销 ⇒ 属真机核对项，由用户执行。
 ✓ **Release 页不带 `.msix`**（2026-09-22 起的产品约定）：MSIX 仍照常构建并作为 **workflow artifact**
 （`msix-*`）留存，供手动上传 Partner Center，但**不挂到 Release**（避免用户从发布页直接安装而绕过商店
 分发与更新链路）。见 `release.yml` 的 `Create Release`。

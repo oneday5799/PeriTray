@@ -1,5 +1,5 @@
-/* popup.js — 主窗口·入口：导航指示条/tab 切换动画/按钮与 focus 刷新/托盘联动
- * 加载序 4/4（common → popup-audio → popup-devices → 本文件）
+/* popup.js — 主窗口·入口：导航指示条/tab 切换动画/按钮与 focus 刷新/托盘联动与语言切换重刷
+ * 加载序 5/5（i18n → common → popup-audio → popup-devices → 本文件）
  * 提供：（入口，无跨文件函数；switchToTab 为内部，由 switch-tab 事件/#volume 哈希驱动）；focus 处理器写入 popup-devices.js 的域缓存变量（同页全局作用域）
  * 依赖：common.js(initTheme/getInvoke/onTauriEvent) / popup-audio.js(loadAudioDevices/loadAudioSessions) /
  *       popup-devices.js(loadDevices/renderDevices)
@@ -10,26 +10,26 @@ document.getElementById("btn-refresh").addEventListener("click", async () => {
   const tabName = activeTab.dataset.tab;
   // 立即反馈：设备页强制现查耗时可达数秒，先提示避免误以为点击未生效
   if (tabName === "devices") {
-    showToast("正在刷新...");
+    showToast(t("popup.refresh.busy"));
     try {
       // true = 强制现查 2.4G 设备连接状态与电量（绕过缓存）
       await loadDevices(true);
-      showToast("已刷新");
+      showToast(t("popup.refresh.done"));
     } catch (e) {
       console.error("Refresh failed:", e);
-      showToast("刷新失败", null, true);
+      showToast(t("popup.refresh.failed"), null, true);
     }
   } else if (tabName === "volume") {
-    showToast("正在刷新...");
+    showToast(t("popup.refresh.busy"));
     try {
       await loadAudioDevices();
       if (selectedDeviceId) {
         await loadAudioSessions(selectedDeviceId);
       }
-      showToast("已刷新");
+      showToast(t("popup.refresh.done"));
     } catch (e) {
       console.error("Refresh failed:", e);
-      showToast("刷新失败", null, true);
+      showToast(t("popup.refresh.failed"), null, true);
     }
   }
 });
@@ -51,13 +51,18 @@ window.addEventListener("focus", async () => {
   try {
     const volumeTab = document.getElementById("tab-volume");
     const deviceTab = document.getElementById("tab-devices");
-    // 判据读类而非内联样式：CSP 收紧后内联 style 属性被拦，`style.display` 恒为空串，
-    // 会让这里恒取 volumeTab —— 每次 focus 都读写错误元素的 scrollTop，
-    // 并无条件多跑一遍 loadAudioDevices()/loadAudioSessions()。
-    const isVolume = volumeTab.classList.contains("active");
+    // ✗ 判定不读内联样式：CSP 收紧后内联 style 属性被拦，`style.display` 恒为空串，
+    //   会让这里恒取 volumeTab —— 每次 focus 都读写错误元素的 scrollTop，
+    //   并无条件多跑一遍 loadAudioDevices()/loadAudioSessions()。
+    // ✗ 也不读内容面板的 `active` 类：它只由 `applyTabContentDisplay` 同步，而该函数
+    //   只有 reduced-motion 与「抑制动画」两条路径会被调用，默认动画分支从不碰它
+    //   ⇒ 用户手点切到音量后，这个判定恒为 false。
+    // ✓ 读权威状态 `tabOrder[currentTabIndex]`：导航点击处理器同步更新下标，
+    //   `switchToTab` 经 `.click()` 汇入同一路径 ⇒ 手点 / `#volume` 哈希 / `switch-tab` 都覆盖。
+    const isVolume = tabOrder[currentTabIndex] === "volume";
     const scrollTop = (isVolume ? volumeTab : deviceTab).scrollTop;
 
-    // #16 复用 loadDevices 替代手工 config 赋值 + renderDevices
+    // 复用 loadDevices 替代手工 config 赋值 + renderDevices
     await loadDevices();
 
     if (isVolume) {
@@ -76,13 +81,16 @@ window.addEventListener("focus", async () => {
 // ⚠ 这里**有意保留一个「捕获载体」**：它决定首屏走「快照水合」还是
 // 「DOMContentLoaded 兜底」（浏览器/dev 打开时 Tauri 运行时不存在）。
 // 但载体不再直接读 `window.__TAURI__`，而是问抽象层「invoke 能力是否就绪」——
-// 与本分支真正需要的能力一致（`initTheme()` / `loadDevices()` 都只需 invoke），
+// 与本分支真正需要的能力一致（`i18nLoad()` / `initTheme()` / `loadDevices()` 都只需 invoke），
 // 半初始化（`__TAURI__` 在、`.core` 不在）时也能正确落到兜底分支；
 // 顺带消掉非 common.js 文件里最后一处裸访问。
 if (getInvoke()) {
-  initTheme();
-  // 首屏水合：有快照则秒显旧数据并提示「正在刷新」，完成后换「已刷新」
-  loadDevices(false, { notify: true });
+  i18nLoad().finally(() => {
+    initTheme();
+    applyI18n();
+    // 首屏水合：有快照则秒显旧数据并提示「正在刷新」，完成后换「已刷新」
+    loadDevices(false, { notify: true });
+  });
 } else {
   window.addEventListener("DOMContentLoaded", () => {
     setTimeout(loadDevices, 100);
@@ -266,9 +274,9 @@ document.querySelectorAll(".win-nav-item").forEach(tab => {
     const oldIndex = currentTabIndex;
     // 同步更新，避免 await 加载期间再次点击时以旧值重复触发切换
     currentTabIndex = newIndex;
-    document.querySelectorAll(".win-nav-item").forEach(t => {
-      t.classList.remove("active");
-      t.setAttribute("aria-selected", "false");
+    document.querySelectorAll(".win-nav-item").forEach(item => {
+      item.classList.remove("active");
+      item.setAttribute("aria-selected", "false");
     });
     tab.classList.add("active");
     tab.setAttribute("aria-selected", "true");
@@ -306,4 +314,33 @@ if (location.hash === "#volume") {
 
 onTauriEvent("switch-tab", (e) => {
   switchToTab(e.payload);
+});
+
+// 语言切换：强制重取语言包 + 重落静态标记 + 重算导航指示点 + 重渲染设备卡片与音量面板。
+// ✓ 缺一不可——`i18nLoad(true)` 的 `force` 是绕开「已加载就不取」的短路，
+//   不重取则 `applyI18n()` 仍用旧包；设备卡片由渲染期 `t()` 取名，不重渲染则残留旧语言。
+// ✓ 音量面板文案同为渲染期 `t()` 产出，且 `switchToTab` 在目标==当前 tab 时早退，
+//   故停在音量 tab 时必须在此显式重取，否则残留旧语言。
+// ✓ `notify: false`：这条链路是文案刷新，不是用户点「刷新」，不该报「已刷新」。
+onTauriEvent("locale-changed", async () => {
+  await i18nLoad(true);
+  applyI18n();
+  // ✓ 文案落完必须重算顶部导航指示点：落点由 active 标签的文本宽度推导，
+  //   语言切换只改文本、不走 tab 点击处理器，不重算则按旧语言词宽偏位。
+  //   animate 传 false 取「取消动画立即落位」分支（见 updateTopNavIndicator），
+  //   语言切换是文案刷新不是用户切页，不该播位移动画。
+  updateTopNavIndicator(false);
+  // ✗ 失败不得留成未处理的 Promise rejection：本路径失败后界面只停在旧文案，
+  //   不产生「状态与用户操作不一致」，故 catch 后仅记日志即可
+  try {
+    await loadDevices(false, { notify: false });
+    if (tabOrder[currentTabIndex] === "volume") {
+      await loadAudioDevices();
+      if (selectedDeviceId) {
+        await loadAudioSessions(selectedDeviceId);
+      }
+    }
+  } catch (e) {
+    console.error("locale-changed refresh failed:", e);
+  }
 });

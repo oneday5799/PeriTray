@@ -40,6 +40,7 @@
 //! | `DEVICES_CACHE` | 本文件 | 设备列表缓存 + 写入时刻（托盘 tooltip、低电量通知、**任务栏信息窗**三处共用； 起携带时间戳） |
 //! | `TRAY_ICON` | `tray.rs` | 托盘句柄。锁内只取句柄/换菜单，**调用 API 前必须先释放**（`set_icon` / `set_tooltip` / `set_menu` 会同步等主线程） |
 //! | `AUTO_MENU_ITEM` | 本文件 | 自启菜单项，同 `TRAY_ICON`（`set_text` 同步等主线程） |
+//! | `MENU_TEXTS` | `tray.rs` | 顶层菜单里文案随语言变的项句柄，同 `AUTO_MENU_ITEM`（锁内只 clone，调 setter 前必须释放） |
 //! | `DEVICE_REGISTERED_KEYS` | `shortcut.rs` | 已注册快捷键集合。锁内只算差集，插件 API 调用在锁外 |
 //! | `PERSIST_LOCK` | `config.rs` | 落盘串行锁，**故意跨 I/O 持有**（防两次落盘交错写坏文件）；只在写线程上执行 |
 //! | `BT_LOCK` | `bluetooth.rs` | 蓝牙连接/断开的串行锁 |
@@ -51,7 +52,7 @@
 //! | 符号 | 定义处 | 说明 |
 //! |---|---|---|
 //! | `LAST_CONFIG_CONTENT` | `config.rs` | 脏检查基准（上次成功写盘的内容） |
-//! | `CONFIG_LOAD_ERROR` | `config.rs` | 启动期解析错误信息 |
+//! | `CONFIG_LOAD_ERROR` | `config.rs` | 启动期解析失败状态（只存数据，文案在 `get_load_error` 现拼） |
 //! | `TRAY_POS` / `POPUP_POS` / `TRAY_MONITOR` | 本文件 | 坐标与托盘所在显示器信息 |
 //! | `LAST_MTIME` | `device_data.rs` | 用户数据文件 mtime（守卫必须收在块内，见该处注释） |
 //! | `DEVICE_DATA` | `device_data.rs` | `RwLock`，设备自定义数据 |

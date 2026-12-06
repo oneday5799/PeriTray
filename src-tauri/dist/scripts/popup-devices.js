@@ -1,13 +1,35 @@
 /* popup-devices.js — 主窗口·设备信息 tab：设备列表对账式渲染/右键菜单/连接与托盘项/
  *            A2DP 音频接收接入（可接收设备的连接/断开改走 Sink 会话 + 「音频接收」标签）
- * 加载序 3/4（common → popup-audio → 本文件 → popup.js）
+ * 加载序 4/5（i18n → common → popup-audio → 本文件 → popup.js）
  * 提供：loadDevices(fresh24g, opts)（供 popup.js 的刷新按钮/focus 刷新调用，
  *       刷新按钮传 true 走 get_devices_fresh 强制现查 2.4G 电量）；
  *       loadA2dpSnapshot()（a2dp-changed 订阅内部调用）；
  *       快照水合与 24g-battery-updated/devices-changed/a2dp-changed 推送订阅（静默重拉）
  * 依赖：common.js（getInvoke/onTauriEvent/CATEGORIES/getDisplayName/showToast/registerContextMenu/
- *       clampMenuPosition/hideAllContextMenus/showDeviceInfoDialog/createSubmenuShell/reconcileCards）
+ *       clampMenuPosition/hideAllContextMenus/showDeviceInfoDialog/createSubmenuShell/reconcileCards/
+ *       enumLabel）/ i18n.js（t/tf）
  */
+// ── 蓝牙状态：数据值与显示词分离 ──────────────────────────
+// ✓ 后端 `wmi_query.rs:20-21` 的 `BT_STATUS_CONNECTED`/`BT_STATUS_PAIRED` 是中文常量，
+//   OS 原始 "OK" 在 Rust 侧就被吃掉、从不下发 ⇒ `dev.status` 恒等于这两个字面量之一。
+//   ⚠ 这是「Rust 与 JS 各持一份中文常量」的双源：理想解是后端下发语言无关的状态码
+//   + `enum.*` 词条，那要改 API，未做。
+// ✗ 比较侧只用下面的值常量，不得包 `t()`：切到 en 后 `dev.status` 仍是中文，
+//   包了 t() 会让比较恒假——配色/置灰/排序全错，而中文界面怎么点都正常。
+// ✓ 显示侧一律经 `deviceStatusLabel` 取词。
+// ✗ 不得在消费点各自映射一份（两份映射必然随词条改动分叉）。
+const BT_STATUS_CONNECTED = "已连接";
+const BT_STATUS_PAIRED = "已配对";
+
+/** 状态数据值 → 当前语言的显示词；表外值（空/未知状态）原样透出。
+ *  ✓ 键名写成 `t("...")` 字面量形态——判据 5 只认调用点。
+ *  ✗ 不得退化成查表常量：表里的键名对闸门隐形，写错要到界面上才看得见。 */
+function deviceStatusLabel(raw) {
+  if (raw === BT_STATUS_CONNECTED) return t("popup.device.connected");
+  if (raw === BT_STATUS_PAIRED) return t("popup.device.paired");
+  return raw;
+}
+
 let allDevices = [];
 let hiddenDevices = [];
 let hiddenGroups = [];
@@ -16,11 +38,14 @@ let deviceNames = {};
 // types 仅用于对话框预填
 let deviceTypes = {};
 let deviceConnKinds = {};
-// 连接覆盖枚举串 → 卡片标签（文案/配色）；wired 无专属配色，落 .card-tag 默认灰
+// 连接覆盖枚举串 → 卡片配色；wired 无专属配色，落 .card-tag 默认灰
+// ✓ 表里只存 `cls`：显示名的唯一口径是 common.js 的 `enumLabel`。
+// ✗ 不得再存文案（历史上本表与「修改信息」下拉各存一份，已分叉；
+//   防线见 tools/local/verify-enum-i18n.mjs）。
 const CONN_TAG_OVERRIDES = {
-  wired: { text: "有线", cls: "" },
-  bluetooth: { text: "蓝牙", cls: "bluetooth" },
-  wireless_24g: { text: "2.4G", cls: "wireless" },
+  wired: { cls: "" },
+  bluetooth: { cls: "bluetooth" },
+  wireless_24g: { cls: "wireless" },
 };
 let deviceGroups = {};
 let useSystemBt = false;
@@ -104,7 +129,21 @@ async function hydrateFromSnapshot() {
 
 let loadGen = 0;
 
+// 整页占位块（`<div class="loading">`）的唯一渲染点。
+// ✓ 骨架用 DOM 建、文案走 `textContent`。
+// ✗ 不得把语言包的值拼进 `innerHTML`：语言包是外部翻译 PR 直接编辑的文件，
+//   拼进标记串 = 给翻译来源开一条 DOM 注入面（与 `applyI18n` 不设 html 通道同一条判据）。
+function showListPlaceholder(list, text) {
+  const el = document.createElement("div");
+  el.className = "loading";
+  el.textContent = text;
+  list.replaceChildren(el);
+}
+
 // 前端行为埋点：经后端命令写入运行日志（标准级可见）
+// ✓ 入参是**诊断文本、不是界面文案**，口径同 `settings.js` 的 `frontend_log`：
+//   包只装「给用户看」的串，这条边界要有机械表达。
+// ✗ 不得为压低裸中文预算把它塞进语言包。
 function feLog(msg) {
   const invoke = getInvoke();
   if (invoke) invoke("frontend_log", { tag: "popup", msg }).catch(() => {});
@@ -120,16 +159,16 @@ async function loadDevices(fresh24g = false, opts = {}) {
   if (!hasCards) {
     hydrated = await hydrateFromSnapshot();
     if (!hydrated && !opts.silent) {
-      list.innerHTML = '<div class="loading">加载中...</div>';
+      showListPlaceholder(list, t("popup.load.loading"));
     }
   }
   // 重启水合场景：明示数据正在刷新，完成前保持「正在刷新」态
   const notify = !!opts.notify && hydrated;
-  if (notify) showToast("正在刷新...");
+  if (notify) showToast(t("popup.refresh.busy"));
 
   const invoke = getInvoke();
   if (!invoke) {
-    if (!hasCards && !hydrated) list.innerHTML = '<div class="loading">Tauri API 未加载</div>';
+    if (!hasCards && !hydrated) showListPlaceholder(list, t("popup.load.api-missing"));
     return;
   }
 
@@ -157,19 +196,15 @@ async function loadDevices(fresh24g = false, opts = {}) {
     window.refreshTaskbarPinnedNames();
     saveDevicesSnapshot();
     // 代际校验：期间被更新的拉取取代则不再回写 toast 状态
-    if (gen === loadGen && notify) showToast("已刷新");
+    if (gen === loadGen && notify) showToast(t("popup.refresh.done"));
   } catch (e) {
     console.error("Failed to refresh devices:", e);
     // 失败保留既有渲染（水合快照或上一轮数据）
     if (gen === loadGen) {
-      if (notify) showToast("刷新失败", null, true);
+      if (notify) showToast(t("popup.refresh.failed"), null, true);
       else if (!hasCards && !hydrated) {
-        // 错误对象文本不拼进 innerHTML：以 textContent 写入，避免其被当标记解析
-        list.innerHTML = "";
-        const failEl = document.createElement("div");
-        failEl.className = "loading";
-        failEl.textContent = `加载失败: ${e}`;
-        list.appendChild(failEl);
+        // 错误对象文本走 textContent 通道（判据见 showListPlaceholder），不被当标记解析
+        showListPlaceholder(list, tf("popup.load.failed", { detail: e }));
       }
     }
   }
@@ -246,34 +281,35 @@ function fillStatusRow(row, dev) {
     // 「已连接」。✗ armed 只是武装等待——手机离场也停在这（后端 detail「等待手机播放」），
     // 不得改判「已连接」（离场误报）；connecting/backoff 同样保持后端原值。
     const session = a2dpSessionStateFor(dev);
-    const effective = session === "link_ready" ? "已连接" : dev.status;
-    if (effective === "已连接") {
+    const effective = session === "link_ready" ? BT_STATUS_CONNECTED : dev.status;
+    if (effective === BT_STATUS_CONNECTED) {
       statusEl.classList.add("connected");
-    } else if (effective === "已配对") {
+    } else if (effective === BT_STATUS_PAIRED) {
       statusEl.classList.add("paired");
     }
-    statusEl.textContent = effective;
+    statusEl.textContent = deviceStatusLabel(effective);
     row.appendChild(statusEl);
   }
 
   // 连接标签：「修改信息」的覆盖（按身份键）优先于 is_bluetooth / is_wireless_24g
   // 自动标志 —— 覆盖存在即显示覆盖值，连「无标签」也能被覆盖成有标签（反之亦然）。
   // ✗ 键取后端下发的 device_key，前端不自己推身份键。
-  const connOverride = CONN_TAG_OVERRIDES[deviceConnKinds[dev.device_key]];
+  const connOverrideKey = deviceConnKinds[dev.device_key];
+  const connOverride = CONN_TAG_OVERRIDES[connOverrideKey];
   if (connOverride) {
     const tagEl = document.createElement("div");
     tagEl.className = `card-tag ${connOverride.cls}`.trimEnd();
-    tagEl.textContent = connOverride.text;
+    tagEl.textContent = enumLabel("conn-kind", connOverrideKey);
     row.appendChild(tagEl);
   } else if (dev.is_bluetooth) {
     const tagEl = document.createElement("div");
     tagEl.className = "card-tag bluetooth";
-    tagEl.textContent = "蓝牙";
+    tagEl.textContent = enumLabel("conn-kind", "bluetooth");
     row.appendChild(tagEl);
   } else if (dev.is_wireless_24g) {
     const tagEl = document.createElement("div");
     tagEl.className = "card-tag wireless";
-    tagEl.textContent = "2.4G";
+    tagEl.textContent = enumLabel("conn-kind", "wireless_24g");
     row.appendChild(tagEl);
   }
 
@@ -288,7 +324,7 @@ function fillStatusRow(row, dev) {
   if (a2dpSessionActiveFor(dev)) {
     const a2dpEl = document.createElement("div");
     a2dpEl.className = "card-tag bluetooth";
-    a2dpEl.textContent = "音频接收";
+    a2dpEl.textContent = t("popup.device.a2dp-tag");
     row.appendChild(a2dpEl);
   }
 }
@@ -307,6 +343,8 @@ function buildActionsEl(card) {
     if (!invoke) return;
 
     const dev = card._dev;
+    // ✗ `dataset.action` 的 "connect"/"disconnect" 是**语义键**、不是文案：它与相邻的按钮
+    //   文本同源出现（写点见 syncActionsEl 与本函数尾部），翻译它会让动作反向且中文界面看不出来。
     const isConnect = connectBtn.dataset.action === "connect";
 
     if (useSystemBt) {
@@ -329,7 +367,7 @@ function buildActionsEl(card) {
       connectBtn.classList.add("btn-loading");
       const statusEl = card.querySelector(".card-tag.status");
       if (statusEl && isConnect) {
-        statusEl.textContent = "正在连接...";
+        statusEl.textContent = t("popup.device.connecting");
         statusEl.classList.remove("connected", "paired");
       }
       try {
@@ -354,7 +392,7 @@ function buildActionsEl(card) {
     const statusEl = card.querySelector(".card-tag.status");
     const batteryEl = card.querySelector(".card-tag.battery");
     if (statusEl) {
-      statusEl.textContent = isConnect ? "正在连接..." : "正在断开...";
+      statusEl.textContent = isConnect ? t("popup.device.connecting") : t("popup.device.disconnecting");
       statusEl.classList.remove("connected", "paired");
     }
     if (batteryEl) batteryEl.style.display = "none";
@@ -383,7 +421,7 @@ function buildActionsEl(card) {
       try {
         const connected = await invoke("check_bt_connection", { deviceId: dev.device_id });
         if (connected !== null && connected !== undefined) {
-          newStatus = connected ? "已连接" : "已配对";
+          newStatus = connected ? BT_STATUS_CONNECTED : BT_STATUS_PAIRED;
           if (connected === expectedConnected) {
             statusChanged = true;
             break;
@@ -410,10 +448,10 @@ function buildActionsEl(card) {
     const newStatusEl = card.querySelector(".card-tag.status");
     const newBatteryEl = card.querySelector(".card-tag.battery");
     if (newStatusEl) {
-      newStatusEl.textContent = newStatus;
+      newStatusEl.textContent = deviceStatusLabel(newStatus);
       newStatusEl.classList.remove("connected", "paired");
-      if (newStatus === "已连接") newStatusEl.classList.add("connected");
-      else if (newStatus === "已配对") newStatusEl.classList.add("paired");
+      if (newStatus === BT_STATUS_CONNECTED) newStatusEl.classList.add("connected");
+      else if (newStatus === BT_STATUS_PAIRED) newStatusEl.classList.add("paired");
     }
     if (newBatteryEl && refreshed && refreshed.battery != null) {
       newBatteryEl.textContent = `${refreshed.battery}%`;
@@ -421,11 +459,11 @@ function buildActionsEl(card) {
     }
     connectBtn.disabled = false;
     connectBtn.classList.remove("btn-loading");
-    if (newStatus === "已连接") {
-      connectBtn.textContent = "断开";
+    if (newStatus === BT_STATUS_CONNECTED) {
+      connectBtn.textContent = t("popup.device.disconnect");
       connectBtn.dataset.action = "disconnect";
-    } else if (newStatus === "已配对") {
-      connectBtn.textContent = "连接";
+    } else if (newStatus === BT_STATUS_PAIRED) {
+      connectBtn.textContent = t("popup.device.connect");
       connectBtn.dataset.action = "connect";
     } else {
       connectBtn.style.display = "none";
@@ -433,7 +471,7 @@ function buildActionsEl(card) {
 
     if (!statusChanged) {
       showToast(
-        `${isConnect ? "连接失败" : "断开失败"}，点击这里跳转到系统设置进行修改`,
+        isConnect ? t("popup.device.connect-failed-tip") : t("popup.device.disconnect-failed-tip"),
         invoke ? () => invoke("open_bt_settings") : null
       );
     }
@@ -445,7 +483,7 @@ function buildActionsEl(card) {
 // 按当前设备状态同步按钮区存在性与文案；操作进行中（btn-loading）不打断
 function syncActionsEl(card) {
   const dev = card._dev;
-  const showBtn = dev.is_bluetooth && (dev.status === "已配对" || dev.status === "已连接");
+  const showBtn = dev.is_bluetooth && (dev.status === BT_STATUS_PAIRED || dev.status === BT_STATUS_CONNECTED);
   let actionsEl = card.querySelector(".card-actions");
 
   if (!showBtn) {
@@ -467,13 +505,13 @@ function syncActionsEl(card) {
     //   连接对手机无效，见点击路由注释）。链路已通 ∧ 会话空闲的旧特例「接收
     //   音频」随统一取消——它起因于「连接」会与状态标签「已连接」打脸，
     //   「开启」无此冲突。
-    connectBtn.textContent = active ? "关闭" : "开启";
+    connectBtn.textContent = active ? t("common.toggle.off") : t("common.toggle.on");
     connectBtn.dataset.action = active ? "disconnect" : "connect";
     connectBtn.style.display = "";
     return;
   }
-  const isConnected = dev.status === "已连接";
-  connectBtn.textContent = isConnected ? "断开" : "连接";
+  const isConnected = dev.status === BT_STATUS_CONNECTED;
+  connectBtn.textContent = isConnected ? t("popup.device.disconnect") : t("popup.device.connect");
   connectBtn.dataset.action = isConnected ? "disconnect" : "connect";
   connectBtn.style.display = "";
 }
@@ -541,7 +579,7 @@ function renderDevices() {
     groups[group].sort((a, b) => {
       const getSortKey = (dev) => {
         if (dev.is_bluetooth || dev.is_wireless_24g) {
-          return dev.status === "已连接" ? 0 : 1;
+          return dev.status === BT_STATUS_CONNECTED ? 0 : 1;
         }
         return 2;
       };
@@ -554,11 +592,11 @@ function renderDevices() {
     if (hiddenGroups.includes(cat.key)) continue;
     const devs = groups[cat.key];
     if (!devs || devs.length === 0) continue;
-    layout.push({ id: cat.key, label: cat.label, devs });
+    layout.push({ id: cat.key, label: t(cat.labelKey), devs });
   }
 
   if (layout.length === 0) {
-    list.innerHTML = '<div class="loading">未检测到设备</div>';
+    showListPlaceholder(list, t("popup.load.no-devices"));
     return;
   }
   list.querySelectorAll(".loading").forEach(el => el.remove());
@@ -675,7 +713,7 @@ function showContextMenu(x, y, dev) {
 
   const renameItem = document.createElement("div");
   renameItem.className = "context-menu-item";
-  renameItem.textContent = "修改信息";
+  renameItem.textContent = t("dialog.device.edit-info");
   renameItem.addEventListener("click", () => {
     hideAllContextMenus();
     showDeviceInfoDialog({
@@ -725,15 +763,15 @@ function showContextMenu(x, y, dev) {
     submenuEl.style.top = top + "px";
   }
 
-  const shell = createSubmenuShell(menu, "更改分组", positionGroupSubmenu);
+  const shell = createSubmenuShell(menu, t("popup.device.change-group"), positionGroupSubmenu);
   for (const cat of CATEGORIES) {
-    shell.addItem(cat.label, cat.key === currentGroup, () => applyGroup(cat.key));
+    shell.addItem(t(cat.labelKey), cat.key === currentGroup, () => applyGroup(cat.key));
   }
   shell.finish();
 
   const hideItem = document.createElement("div");
   hideItem.className = "context-menu-item";
-  hideItem.textContent = "隐藏";
+  hideItem.textContent = t("popup.device.hide");
   hideItem.addEventListener("click", async () => {
     await invoke("toggle_device_hidden", { name: dev.name });
     const config = await invoke("get_config");
@@ -746,7 +784,7 @@ function showContextMenu(x, y, dev) {
   const isTray = trayDevices.includes(dev.name);
   const trayItem = document.createElement("div");
   trayItem.className = "context-menu-item";
-  trayItem.textContent = isTray ? "从托盘移除" : "添加到托盘";
+  trayItem.textContent = isTray ? t("popup.device.tray-remove") : t("popup.device.tray-add");
   trayItem.addEventListener("click", async () => {
     try {
       await invoke("toggle_device_tray", { name: dev.name });
@@ -771,7 +809,7 @@ function showContextMenu(x, y, dev) {
   const isPinned = window.isTaskbarPinnedName(dev.name);
   const pinItem = document.createElement("div");
   pinItem.className = "context-menu-item";
-  pinItem.textContent = isPinned ? "移出任务栏" : "钉到任务栏";
+  pinItem.textContent = isPinned ? t("popup.device.unpin-taskbar") : t("popup.device.pin-taskbar");
   pinItem.addEventListener("click", async () => {
     try {
       await invoke("toggle_taskbar_device_pin", { name: dev.name });

@@ -1,6 +1,6 @@
 /* settings.js — 设置页·入口框架：init 装配/导航与 tab 切换/ComboBox 装配薄壳/更新检测横切流程/
- *            NumberBox 焦点装配/材质浮层背景/config-changed 与 settings-tab 监听/自绘标题栏装配
- * 加载序 8/8（最后执行，调用各分区脚本提供的 init 系列与刷新函数）
+ *            NumberBox 焦点装配/材质浮层背景/config-changed 与 locale-changed 与 settings-tab 监听/自绘标题栏装配
+ * 加载序 9/9（最后执行，调用各分区脚本提供的 init 系列与刷新函数）
  * 提供：saveConfig/createCheckableMenu/bindToggle/createToggle/createExpandableCard/
  *       initComboBox/runUpdateCheck/copyToClipboard/showUpdateErrorFlyout/renderUpdateInfobar/
  *       updateFlyoutBackdrop 等框架级共享函数
@@ -317,10 +317,10 @@ function initNavigation() {
       const oldIndex = currentTabIndex;
 
       // Update nav item states
-      navItems.forEach(t => {
-        t.classList.remove("is-selected");
-        t.setAttribute("aria-selected", "false");
-        t.setAttribute("tabindex", "-1");
+      navItems.forEach(item => {
+        item.classList.remove("is-selected");
+        item.setAttribute("aria-selected", "false");
+        item.setAttribute("tabindex", "-1");
       });
       tab.classList.add("is-selected");
       tab.setAttribute("aria-selected", "true");
@@ -397,7 +397,7 @@ async function runUpdateCheck(btnId) {
   const btn = document.getElementById(btnId);
   if (!btn) return;
   const originalText = btn.textContent;
-  btn.textContent = "检测中...";
+  btn.textContent = t("settings.update.checking");
   btn.disabled = true;
   const timeoutId = setTimeout(() => {
     btn.textContent = originalText;
@@ -412,25 +412,25 @@ async function runUpdateCheck(btnId) {
     renderUpdateInfobar(status);
     if (status.status === "update") {
       showToast(
-        `检测到新版本 ${status.latestVersion}（当前 ${status.currentVersion}）\n点击前往下载`,
+        tf("settings.update.found", {
+          latest: status.latestVersion,
+          current: status.currentVersion
+        }),
         () => invoke("open_url", { url: status.releaseUrl })
       );
     } else if (status.status === "storeUpdate") {
       showToast(
-        "Microsoft Store 存在更新版本\n点击前往更新",
+        t("settings.update.store-found"),
         () => invoke("open_url", { url: status.releaseUrl })
       );
     } else if (status.status === "latest") {
-      showToast("已是最新版本");
+      showToast(t("settings.update.latest"));
     } else if (status.status === "error") {
       const err = status.error || "";
-      if (err.includes("超时") || err.includes("timeout")) {
-        showToast("检测超时，请检查网络后重试");
-      } else if (err.includes("频繁") || err.includes("rate_limited")) {
-        showToast("GitHub API 请求过于频繁，请稍后再试");
-      } else {
-        showToast("检测失败：" + err);
-      }
+      showToast(describeUpdateError(
+        classifyUpdateError(err),
+        tf("settings.update.err-generic", { detail: err })
+      ));
     }
   } catch (e) {
     clearTimeout(timeoutId);
@@ -442,13 +442,10 @@ async function runUpdateCheck(btnId) {
       releaseUrl: "",
       error: err
     });
-    if (err.includes("超时") || err.includes("timeout")) {
-      showToast("检测超时，请检查网络后重试");
-    } else if (err.includes("频繁") || err.includes("rate_limited")) {
-      showToast("GitHub API 请求过于频繁，请稍后再试");
-    } else {
-      showToast("检测失败：" + err);
-    }
+    showToast(describeUpdateError(
+      classifyUpdateError(err),
+      tf("settings.update.err-generic", { detail: err })
+    ));
   } finally {
     btn.textContent = originalText;
     btn.disabled = false;
@@ -499,15 +496,48 @@ function copyToClipboard(text) {
   });
 }
 
+// ── 更新检测错误文案（三处取词的收敛点）──────────────────────────────
+// ✓ 分类标记一律从语言包现取：后端 `status.error` 由 `update.rs` 经 `i18n::t("error.update.*")`
+//   按**当前语言**渲染，只有读同一份包才比对得上——写死中文标记在英文界面下会让下面七个
+//   档位整体失效（后端此时给的是英文句子，`includes("超时")` 一类永远为假）。
+// ✓ 依据：包值按第一个 `{` 截断即得后端句子的固定前缀（占位符两边同源）；包未就绪时 `t()`
+//   返回键名 ⇒ 前缀匹配不上，退回调用方的兜底句而不是误分类。
+// ✓ 档位顺序不可调：`error.update.rate-limited` 的模板自带 "(403)"，`forbidden` 必须排在它之后，
+//   否则限流会被报成「请求被拒绝」；`store-service` 同理必须排在 `store-query` 之前。
+// 位置：本表与下面两个函数是全文件唯一的错误分类/取词点，成功分支 toast、异常分支 toast、
+//   浮层摘要行三处都走它（✗ 不得在调用点再补一份 `includes` 判断）。
+const UPDATE_ERROR_RULES = [
+  { kind: "timeout", marker: () => t("error.update.timeout"), ascii: ["timeout"] },
+  { kind: "rate-limited", marker: () => t("error.update.rate-limited"), ascii: ["rate_limited"] },
+  { kind: "forbidden", marker: () => "", ascii: ["403"] },
+  { kind: "not-found", marker: () => "", ascii: ["404"] },
+  { kind: "parse", marker: () => t("error.update.parse"), ascii: [] },
+  { kind: "store-service", marker: () => t("error.update.store-init"), ascii: [] },
+  { kind: "store-query", marker: () => t("error.update.store-query"), ascii: ["Store"] }
+];
+
+/** 错误文本 → 分类档位；认不出返回 ""（兜底形态由调用方决定）。 */
 function classifyUpdateError(err) {
-  if (err.includes("超时") || err.includes("timeout")) return "检测超时，请检查网络后重试";
-  if (err.includes("频繁") || err.includes("rate_limited")) return "GitHub API 请求过于频繁，请稍后再试";
-  if (err.includes("403")) return "GitHub API 请求被拒绝（403），请稍后再试";
-  if (err.includes("404")) return "未找到发布资源（404），请确认仓库地址";
-  if (err.includes("解析失败")) return "响应数据解析失败，请稍后再试";
-  if (err.includes("Store 服务")) return "Microsoft Store 服务不可用，请稍后再试";
-  if (err.includes("Store")) return "Store 更新查询失败，请稍后再试";
+  for (const rule of UPDATE_ERROR_RULES) {
+    const stem = rule.marker().split("{")[0];
+    if (stem && err.includes(stem)) return rule.kind;
+    if (rule.ascii.some((token) => err.includes(token))) return rule.kind;
+  }
   return "";
+}
+
+/** 档位 → 用户可见的一句说明；无档位时原样返回 `fallback`（浮层传 "" 表示不显示摘要行）。 */
+function describeUpdateError(kind, fallback) {
+  switch (kind) {
+    case "timeout": return t("settings.update.err-timeout");
+    case "rate-limited": return t("settings.update.err-rate-limited");
+    case "forbidden": return t("settings.update.err-forbidden");
+    case "not-found": return t("settings.update.err-not-found");
+    case "parse": return t("settings.update.err-parse");
+    case "store-service": return t("settings.update.err-store-service");
+    case "store-query": return t("settings.update.err-store-query");
+    default: return fallback;
+  }
 }
 
 function extractErrorCode(err) {
@@ -520,15 +550,15 @@ function showUpdateErrorFlyout(errorText, anchorBtn) {
   const summaryEl = document.getElementById("about-update-error-summary");
   const textEl = document.getElementById("about-update-error-text");
   if (!flyout || !textEl) return;
-  const detail = errorText || "未知错误";
+  const detail = errorText || t("settings.update.err-unknown");
   const code = extractErrorCode(detail);
   const message = code ? detail.replace(/\(\d{2,5}\)\s*$/, "").trim() : detail;
   if (summaryEl) {
-    const summary = classifyUpdateError(detail);
+    const summary = describeUpdateError(classifyUpdateError(detail), "");
     summaryEl.textContent = summary;
     summaryEl.hidden = !summary;
   }
-  textEl.textContent = code ? `${message}，错误代码：${code}` : message;
+  textEl.textContent = code ? tf("settings.update.err-code", { message: message, code: code }) : message;
   flyout.hidden = false;
   const rect = anchorBtn.getBoundingClientRect();
   let left = rect.right - flyout.offsetWidth;
@@ -544,9 +574,9 @@ function showUpdateErrorFlyout(errorText, anchorBtn) {
   copyBtn.onclick = async () => {
     try {
       await copyToClipboard(detail);
-      showToast("已复制到剪贴板");
+      showToast(t("settings.update.copied"));
     } catch (e) {
-      showToast("复制失败");
+      showToast(t("settings.update.copy-failed"));
     }
     hideUpdateErrorFlyout();
   };
@@ -582,30 +612,33 @@ function renderUpdateInfobar(status) {
     bar.classList.add("win-infobar-success");
     icon.innerHTML = UPDATE_ICONS.success;
     if (isStore) {
-      content.textContent = `当前版本 v${status.currentVersion} ，已是最新版本。通过 Microsoft Store 自动更新。`;
+      content.textContent = tf("settings.update.infobar-latest-store", { version: status.currentVersion });
       action.hidden = true;
     } else {
-      content.textContent = `当前版本 v${status.currentVersion} ，已是最新版本。`;
-      action.textContent = "查看更新日志";
+      content.textContent = tf("settings.update.infobar-latest", { version: status.currentVersion });
+      action.textContent = t("settings.update.changelog");
       action.onclick = () => invoke("open_url", { url: RELEASES_URL });
     }
   } else if (status.status === "update") {
     bar.classList.add("win-infobar-warning");
     icon.innerHTML = UPDATE_ICONS.warning;
-    content.textContent = `检测到新版本 v${status.latestVersion} ，当前版本 v${status.currentVersion} 。`;
-    action.textContent = "下载最新版本";
+    content.textContent = tf("settings.update.infobar-update", {
+      latest: status.latestVersion,
+      current: status.currentVersion
+    });
+    action.textContent = t("settings.update.download");
     action.onclick = () => invoke("open_url", { url: status.releaseUrl || RELEASES_URL });
   } else if (status.status === "storeUpdate") {
     bar.classList.add("win-infobar-warning");
     icon.innerHTML = UPDATE_ICONS.warning;
-    content.textContent = "Microsoft Store 存在更新版本，点击跳转更新。";
-    action.textContent = "前往更新";
+    content.textContent = t("settings.update.infobar-store-update");
+    action.textContent = t("settings.update.go-update");
     action.onclick = () => invoke("open_url", { url: status.releaseUrl });
   } else {
     bar.classList.add("win-infobar-error");
     icon.innerHTML = UPDATE_ICONS.error;
-    content.textContent = "无法检测更新，请检查网络状况或稍后再试。";
-    action.textContent = "查看详细信息";
+    content.textContent = t("settings.update.infobar-error");
+    action.textContent = t("settings.update.view-details");
     action.onclick = () => showUpdateErrorFlyout(status.error, action);
   }
 }
@@ -675,8 +708,14 @@ function initTitleBar() {
 }
 
 async function init() {
-  initNavigation();
+  // ✓ initTitleBar() 必须排在取包之前：它不依赖语言包（只用 location.search、DOM 句柄与
+  //   窗口事件），而取包是一次跨进程 IPC 往返，排在前面会让自绘标题栏先画后摘
+  //   （首帧判据见 initTitleBar 头注释）。
   initTitleBar();
+  // ✓ 取包与替换必须排在 initNavigation 与各 init*Tab() 之前：判据见 i18n.js 的 applyI18n 头注释
+  await i18nLoad();
+  applyI18n();
+  initNavigation();
 
   // 从托盘「关于」打开时定位到对应标签页
   const hash = location.hash.slice(1);
@@ -729,9 +768,9 @@ async function init() {
   // 无条件放行导航（配置加载失败也必须可操作），并补执行就绪前的待处理切换
   settingsNavReady = true;
   if (pendingNavTab) {
-    const t = pendingNavTab;
+    const pendingTab = pendingNavTab;
     pendingNavTab = null;
-    t.click();
+    pendingTab.click();
   }
 }
 
@@ -768,6 +807,18 @@ onTauriEvent("config-changed", async (event) => {
   if (!window.__materialChangeInProgress) {
     initMaterialEffects();
   }
+});
+
+// 语言切换：整页重载。
+// ✗ 不逐个重跑装配器——init() 里 20 个 init* 调用点漏一个就残留旧语言，重载天然覆盖全部；
+//   后端广播本事件前已置好当前语言，重载后取包拿到的就是新文案。
+// ⚠ 已知代价（接受，不修）：重载会丢掉「还在防抖窗口里、尚未落盘」的输入框改动——
+//   两处定时器都是模块内闭包：`settings-devices.js` 过滤正则 500ms、`settings-audio.js`
+//   关机音量数值框 300ms。触发条件是「停止键入后 300~500ms 内点完下拉框两次」，跨模块
+//   flush 要新建一层定时器注册表，代价高于它防的那一次丢键。
+//   ✗ 不得改成「键入即 saveConfig」消除窗口：那是把每一次按键变成一整份配置落盘。
+onTauriEvent("locale-changed", () => {
+  location.reload();
 });
 
 // 托盘「关于」指向设置页关于标签（窗口已存在时）

@@ -1,4 +1,8 @@
 <p align="center">
+  <a href="README.md">简体中文</a> · <a href="README.en-US.md">English</a>
+</p>
+
+<p align="center">
   <img src="src-tauri/icons/128x128@2x.png" width="128" alt="PeriTray Logo">
 </p>
 
@@ -72,6 +76,7 @@ PeriTray 是一款运行在 Windows 系统托盘中的轻量级外设监控工�
 - **设置页**
   - 通用设置、快捷键、设备信息、音量控制等分类
   - 深色主题与窗口背景材质（Mica / Acrylic，Win11 22H2+）
+  - 界面语言：简体中文 / English，在设置页切换后立即生效，无需重启
 
 - **更新检测**
   - 启动时自动检测 GitHub 新版本，支持测试版开关与手动检测
@@ -181,6 +186,8 @@ cp tools/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
 也可手动自检：`node tools/check.mjs`。详见 [AGENTS.md](AGENTS.md)。
 
 架构、模块详解与开发指南见 [项目 Wiki](https://github.com/oneday5799/PeriTray/wiki)。
+
+界面支持简体中文与英文，欢迎提交语言包翻译 PR——只需改动译文，不必动代码。
 
 ## 下载
 

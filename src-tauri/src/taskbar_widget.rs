@@ -1256,7 +1256,12 @@ fn draw_music_render(hwnd: *mut core::ffi::c_void, publish: bool) -> Painted {
     }
 
     let title_wide: Vec<u16> = if cur.title.is_empty() {
-        "未在播放".encode_utf16().collect()
+        // ✓ 「未播放」兜底横排 / 竖排 / tooltip 三处共用 `taskbar.music.not-playing`
+        //   一个键（`draw_music_vertical` / `music_tip_text`），✗ 各建一键必然漂移；
+        //   逐帧绘制路径 ✗ 无条件取词，只在文案真的进入这一帧时调 `t()`。
+        crate::i18n::t("taskbar.music.not-playing")
+            .encode_utf16()
+            .collect()
     } else {
         cur.title.encode_utf16().collect()
     };
@@ -1638,7 +1643,7 @@ fn draw_music_render(hwnd: *mut core::ffi::c_void, publish: bool) -> Painted {
             }];
         if let Some(sb) = switch_btn {
             entries.push(crate::taskbar_tooltip::TipEntry {
-                text: "切换".to_string(),
+                text: crate::i18n::t("taskbar.btn.switch"),
                 rect: sb,
             });
         }
@@ -1988,7 +1993,7 @@ fn taskbar_dpi() -> u32 {
 /// ✓ 供 `taskbar_tooltip` 复用 ⇒ tooltip 的字号/宽度与 widget 的文字**同一尺度**。
 /// ✗ **必须是内容口径、不是系统 DPI**（误用 `taskbar_dpi()` 时 125% 下得 14px）：
 /// widget 上的文字按**内容**口径解析（`Default` 档 = 96 DPI 基准 ⇒ 11px），
-/// 而底衬/任务栏按系统 DPI（125% ⇒ 50px）。两者是**故意**分开的（`E14` 的硬红线）。
+/// 而底衬/任务栏按系统 DPI（125% ⇒ 50px）。两者是**故意**分开的（口径不同不是疏漏）。
 /// 误用系统 DPI ⇒ 125% 下 tooltip 文字 14px 而 widget 文字 11px
 /// ⇒ **提示比它所描述的内容还大**，与 实测「tooltip 与 widget 文字等大」相反。
 ///
@@ -2863,33 +2868,36 @@ static DRAG_ORIGIN_WIN_X: std::sync::atomic::AtomicI32 = std::sync::atomic::Atom
 #[cfg(target_os = "windows")]
 static FORCE_REPAINT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// 系统主题（深/浅）变更后，请求任务栏窗口重绘（**任意线程可调**）。
+/// 渲染参数（系统深/浅色、界面语言）变更后，请求任务栏窗口重绘（**任意线程可调**）。
 ///
 /// ── 为什么需要它（真机实测缺陷）─────────────────────────────────────
 /// `refresh_async` 的判据是「**数据变了** / **槽位移动了** / `FORCE_REPAINT`」三者之一。
-/// 系统切换深/浅模式时**三者全不满足**：设备数据没变、槽位没动，
-/// 只是**渲染参数**（底衬 alpha、内容明暗）变了 ⇒ 判据返回 `false` ⇒ 窗口不重绘。
-/// 表现就是「系统改了主题，任务栏窗口还是旧配色，**必须 hover 一下才更新**」——
+/// 系统切换深/浅模式、用户切换界面语言时**三者全不满足**：设备数据没变、槽位没动，
+/// 变的只是**渲染参数 / 渲染文本**（底衬 alpha、内容明暗、绘制与 tooltip 期现取的
+/// 本地化串）⇒ 判据返回 `false` ⇒ 窗口不重绘。
+/// 表现就是「系统改了主题 / 切了语言，任务栏窗口还是旧配色旧文案，**必须 hover 一下才更新**」——
 /// 因为 hover 的 50ms 轮询会走另一条重绘路径。
 ///
 /// ⇒ 与「改贴靠位置」是**同一类缺陷**（见 `FORCE_REPAINT` 的注释）：
 ///   渲染参数变化不会体现在数据判据里，必须**显式要求重绘**。
 ///
 /// ✓ 复用 `FORCE_REPAINT + refresh_async()` 这个**已经过实战验证**的组合，
-///   而不是新开一条重绘路径 —— 后者会绕过防抖与「未挂载早退」，制造第二套语义。
+///   ✗ 调用方不得各自抄这两行开第二条通道——后者会绕过防抖与「未挂载早退」，制造第二套语义。
 ///
-/// ⚠ 不直接调 `repaint_from_snapshot`：主题变更时窗口可能**尚未挂载**
+/// ⚠ 不直接调 `repaint_from_snapshot`：变更通知时窗口可能**尚未挂载**
 ///   （`should_show()` 为假），此时重绘请求应由 `refresh_async` 内部的
 ///   `widget_alive()` 早退掉，而不是在这里各判一次。
+/// ✓ 位置：换语言 / 换主题后置重绘的判据只写在**本函数**，调用点（`tray.rs` 主题监听、
+///   `commands::update_config` 语言分支）只调不复述。
 #[cfg(target_os = "windows")]
-pub fn notify_system_theme_changed() {
+pub fn notify_render_params_changed() {
     use std::sync::atomic::Ordering as O;
     FORCE_REPAINT.store(true, O::Release);
     refresh_async();
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn notify_system_theme_changed() {}
+pub fn notify_render_params_changed() {}
 
 /// 诊断用的 FFI 集合。集中在一处便于核对「到底调了哪些 API」。
 #[cfg(target_os = "windows")]
@@ -3930,7 +3938,7 @@ fn format_battery(it: &WidgetItem) -> String {
 /// 音量文本。默认画在图标**右下角**；电量缺失时由布局**上移上排**
 /// （布局判据 → [`item_row_texts`]，本函数只管「值 → 文本」）。
 ///
-/// 静音 → `"静音"`；`Some(v)` → `"85%"`；**没有音量可显示 → `"N/A"`**。
+/// 静音 → `taskbar.vol.muted` 词条；`Some(v)` → `"85%"`；**没有音量可显示 → `"N/A"`**。
 ///
 /// ⚠ 「无音频端点」与「有端点但暂时读不出」**都显示 `N/A`**。两者在数据层仍由 `has_audio` 区分 —— 将来若要改成
 ///   「无端点整段不画」，不必回头动数据。
@@ -3961,7 +3969,7 @@ fn format_volume(it: &WidgetItem, fine_adjust: bool) -> String {
     // ✓ 静音**优先于**百分比：端点静音时其音量值仍是旧值（不是 0）
     //    ⇒ 直接显示「静音」，否则会显示成「40%」这种与听觉不符的数字。
     if it.is_muted == Some(true) {
-        return "静音".to_string();
+        return crate::i18n::t("taskbar.vol.muted");
     }
     // **是否带小数由「音量精细调节」开关决定**：
     //   · 开 ⇒ `12.5%`：此时滚轮是 0.1% 步进，显示整数会让「滚轮动了但数字没变」
@@ -3987,10 +3995,12 @@ enum RowContent {
     /// 电量文本（[`format_battery`] 产物；`battery=None` 时排位让给连接类型
     ///   ⇒ 这里到不了 `"N/A"`）
     Battery(String),
-    /// 音量文本（[`format_volume`] 产物；静音优先于百分比 ⇒ `"静音"`；
+    /// 音量文本（[`format_volume`] 产物；静音优先于百分比 ⇒ 静音词条；
     ///   同理 `None` / 无端点时排位让给连接类型 ⇒ `"N/A"` 到不了这里）
     Volume(String),
-    /// 连接类型：widget 画 `BT`/`2.4G`/`N/A`，tooltip 画 `蓝牙`/`2.4G`/`未知`
+    /// 连接类型：widget 画语言中立徽章 `BT`/`2.4G`/`USB`/`N/A`（四档裸字面量直出
+    ///   → [`row_widget_text`]），tooltip 画连接词条（`enum.conn-kind.*` 三档全走包，
+    ///   证据全无走 `common.unknown` → [`row_tooltip_text`]）
     ///   （派生判据 → `device_identity::ConnKind`）
     Conn(crate::device_identity::ConnKind),
 }
@@ -4037,9 +4047,18 @@ fn item_row_texts(it: &WidgetItem, fine_adjust: bool) -> (String, String) {
     (row_widget_text(top), row_widget_text(bottom))
 }
 
-/// 单排 → widget 显示词：连接类型 = `BT`/`2.4G`/`USB`/`N/A`，空排 = 空串。
-/// ✗ 用户指定 `Wired` 在**这里**显示 `USB`（用户点名）；tooltip 与弹窗卡片
-/// 仍显示「有线」，别跟着改。
+/// 单排 → widget 显示词：连接类型 = `BT`/`2.4G`/`USB`/`N/A`（语言中立徽章），空排 = 空串。
+/// ✓ 徽章四档是**有意的裸字面量**，✗ 不得改走 `enum.conn-kind.*` 词条：① 包里的连接词条是
+///   **词形**（zh「蓝牙」/ en「Bluetooth」），徽章要的是**缩写形**，语言包没有这一形态；
+///   ② 徽章统一宽 = 全帧行文本最大估算宽，`Bluetooth` 比 `BT` 宽四倍，走词条就是拿翻译
+///   去改任务栏布局；③ 本函数在逐帧绘制口径上（`draw_items_render` 的 `row_texts` 与
+///   `estimate_widget_width` 都走 [`item_row_texts`]），✗ 逐帧路径不得无条件 `t()` 分配
+///   （同 [`music_tip_text`] 的判据）。唯一与 tooltip 同形的是 `2.4G`（zh、en、徽章字形
+///   都是这一个串），它走包与直出显示完全一致 ⇒ 取词收敛到 tooltip 一处即可。
+/// 位置：徽章文案的唯一实现点。
+/// ✗ 用户指定 `Wired` 在**这里**显示 `USB`（用户点名）；tooltip 走 `enum.conn-kind.wired` 词条，
+///   别跟着把徽章改成词条。弹窗卡片的连接标签同走 `enum.conn-kind.*`（前端唯一入口是
+///   `common.js` 的 `enumLabel`，`CONN_TAG_OVERRIDES` 只剩配色）。
 #[cfg(target_os = "windows")]
 fn row_widget_text(c: RowContent) -> String {
     match c {
@@ -4055,28 +4074,38 @@ fn row_widget_text(c: RowContent) -> String {
     }
 }
 
-/// 单排 → tooltip 信息行的**带标签**段（用户：设备名下方新增一行显示两排信息）。
+/// 单排 → tooltip 信息行的**带标签**段（设备名下方的信息行）。
 ///
-/// ✓ 标签映射：电量/音量直接前置；连接类型 = `蓝牙` / `2.4G` / **`未知`**
-///   （用户：有 `N/A` 显示为未知）。✓ 电量/音量的 `N/A` **到不了**这里：
-///   值缺失时排位由连接类型占（→ [`item_row_contents`] 的判据），所以
-///   「未知」只映射连接类型一处，不许再写「串里搜 N/A 再替换」的补丁。
-/// 位置：唯一调用点 = [`tooltip_item_text`]；段间分隔 = 两个空格（用户示例）。
+/// ✓ 标签与连接词条一律取语言包：`taskbar.tip.*` + `enum.conn-kind.*` 三档（蓝牙 /
+///   有线 / 2.4G 同键，`2.4G` 不在例外之列——zh 与 en 包值都是 `2.4G`，走包不改变显示，
+///   只把连接显示名的来源收敛成一份）+ 证据全无走 `common.unknown`。
+///   ✗ 不得在本函数直出徽章字面量：徽章与词条是两套口径，徽章口径的唯一实现点是
+///   [`row_widget_text`]（切语言只刷新 tooltip，徽章保持语言中立）。
+///   ✓ 证据全无的连接类型显示**未知词条**
+///   （tooltip 专用口径，与 widget 徽章的 `N/A` 有意不同，✗ 别统一）。
+///   ✓ 电量/音量的 `N/A` **到不了**这里：值缺失时排位由连接类型占
+///   （→ [`item_row_contents`] 的判据），所以「未知」只映射连接类型一处，
+///   不许再写「串里搜 N/A 再替换」的补丁。
+/// 位置：唯一调用点 = [`tooltip_item_text`]；段间分隔 = 两个空格。
 #[cfg(target_os = "windows")]
 fn row_tooltip_text(c: RowContent) -> Option<String> {
     match c {
         RowContent::Empty => None,
-        RowContent::Battery(s) => Some(format!("电量：{s}")),
-        RowContent::Volume(s) => Some(format!("音量：{s}")),
-        RowContent::Conn(k) => Some(format!(
-            "连接：{}",
-            match k {
-                crate::device_identity::ConnKind::Bluetooth => "蓝牙",
-                crate::device_identity::ConnKind::Wireless24g => "2.4G",
-                crate::device_identity::ConnKind::Wired => "有线",
-                crate::device_identity::ConnKind::Unknown => "未知",
-            }
-        )),
+        RowContent::Battery(s) => Some(crate::i18n::tf("taskbar.tip.battery", &[("value", &s)])),
+        RowContent::Volume(s) => Some(crate::i18n::tf("taskbar.tip.volume", &[("value", &s)])),
+        RowContent::Conn(k) => {
+            let conn = match k {
+                crate::device_identity::ConnKind::Bluetooth => {
+                    crate::i18n::t("enum.conn-kind.bluetooth")
+                }
+                crate::device_identity::ConnKind::Wireless24g => {
+                    crate::i18n::t("enum.conn-kind.wireless-24g")
+                }
+                crate::device_identity::ConnKind::Wired => crate::i18n::t("enum.conn-kind.wired"),
+                crate::device_identity::ConnKind::Unknown => crate::i18n::t("common.unknown"),
+            };
+            Some(crate::i18n::tf("taskbar.tip.conn", &[("conn", &conn)]))
+        }
     }
 }
 
@@ -4086,15 +4115,25 @@ fn row_tooltip_text(c: RowContent) -> Option<String> {
 ///   （音乐面板本身不画音量，没有它用户无从判断滚轮是否生效）。
 /// ⚠ 音量读不到时**照样占一行**（显示占位符）：让行数随匹配成败变化
 ///   ⇒ tooltip 高度跳动，比缺一个数字更难读。
-/// ⚠ 未在播放时首行换成「未在播放」、第二行留空 —— 第三行仍固定是音量。
+/// ⚠ 未在播放时首行换成 `taskbar.music.not-playing`、第二行留空 —— 第三行仍固定是音量。
 #[cfg(target_os = "windows")]
 fn music_tip_text(title: &str, artist: &str, vol: Option<f32>, fine_adjust: bool) -> String {
+    // ✓ 取词只在这三行真的进入 tooltip 文本时发生。
+    // ✗ 逐帧路径不得无条件调 `t()` 分配。
+    // ✓ `taskbar.tip.volume`（带冒号标签）与 `taskbar.music.vol-line`（`音量 {value}`）
+    //   故意分两键：代码里拼「音量」+ 值会在英文下丢空格 / 冒号分叉。
     let vol_line = match vol {
-        Some(v) => format!("音量 {}", format_volume_value(v, fine_adjust)),
-        None => "音量 —".to_string(),
+        Some(v) => crate::i18n::tf(
+            "taskbar.music.vol-line",
+            &[("value", &format_volume_value(v, fine_adjust))],
+        ),
+        None => crate::i18n::t("taskbar.music.vol-none"),
     };
     if title.is_empty() {
-        format!("未在播放\n\n{vol_line}")
+        format!(
+            "{}\n\n{vol_line}",
+            crate::i18n::t("taskbar.music.not-playing")
+        )
     } else {
         format!("{title}\n{artist}\n{vol_line}")
     }
@@ -7327,7 +7366,7 @@ fn draw_music_vertical(hwnd: *mut core::ffi::c_void, publish: bool) -> Painted {
     }
 
     let title = if cur.title.is_empty() {
-        "未在播放".to_string()
+        crate::i18n::t("taskbar.music.not-playing")
     } else {
         cur.title.clone()
     };
@@ -7631,7 +7670,7 @@ fn draw_music_vertical(hwnd: *mut core::ffi::c_void, publish: bool) -> Painted {
     }];
     if let Some(sb) = g.switch_btn {
         entries.push(crate::taskbar_tooltip::TipEntry {
-            text: "切换".to_string(),
+            text: crate::i18n::t("taskbar.btn.switch"),
             rect: sb,
         });
     }
@@ -7878,8 +7917,8 @@ fn resolve_widget_labels(devices: &[crate::device_identity::PhysicalDevice]) -> 
 /// ⇒ 每项退回 `d.name`（`pick_display_name` 的输出）。
 ///
 /// ✗ **只被 `#[cfg(test)]` 使用**（生产路径走 [`resolve_widget_labels`]）。
-/// ✗ 因此**必须**带 `#[cfg(test)]`：AGENTS.md 记过「test-only 包装函数不加
-/// `cfg(test)` ⇒ 触发 `dead_code` ⇒ 警告闸门拦提交」（E15.5 实测）。
+/// ✗ 因此**必须**带 `#[cfg(test)]`：test-only 包装函数不加
+///   `cfg(test)` ⇒ 触发 `dead_code` ⇒ 警告闸门拦提交（→ Wiki 08 §3）。
 /// 加上后既满足闸门，也让「生产不走这条」变成**可编译期验证**的事实。
 #[cfg(all(target_os = "windows", test))]
 fn build_items(devices: &[crate::device_identity::PhysicalDevice]) -> Vec<WidgetItem> {
@@ -8468,11 +8507,11 @@ pub fn start_refresh_loop(app: &tauri::AppHandle) {
                 let alive = widget_alive();
                 let taskbar = taskbar_hwnd();
                 // ✓ 「任务栏换了」= Explorer 重建。**这是唯一能立刻重建的触发条件**；
-                //    同一个任务栏上挂不上只能等 30s 节拍（见 `plan_tick` 与 §E3）。
+                //    同一个任务栏上挂不上只能等 30s 节拍（见 `plan_tick`）。
                 let changed = taskbar != MOUNTED_TASKBAR.load(Ordering::SeqCst);
                 // ── 矩形签名轮询兜底（钩子装不上 / 被环境拦截时仍能重排）──────
                 // ✓ 判据：签名变了 ⇒ 置 `FORCE_REPAINT` + `mark_slot_stale` + `refresh_async`。
-                //   与 `notify_system_theme_changed` 的组合不同：那条只有 `FORCE_REPAINT` +
+                //   与 `notify_render_params_changed` 的组合不同：那条只有 `FORCE_REPAINT` +
                 //   `refresh_async`，这里在其基础上多一个 `mark_slot_stale`（槽位也变了）。
                 //   朝向/尺寸变化不体现在数据判据里，必须显式要求重绘 → Wiki 15 §4。
                 //   取数有 10s 缓存（`DEVICE_CACHE_TTL_MS`），这一拍的代价可忽略。
@@ -9951,8 +9990,8 @@ mod tests {
         assert_eq!(format_volume(&item(None, None, true, None), false), "N/A");
         assert_eq!(
             format_volume(&item(Some(80), Some(0.4), true, Some(true)), true),
-            "静音",
-            "静音优先于百分比，与开关无关"
+            crate::i18n::t("taskbar.vol.muted"),
+            "静音词条优先于百分比，与开关无关"
         );
     }
 
@@ -10039,19 +10078,25 @@ mod tests {
         it.conn = crate::device_identity::ConnKind::Bluetooth;
         assert_eq!(
             item_row_texts(&it, false),
-            ("静音".to_string(), "BT".to_string()),
+            (crate::i18n::t("taskbar.vol.muted"), "BT".to_string()),
             "静音是有内容可画，按「音量在场」参与布局"
         );
     }
 
-    /// ✓ 设备 tooltip 信息行与徽章两排**同走一份布局核心**（用户：设备名下方
-    ///   新增一行显示两排信息）：齐全 = 「电量：…  音量：…」（连接类型不上）；
-    ///   缺一 = 在场信息 + 连接类型；都缺 = 只有连接类型。
+    /// ✓ 设备 tooltip 信息行与徽章两排**同走一份布局核心**（设备名下方一行两排信息）：
+    ///   齐全 = 电量词条 + 音量词条（连接类型不上）；缺一 = 在场信息 + 连接类型；
+    ///   都缺 = 只有连接类型。
     /// 可证伪（注入实测）：把 `tooltip_item_text` 改成独立拼一份 (bat, vol)
     ///   分支（旧的两份口径）⇒ 布局判据改动只落在核心时 tooltip 静默漂移
     ///   ⇒ 本条期望值与上面的 rows_* 用例**成对钉死同一核心**。
     #[test]
     fn tooltip_item_text_labels_follow_the_row_layout() {
+        // ✓ 期望值一律**调生产取词函数**拼出（单测里 CURRENT=EnUs，写死任何
+        //   单一语言字面量都会红）；钉的是「行结构 + 标签映射」，不是某语言的串。
+        let bat = |v: &str| crate::i18n::tf("taskbar.tip.battery", &[("value", v)]);
+        let vol = |v: &str| crate::i18n::tf("taskbar.tip.volume", &[("value", v)]);
+        let conn = |c: &str| crate::i18n::tf("taskbar.tip.conn", &[("conn", c)]);
+        let line2 = |parts: &[String]| format!("设备\n{}", parts.join("  "));
         // 齐全：连接类型不上 tooltip（它不在两排里）
         let it = conn_item(
             crate::device_identity::ConnKind::Bluetooth,
@@ -10060,35 +10105,56 @@ mod tests {
         );
         assert_eq!(
             tooltip_item_text(&it, false),
-            "设备\n电量：85%  音量：40%",
+            line2(&[bat("85%"), vol("40%")]),
             "齐全 = 电量 + 音量，各带标签，两空格分隔"
         );
-        // 缺电量（用户示例一）：音量上移 + 蓝牙占下排
+        // 缺电量：音量上移 + 蓝牙词条占下排
         let it = conn_item(crate::device_identity::ConnKind::Bluetooth, None, Some(0.4));
-        assert_eq!(tooltip_item_text(&it, false), "设备\n音量：40%  连接：蓝牙");
-        // 缺音量（无端点）：电量 + 2.4G（连接词保留产品名）
+        assert_eq!(
+            tooltip_item_text(&it, false),
+            line2(&[
+                vol("40%"),
+                conn(&crate::i18n::t("enum.conn-kind.bluetooth"))
+            ]),
+        );
+        // 缺音量（无端点）：电量 + 连接词条（tooltip 走包，`2.4G` 与徽章同串）
         let it = conn_item(
             crate::device_identity::ConnKind::Wireless24g,
             Some(85),
             None,
         );
-        assert_eq!(tooltip_item_text(&it, false), "设备\n电量：85%  连接：2.4G");
-        // 都缺：只剩连接类型；Unknown ⇒ 未知（用户：N/A 显示为未知）
-        let it = conn_item(crate::device_identity::ConnKind::Unknown, None, None);
         assert_eq!(
             tooltip_item_text(&it, false),
-            "设备\n连接：未知",
-            "证据全无的连接类型在 tooltip 显示「未知」，不显示 N/A"
+            line2(&[
+                bat("85%"),
+                conn(&crate::i18n::t("enum.conn-kind.wireless-24g"))
+            ])
         );
-        // 缺电量且连接派生不出证据（用户示例二）：音量 + 未知
+        // 都缺：只剩连接类型；Unknown ⇒ 未知词条，且不得残留 N/A
+        let it = conn_item(crate::device_identity::ConnKind::Unknown, None, None);
+        let tip = tooltip_item_text(&it, false);
+        assert_eq!(
+            tip,
+            line2(&[conn(&crate::i18n::t("common.unknown"))]),
+            "证据全无的连接类型在 tooltip 显示未知词条，不显示 N/A"
+        );
+        assert!(!tip.contains("N/A"), "未知口径必须替换掉 N/A");
+        assert!(!tip.contains('{'), "具名占位符必须全部被替换");
+        // 缺电量且连接派生不出证据：音量 + 未知词条
         let it = conn_item(crate::device_identity::ConnKind::Unknown, None, Some(0.4));
-        assert_eq!(tooltip_item_text(&it, false), "设备\n音量：40%  连接：未知");
-        // 静音：与徽章同口径显示「静音」
+        assert_eq!(
+            tooltip_item_text(&it, false),
+            line2(&[vol("40%"), conn(&crate::i18n::t("common.unknown"))]),
+        );
+        // 静音：与徽章同口径显示静音词条
         let mut it = item(None, None, true, Some(true));
         it.conn = crate::device_identity::ConnKind::Bluetooth;
         assert_eq!(
             tooltip_item_text(&it, false),
-            "设备\n音量：静音  连接：蓝牙"
+            line2(&[
+                vol(&crate::i18n::t("taskbar.vol.muted")),
+                conn(&crate::i18n::t("enum.conn-kind.bluetooth")),
+            ])
         );
     }
 
@@ -10260,15 +10326,16 @@ mod tests {
         assert_eq!(hit_test_item_rects(&rects, (9, 40)), None, "左边界外不命中");
     }
 
-    /// 静音优先于百分比：静音时显示「静音」而不是端点里那个与听觉不符的旧音量值。
+    /// 静音优先于百分比：静音时显示静音词条而不是端点里那个与听觉不符的旧音量值。
     #[test]
     fn muted_device_shows_muted_instead_of_percent() {
         assert_eq!(
             format_volume(&item(Some(80), Some(0.4), true, Some(true)), false),
-            "静音"
+            crate::i18n::t("taskbar.vol.muted")
         );
-        // ✗ 不能只断言「不含 40%」这类弱判据 —— 必须断言**就是**「静音」，
-        //    否则「静音 + 百分比同时出现」这种回归照样能通过。
+        // ✗ 不能只断言「不含 40%」这类弱判据 —— 必须断言**就是**静音词条
+        //    （期望值调生产 `t`，✗ 写死单一语言字面量），
+        //    否则「词条 + 百分比同时出现」这种回归照样能通过。
     }
 
     /// ⚠ **契约已变更**：音量显示改为**固定一位小数**（`40.0%`）——
@@ -13413,25 +13480,46 @@ mod tests {
         assert_eq!(px, vec![0u32; 1024]);
     }
 
-    /// ✓ 音乐 tooltip 的**三行契约**：曲名 / 艺人 / 音量恒三行，未在播放时首行占位、
-    ///   第二行留空；音量读不到也占一行（显示 `—`），行数不随匹配成败变。
+    /// ✓ 音乐 tooltip 的**三行契约**：曲名 / 艺人 / 会话音量恒三行，未在播放时首行
+    ///   放未播放词条、第二行留空；音量读不到也占一行（vol-none 占位），行数不随
+    ///   匹配成败变。
+    /// ✓ 期望值调生产取词函数。
+    /// ✗ 断言里写死单一语言产物（单测里 `CURRENT=EnUs`）。
     ///
     /// 可证伪（注入实测）：把 `None` 分支改成 `String::new()` ⇒ 行数由 3 变 2 转红；
-    ///   把标题分支写成「未在播放」也走 `title\nartist` ⇒ 未播放用例转红。
+    ///   把标题分支写成未播放词条也走 `title\nartist` ⇒ 未播放用例转红；
+    ///   把键名写错 ⇒ `t()` 回落返回键名 ⇒ 首行不含词条转红。
     #[test]
     fn music_tip_text_keeps_three_lines_in_both_states() {
+        let vol_line = crate::i18n::tf("taskbar.music.vol-line", &[("value", "50%")]);
         let playing = super::music_tip_text("歌名", "歌手", Some(0.5), false);
-        assert_eq!(playing, "歌名\n歌手\n音量 50%");
+        assert_eq!(playing, format!("歌名\n歌手\n{vol_line}"));
         // 精细调节：同一个小数点口径由 `format_volume_value` 决定（判据不重算格式）
         let fine = super::music_tip_text("歌名", "歌手", Some(0.5), true);
-        assert!(fine.starts_with("歌名\n歌手\n音量 "), "第三行固定是音量");
+        assert!(fine.starts_with("歌名\n歌手\n"), "前两行不受精细调节影响");
         assert_ne!(fine, playing, "精细调节必须改变音量的呈现口径");
-        // 未在播放：首行占位、第二行留空、第三行仍是音量
+        // 未在播放：首行未播放词条、第二行留空、第三行仍是音量
         let idle = super::music_tip_text("", "", Some(0.5), false);
-        assert_eq!(idle, "未在播放\n\n音量 50%");
-        // 读不到会话音量：占位符同样占一行
+        assert_eq!(
+            idle,
+            format!(
+                "{}\n\n{vol_line}",
+                crate::i18n::t("taskbar.music.not-playing")
+            )
+        );
+        // ✓ 词条值本身必须单行：上面等值两侧同取词，只有包值里混进换行时才由这条抓到
+        assert_eq!(idle.lines().count(), 3);
+        // 读不到会话音量：vol-none 占位符同样占一行
         let muted = super::music_tip_text("歌名", "歌手", None, false);
-        assert_eq!(muted, "歌名\n歌手\n音量 —");
+        assert_eq!(
+            muted,
+            format!("歌名\n歌手\n{}", crate::i18n::t("taskbar.music.vol-none"))
+        );
         assert_eq!(muted.lines().count(), 3, "行数不得随匹配成败变化");
+        // ✓ 具名占位符必须全被替换：写错名字不会报错，只会把 `{value}` 画到屏幕上
+        assert!(
+            !playing.contains('{') && !idle.contains('{') && !muted.contains('{'),
+            "产物不得残留未替换的占位符"
+        );
     }
 }

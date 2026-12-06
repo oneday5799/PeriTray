@@ -1,5 +1,5 @@
 /* settings-taskbar.js — 设置页·任务栏 tab：设备信息组件 + 音乐控制组件（两个独立开关）
- * 加载序 6/8 · 提供：initTaskbarTab()
+ * 加载序 7/9 · 提供：initTaskbarTab()
  * 依赖：common.js / settings.js(config/bindToggle/initComboBox/createExpandableCard/saveConfig)
  *
  * ✓ 本页控件全部接线真实数据：
@@ -74,7 +74,7 @@ function initTaskbarWidgetCard() {
       //    故前端不需要（也不该）自己按 `connected` 过滤。
       rows = (await invoke("get_pinned_taskbar_list")) || [];
     } catch (err) {
-      window.showToast("读取已添加设备失败：" + err);
+      window.showToast(tf("settings.taskbar.widget.load-failed", { detail: err }));
       return;
     }
     list.textContent = "";
@@ -85,7 +85,7 @@ function initTaskbarWidgetCard() {
       if (txt) {
         txt.textContent = rows.length
           ? ""
-          : "尚未添加设备（可在弹出窗口的设备卡片右键菜单中添加）";
+          : t("settings.taskbar.widget.empty");
       }
     }
     for (const r of rows) {
@@ -99,14 +99,14 @@ function initTaskbarWidgetCard() {
       //    否则会以为添加失败、反复去添加。
       if (!r.connected) {
         name.classList.add("dimmed");
-        name.title = "设备当前未连接";
+        name.title = t("settings.taskbar.widget.not-connected");
       }
 
       const controls = document.createElement("div");
       controls.className = "card-item-controls";
       const remove = document.createElement("button");
       remove.className = "add-device-btn";
-      remove.textContent = "移除";
+      remove.textContent = t("common.remove");
       remove.addEventListener("click", async () => {
         remove.disabled = true;
         try {
@@ -193,6 +193,19 @@ function initTaskbarShowDisconnectedCard() {
   });
 }
 
+// ✓ 六档的**存储值**表（顺序 = 下拉顺序），必须与 `config.rs::VALID_TASKBAR_POSITIONS`
+//    与 settings.html 的 `data-value` 三处同集；本表只给**键名来源**，
+//    ✗ 不存显示名（显示名的唯一入口 = common.js 的 `enumLabel`）。
+//    位置：同集与形态判据的机械防线 = tools/local/verify-enum-i18n.mjs E9 / E10。
+const POS_MODE_VALUES = [
+  "auto_left",
+  "auto_right",
+  "fixed_left",
+  "fixed_center",
+  "fixed_right",
+  "drag",
+];
+
 /** 「任务栏窗口位置」下拉卡（六档：自动两档 / 固定三档 / 手动拖拽）。 */
 function initTaskbarPositionCard() {
   // 初始值取 config（覆盖 HTML 里写死的「自动靠右」文案），变更即落盘。
@@ -218,14 +231,12 @@ function initTaskbarPositionCard() {
       // 查询失败保持「靠左/靠右」文案（旧行为）
     }
     const vertical = edge === "left" || edge === "right";
-    const map = {
-      auto_left: vertical ? "自动靠上" : "自动靠左",
-      auto_right: vertical ? "自动靠下" : "自动靠右",
-      fixed_left: vertical ? "固定靠上" : "固定靠左",
-      fixed_center: "固定居中",
-      fixed_right: vertical ? "固定靠下" : "固定靠右",
-      drag: "手动拖拽",
-    };
+    // ✓ 六档显示名只从 `enumLabel` 现取：轴由 `vertical` 选（纵排词条只在贴左/右边时用），
+    //    键名 = `enum.pos-mode-<h|v>.<存储值>`，六档 × 两轴 = 12 枚词条。
+    // ✗ 本文件不得再出现「存储值 → 中文」表：那是枚举显示名的第二份来源。
+    const map = Object.fromEntries(
+      POS_MODE_VALUES.map((v) => [v, enumLabel(vertical ? "pos-mode-v" : "pos-mode-h", v)]),
+    );
     const box = document.getElementById("combo-taskbar-position");
     if (!box) return;
     for (const item of box.querySelectorAll(".win-combo-item")) {

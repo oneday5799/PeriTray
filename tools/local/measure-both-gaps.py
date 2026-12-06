@@ -7,6 +7,8 @@
 """
 import ctypes
 import ctypes.wintypes as wt
+import json
+import os
 import sys
 
 sys.stdout.reconfigure(encoding="utf-8")
@@ -81,6 +83,32 @@ def visible_bottom(x0, x1, top, rows=60, ratio=0.6):
     return None
 
 
+def find_popup_window():
+    """按语言包 `popup.title` 取值找弹窗句柄（zh-CN、en-US 依次试，取首个非 0 句柄）。
+
+    ✓ 脚本不得写死题名：弹窗题名随语言包分发，界面切到英文后写死中文题名会拿到
+      0 句柄，判据被静默跳过。
+    依据：题名唯一口径是 src-tauri/locales/{zh-CN,en-US}.json 的 `popup.title`
+      （popup.rs 的 builder 与语言切换的 set_title 都从包里取）。
+    位置：tools/local 三个脚本（measure-both-gaps / verify-gap-parity /
+      verify-volume-pin-toggle）各留同一口径的一份，改判据三处同改。
+    """
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    u.FindWindowW.restype = wt.HWND
+    u.FindWindowW.argtypes = [wt.LPCWSTR, wt.LPCWSTR]
+    titles = []
+    for name in ("zh-CN.json", "en-US.json"):
+        with open(os.path.join(root, "src-tauri", "locales", name), encoding="utf-8") as f:
+            title = json.load(f)["popup.title"]
+        if title not in titles:
+            titles.append(title)
+    for title in titles:
+        h = u.FindWindowW(None, title)
+        if h:
+            return h
+    return 0
+
+
 def main():
     top, tbh = taskbar_top()
     print("任务栏: y=%d..%d (高 %d)" % (top, top + tbh, tbh))
@@ -109,10 +137,8 @@ def main():
     print("tooltip 可见底边 = %s  => 间距 = %s px"
           % (wt_, (top - wt_) if wt_ else "?"))
 
-    # 主窗口：先找它的横向范围
-    u.FindWindowW.restype = wt.HWND
-    u.FindWindowW.argtypes = [wt.LPCWSTR, wt.LPCWSTR]
-    ph = u.FindWindowW(None, "外设信息")
+    # 主窗口：先找它的横向范围（题名口径见 find_popup_window 判据）
+    ph = find_popup_window()
     if not ph:
         print("主窗口未打开，跳过")
         return

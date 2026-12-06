@@ -264,8 +264,11 @@ fn emit_notifications(notices: &[PendingBatteryNotice]) {
         {
             let icon = crate::windows::resolve_toast_icon();
             crate::toast::show_toast(
-                "低电量提醒",
-                &format!("{} 电量仅剩 {}%", n.display_name, n.level),
+                &crate::i18n::t("notify.battery.title"),
+                &crate::i18n::tf(
+                    "notify.battery.text",
+                    &[("name", &n.display_name), ("level", &n.level.to_string())],
+                ),
                 icon.as_deref(),
             );
         }
@@ -337,7 +340,7 @@ mod tests {
         // ③ 被测性质：发送阶段锁已释放
         assert_eq!(
             emit_probe, 1,
-            "P2-7 回归：emit_notifications 运行时仍持有设备缓存锁 —— \
+            "emit_notifications 运行时仍持有设备缓存锁 —— \
              通知里的 COM 调用与图标文件 I/O 会落进锁内，并与配置锁构成 AB/BA"
         );
     }

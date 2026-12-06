@@ -11,7 +11,7 @@
  *     实例化）；`见 §…` 指针要能解析到存在的章节。
  *
  * 用法：
- *   node tools/doc-table-audit.mjs              # 默认体检主仓交付稿：AGENTS.md + README.md
+ *   node tools/doc-table-audit.mjs              # 默认体检主仓交付稿：AGENTS.md + README*.md
  *   node tools/doc-table-audit.mjs <文件|目录...> # 指定目标（目录展开为其下的 *.md）
  *   node tools/doc-table-audit.mjs tools/doc-table-audit.selftest.md
  *                                               # 判据自测夹具：**期望退出码 1、问题恰好 4 个**
@@ -52,7 +52,7 @@ import { join } from "node:path";
  *    因此 Wiki 侧的表格 / 指针体检只能**手工**执行：
  *    `node tools/doc-table-audit.mjs ../PeriTray.wiki`
  */
-const DEFAULT_TARGETS = ["AGENTS.md", "README.md"];
+const DEFAULT_TARGETS = ["AGENTS.md", "README.md", "README.en-US.md"];
 
 /** 展开体检目标：目录 → 其下的 `*.md`（排序）；文件 → 原样。路径不存在时原样返回，交由读取环节报错。 */
 function expandTarget(t) {

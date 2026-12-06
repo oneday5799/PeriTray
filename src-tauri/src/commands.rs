@@ -3,7 +3,7 @@ use crate::device;
 use crate::process;
 use crate::standard_log;
 use crate::wmi_query::query_devices;
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 #[tauri::command]
@@ -293,6 +293,35 @@ pub fn get_config() -> Config {
     config::with_config(|c| c.clone())
 }
 
+/// `get_locale_pack` 的返回载荷：语言码 + 该语言包解析后的 JSON。
+#[derive(serde::Serialize)]
+pub struct LocalePack {
+    pub locale: String,
+    pub strings: serde_json::Value,
+}
+
+/// 前端取当前语言包：语言码 + 包内容（前端据此判漂移）。
+///
+/// ✓ 同步命令允许：`raw_pack` 是编译期内嵌的静态串，本命令只做一次 `from_str`
+///   解析，纯内存读（口径见本文件头部的命令线程模型注释）。
+#[tauri::command]
+pub fn get_locale_pack() -> LocalePack {
+    let locale = crate::i18n::current();
+    // ✗ 解析失败不得静默退 Null：包是编译期内嵌的，走到这里只剩「发布件损坏」
+    //   一条路径，先落一条日志再退，否则前端整屏 key 而日志无痕。
+    let strings = match serde_json::from_str(crate::i18n::raw_pack(locale)) {
+        Ok(v) => v,
+        Err(e) => {
+            crate::standard_log!("[i18n] get_locale_pack 包解析失败，退回 Null：{}", e);
+            serde_json::Value::Null
+        }
+    };
+    LocalePack {
+        locale: locale.as_str().to_string(),
+        strings,
+    }
+}
+
 /// 当前任务栏所在边（`bottom` / `top` / `left` / `right`），供设置页把「靠左/靠右」
 /// 文案改成「靠上/靠下」。
 ///
@@ -360,6 +389,7 @@ pub fn update_config(app: tauri::AppHandle, base: Option<Config>, mut new_config
     // 保留时长是否变化，必须比较**套用前后**的真值：套用是「按差异合并」，
     // 前端没改 log_retention 时它压根不会被写，拿 patch 的值比较会误判。
     let retention_before = config::with_config(|c| c.log_retention);
+    let lang_before = config::with_config(|c| c.language.clone());
     let applied = config::with_config_mut(|c| match base.as_ref() {
         Some(base) => Some(config::merge_config(c, base, &new_config)),
         None => {
@@ -376,6 +406,35 @@ pub fn update_config(app: tauri::AppHandle, base: Option<Config>, mut new_config
     let retention_changed = config::with_config(|c| c.log_retention) != retention_before;
     // 传递完整 config 快照，前端无需再调用 get_config
     let config_snapshot = config::with_config(|c| c.clone());
+    // 语言换了就在本命令内把生效链走完（无需重启）：置后端当前语言 → 就地改托盘菜单
+    // 文案与 tooltip → 让任务栏重绘 → 广播 locale-changed 让两个页面重渲染。
+    // ✓ `i18n::set` 必须排在下面 `config-changed` 广播**之前**：该广播的托盘监听会在
+    //   子线程整棵重建菜单，语言置晚了那一轮拿到的还是旧文案。
+    // ✓ 本命令是同步命令，这里只做纯内存赋值与 `set_text`
+    // ✗ 不得现查设备（WMI 单轮实测 517~684ms，见 `state.rs::DEVICES_CACHE`；架构纪律 6）。
+    if config_snapshot.language != lang_before {
+        // ✗ 回落不得直调无缓存的 `resolve_system`：带 `OnceLock` 的同源入口是
+        //   `i18n::system_default()`（口径唯一落点在该函数 doc，AGENTS 界面文案纪律）。
+        let next = crate::i18n::Locale::parse(&config_snapshot.language)
+            .unwrap_or_else(crate::i18n::system_default);
+        crate::i18n::set(next);
+        // 已开的设置窗体题名跟着换（新建窗走 windows.rs 的同一枚键）：`set_title` 只影响
+        // 题名呈现，失败无状态后果 ⇒ 静默；窗体不存在（未开设置页）直接跳过。
+        if let Some(win) = app.get_webview_window("settings") {
+            let _ = win.set_title(&crate::i18n::t("settings.title"));
+        }
+        // popup 窗体同口径（新建点的键见 popup.rs builder 注释）：`set_title` 失败同为
+        // 无状态后果 ⇒ 静默；窗体未开直接跳过。
+        if let Some(win) = app.get_webview_window("popup") {
+            let _ = win.set_title(&crate::i18n::t("popup.title"));
+        }
+        crate::tray::rebuild_menu_texts(&app);
+        crate::tray::update_tooltip();
+        // 任务栏必须显式通知：换语言只改绘制期现取的文案，数据/槽位/FORCE 三判据全假，
+        // 裸 `refresh_async` 会被判「无需重绘」。统一入口见 `notify_render_params_changed`。
+        crate::taskbar_widget::notify_render_params_changed();
+        let _ = app.emit("locale-changed", next.as_str());
+    }
     let _ = app.emit("config-changed", config_snapshot);
     if retention_changed {
         process::clean_old_logs();
@@ -447,7 +506,10 @@ fn is_allowed_open_url(url: &str) -> bool {
 pub async fn open_url(url: String) -> Result<(), String> {
     if !is_allowed_open_url(&url) {
         standard_log!("[cmd] open_url 拒绝非白名单协议: {}", url);
-        return Err(format!("不允许的链接协议: {}", url));
+        return Err(crate::i18n::tf(
+            "error.command.url-blocked",
+            &[("detail", &url)],
+        ));
     }
     run_blocking(move || process::shell_open(&url, None)).await?
 }
@@ -480,6 +542,18 @@ pub fn set_device_info(
         conn_kind
     );
     config::with_config_mut(|c| {
+        // ✓ 三枚返回值只表示「覆盖表这次有没有变」，丢弃它属 AGENTS 三类语义里的「不可上报」。
+        // ✗ 不得归成「无状态后果」：覆盖没生效**是**有状态后果（弹窗重读后显示未覆盖的样子），
+        //   只是命令层没有可返回的错误，丢弃 bool 并不是造成它的原因。
+        // 依据：真正的丢失发生在更早的早退——`config::apply_kind_entry` 开头
+        //   `key.is_empty() || !is_known_kind(..)` 即返回（拿不到身份键的设备无处可写），
+        //   该分支返回的是 `table.remove(key).is_some()`——报的是「清没清掉脏值」，
+        //   与「覆盖生没生效」不是同一件事，所以调用点拿到什么都不改变可观察行为；落盘侧
+        //   `with_config_mut` 在**配置锁内**就调 `finalize_before_persist` 生成快照
+        //   （`toml::to_string_pretty(..).ok()`），出锁后才 `enqueue_persist`，
+        //   两条路都不读那三枚 bool（入队还只在序列化成功时发生）。
+        // 位置：bool 的唯一消费者是 `config.rs` 里钉幂等性的那几个单测；
+        //   身份键缺口在 `wmi_query.rs` 电池行的 `device_key: None`（另案修）。
         config::apply_device_rename(c, &original, &new_name);
         config::apply_device_type(c, &device_key, &device_type);
         config::apply_conn_kind(c, &device_key, &conn_kind);
@@ -618,7 +692,10 @@ const TRAY_DEVICE_LIMIT: usize = 4;
 fn try_toggle_tray_device(c: &mut Config, name: &str) -> Result<(), String> {
     let already_added = c.tray_devices.iter().any(|v| v == name);
     if !already_added && c.tray_devices.len() >= TRAY_DEVICE_LIMIT {
-        return Err(format!("托盘最多添加 {} 个设备", TRAY_DEVICE_LIMIT));
+        return Err(crate::i18n::tf(
+            "error.command.tray-limit",
+            &[("limit", &TRAY_DEVICE_LIMIT.to_string())],
+        ));
     }
     toggle_vec_item(&mut c.tray_devices, name);
     Ok(())
@@ -704,7 +781,7 @@ fn try_toggle_pinned_taskbar_device(
     // 空键会变成「永不命中的幽灵条目」：显示侧匹配不上任何设备，前端却会为它渲染
     // 一行永久置灰的占位，用户既看不出它是什么、也只能原样再切一次才删得掉。
     if key.trim().is_empty() {
-        return Err("固定的设备缺少身份键".to_string());
+        return Err(crate::i18n::t("error.command.pin-no-key"));
     }
 
     // 先按**显示侧同一判据**删净命中项；删到了就说明本次语义是「取消固定」。
@@ -717,7 +794,10 @@ fn try_toggle_pinned_taskbar_device(
 
     // 走到这里 ⇒ 本次是「新增」。已达上限时**不得写入**（否则上限形同虚设）。
     if c.pinned_taskbar_devices.len() >= PINNED_TASKBAR_LIMIT {
-        return Err(format!("任务栏最多固定 {} 个设备", PINNED_TASKBAR_LIMIT));
+        return Err(crate::i18n::tf(
+            "error.command.taskbar-limit",
+            &[("limit", &PINNED_TASKBAR_LIMIT.to_string())],
+        ));
     }
     c.pinned_taskbar_devices.push(config::PinnedDevice {
         key: key.to_string(),
@@ -943,8 +1023,11 @@ pub async fn toggle_taskbar_device_pin(
     let (key_opt, fallback) = resolved?;
     let Some(key) = key_opt else {
         // ⚠ 找不到 = 这台设备此刻不在枚举结果里（刚拔掉/刚断开）。
-        //   **不静默成功**：否则前端会把菜单项翻成「已钉」而实际没钉。
-        return Err(format!("未找到设备：{log_name}"));
+        // ✗ **不静默成功**：否则前端会把菜单项翻成「已钉」而实际没钉。
+        return Err(crate::i18n::tf(
+            "error.command.device-not-found",
+            &[("name", &log_name)],
+        ));
     };
 
     let key_for_log = key.clone();
@@ -1118,8 +1201,15 @@ pub async fn open_log_dir() -> Result<(), String> {
         // 目录建不出来时，随后的 `shell_open` 只会返回一个语焉不详的
         // `ShellExecuteW` 错误码（`≤ 32` 即失败），无法归因。这里先把真正的原因报出去
         // （该失败会让「目录状态与用户点击不一致」，不得静默）。
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("无法创建日志目录 {}：{}", dir.display(), e))?;
+        std::fs::create_dir_all(&dir).map_err(|e| {
+            crate::i18n::tf(
+                "error.command.log-dir",
+                &[
+                    ("dir", &dir.display().to_string()),
+                    ("detail", &e.to_string()),
+                ],
+            )
+        })?;
         process::shell_open(&dir.to_string_lossy(), None)
     })
     .await?
@@ -1132,7 +1222,7 @@ pub async fn check_for_update(
 ) -> Result<crate::update::UpdateStatus, String> {
     let current_version = app.package_info().version.to_string();
     let _ = crate::update::check_and_store("", current_version, include_prerelease).await;
-    crate::update::get_last_status().ok_or_else(|| "状态未存储".to_string())
+    crate::update::get_last_status().ok_or_else(|| crate::i18n::t("error.command.no-status"))
 }
 
 #[tauri::command]
@@ -1191,6 +1281,10 @@ pub fn set_hotkey_config(
                                          // 若按「已占用」拒绝，用户重新选中同一个键就会失败。
             let same_as_prev = prev_sc.as_ref() == Some(&sc);
             if !same_as_prev && app.global_shortcut().is_registered(sc) {
+                // ✗ 本函数与 `set_device_shortcut` 的「已被占用 / 已被其他程序占用」两条
+                // 串不得迁入语言包：前端 `describeShortcutError` 按中文子串路由提示语
+                // （`includes("已被占用")` / `includes("被其他程序占用")`），换成英文
+                // 会让占用被误报成「暂不支持该快捷键」。改这些串前先改前端的分类口径。
                 return Err("快捷键已被占用".to_string()); // 被占用：状态零变化
             }
             Some(sc)

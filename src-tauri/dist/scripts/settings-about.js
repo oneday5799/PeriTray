@@ -1,6 +1,6 @@
 /* settings-about.js — 设置页·关于 tab：版本按钮触发更新检测/infobar 与链接交互
- * 加载序 7/8 · 提供：initAboutTab()
- * 依赖：common.js(invoke) /
+ * 加载序 8/9 · 提供：initAboutTab()
+ * 依赖：common.js(invoke) / i18n.js(tf) /
  *       settings.js(runUpdateCheck/hideUpdateErrorFlyout/renderUpdateInfobar/createExpandableCard) */
 function initAboutTab() {
   const card = document.getElementById("about-info-card");
@@ -16,7 +16,7 @@ function initAboutTab() {
 
   const versionBtn = document.getElementById("about-version-btn");
   if (versionBtn) {
-    // #28 版本号加载完成前禁用检测按钮，防止静态占位文案被误当作真实版本号用于更新比对
+    // 版本号加载完成前禁用检测按钮，防止静态占位文案被误当作真实版本号用于更新比对
     versionBtn.disabled = true;
     versionBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -24,7 +24,7 @@ function initAboutTab() {
     });
     // 静态文案仅作首帧占位，加载后以真实包版本覆盖（版本号唯一事实来源是 tauri.conf.json）
     invoke("get_app_version").then((v) => {
-      versionBtn.textContent = `版本 v${v}`;
+      versionBtn.textContent = tf("settings.about.version", { version: v });
       versionBtn.disabled = false;
     }).catch(() => {
       versionBtn.disabled = false;

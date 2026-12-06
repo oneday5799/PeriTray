@@ -17,6 +17,7 @@ mod dedup;
 mod device;
 mod device_data;
 mod device_identity;
+mod i18n;
 #[cfg(target_os = "windows")]
 mod media_activate;
 mod popup;
@@ -224,7 +225,7 @@ fn write_panic_sync(msg: &str, location: &str, thread: Option<&str>) {
 
 fn show_error_box(msg: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
-    let title = crate::process::to_wide("外设监控 - 启动失败");
+    let title = crate::process::to_wide(&i18n::t("dialog.startup-failed.title"));
     let message = crate::process::to_wide(msg);
     unsafe {
         MessageBoxW(
@@ -446,7 +447,7 @@ fn spawn_taskbar_widget_dev(app: &tauri::AppHandle) {
         let report = crate::taskbar_widget::spawn_widget();
         let verdict = if report.ok() { "OK" } else { "FAILED" };
         crate::process::append_log(&format!(
-            "[widget] 里程碑 2 挂载结果: {} (hwnd={:#x} reparent_err={} parent={:#x} taskbar={:#x})",
+            "[widget] 挂载结果: {} (hwnd={:#x} reparent_err={} parent={:#x} taskbar={:#x})",
             verdict, report.hwnd, report.reparent_err, report.parent, report.taskbar
         ));
 
@@ -500,6 +501,10 @@ fn spawn_taskbar_widget_dev(app: &tauri::AppHandle) {
 ///   —— 排查「哪台设备读不出数据」时，知道是**哪一台**才有意义。
 #[cfg(target_os = "windows")]
 fn format_item_debug(it: &crate::taskbar_widget::WidgetItem) -> String {
+    // ⚠ 下面 8 条中文字面量全是日志文本：唯一调用点包在一行 `append_log` 里，但判据 6 的行窗口只
+    //   回看字面量的前两行，看不到定义之外的调用点 ⇒ 它们被计入 `tools/i18n-debt.txt` 的
+    //   `src-tauri/src/main.rs`，属已核实的假阳性而非漏翻。
+    // ✗ 不得靠把这里的串改成英文（或搬进语言包）来「清零预算」：日志口径是中文且不本地化。
     // 图标类别用短标签，便于和屏幕上的图标对照
     let icon = match it.icon {
         crate::device_identity::AudioKind::Pointer => "默认/鼠标",
@@ -574,12 +579,15 @@ fn spawn_startup_update_check(app: &tauri::AppHandle) {
                         let ico_path = crate::windows::resolve_toast_icon();
                         let app = app_handle.clone();
                         let toast_text = if status == "storeUpdate" {
-                            "Microsoft Store 有新版本可用".to_string()
+                            i18n::t("notify.update.store-text")
                         } else {
-                            format!("发现新版本 v{}，点击查看详情", info.latest_version)
+                            i18n::tf(
+                                "notify.update.text",
+                                &[("version", info.latest_version.as_str())],
+                            )
                         };
                         let toast = crate::windows::build_toast(
-                            "发现新版本",
+                            &i18n::t("notify.update.title"),
                             &toast_text,
                             ico_path.as_deref(),
                         )
@@ -798,8 +806,19 @@ fn main() {
         wait_process_exit(old_pid, 3000);
     }
 
+    // ✓ 先预热系统语言缓存再碰配置：`normalize_config` 在 CONFIG 锁内调
+    //   `default_language()`，缓存若未热，首个调用者就在锁内做 FFI（架构纪律 1）。
+    i18n::system_default();
+
     // 先初始化配置（panic hook 和日志都依赖配置）
     config::init_config();
+
+    // ✓ 界面语言必须在 setup_tray 之前注入：托盘菜单文案在 setup 里读 `i18n::current()`。
+    // ⚠ 加载路径已把非法值归一化掉，`unwrap_or_else` 分支是不可达兜底。
+    i18n::set(
+        config::with_config(|c| i18n::Locale::parse(&c.language))
+            .unwrap_or_else(i18n::system_default),
+    );
 
     if let Some(old_pid) = watchdog_restart {
         standard_log!("[watchdog] restart mode, waited old pid={} exit", old_pid);
@@ -891,6 +910,7 @@ fn main() {
             commands::get_pinned_taskbar_list,
             commands::toggle_taskbar_device_pin,
             commands::get_config,
+            commands::get_locale_pack,
             commands::get_taskbar_orientation,
             commands::get_config_load_error,
             commands::get_shortcut_register_failed,
@@ -1008,7 +1028,10 @@ fn main() {
     let app = match builder.build(tauri::generate_context!()) {
         Ok(app) => app,
         Err(e) => {
-            show_error_box(&format!("应用初始化失败：\n{}", e));
+            show_error_box(&i18n::tf(
+                "dialog.init-failed.text",
+                &[("msg", &e.to_string())],
+            ));
             // 日志已改为独立写线程、配置落盘已改为写线程，
             // 退出前须等两个队列都排空，否则启动期日志与刚写入的设置会丢
             crate::process::flush_log();
@@ -1162,7 +1185,7 @@ mod tests {
         assert!(PanicSite::Main.shows_dialog());
         assert!(
             !PanicSite::Background.shows_dialog(),
-            "后台线程弹模态框会永久阻塞栈展开（B12 根因）"
+            "后台线程弹模态框会永久阻塞栈展开"
         );
     }
 
@@ -1268,7 +1291,7 @@ mod tests {
         let flag = unwound.clone();
         let joined = std::thread::spawn(move || {
             let _guard = DropFlag(flag);
-            panic!("B12 注入：后台线程 panic");
+            panic!("注入：后台线程 panic");
         })
         .join();
         panic::set_hook(prev);

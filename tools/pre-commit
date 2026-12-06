@@ -1,10 +1,22 @@
 #!/bin/sh
 node tools/check.mjs || exit 1
 
+# 语言包一致性与「UI 不硬编码中文」棘轮
+# 触发路径含闸门自身：只改判定逻辑的提交若不在本地复跑，就会带着「CI 红、本地绿」落地。
+if git diff --cached --name-only -- src-tauri/locales src-tauri/dist src-tauri/src tools/i18n-debt.txt tools/check-i18n.mjs | grep -q .; then
+  node tools/check-i18n.mjs || exit 1
+fi
+
 # 承重注释不变量（见 AGENTS.md「代码与注释风格」→ 注释体例）
-# ⚠ 只在 Rust / tools 的**注释**有暂存改动时才跑：注释体例改动不该被
-#    前端文件的提交卡住，反之亦然；而每次都跑会让纯文档提交平白多花一次全仓扫描。
-if git diff --cached --name-only -- src-tauri/src tools | grep -q .; then
+# ✓ 触发路径必须含 `src-tauri/dist`：符号体检（断言⑤）管的就是 dist 的 `.js`/`.html`
+#    注释，漏列它 ⇒ 纯前端提交一次都不跑这道闸，dist 的覆盖形同虚设（改前实测：
+#    dist 里注入一枚白名单外符号，钩子 exit=0，同一条闸门手动跑 exit=1）。
+# 依据：耗时基线的唯一口径在 AGENTS「提交自动闸门」（本闸在其中），此处不另记数字——
+#   同一台机器不同会话的实测值本身就不同，写在这里等于造第二个源。
+# 位置：「扫哪些文件」的唯一实现点是 check-comment-invariants.mjs 的五个文件集常量
+#    （REGISTRY_DIRS / REGISTRY_EXTS / SYMBOL_DIRS / SYMBOL_EXTS / SYMBOL_FILES），
+#    本处只决定「跑不跑」，不决定「跑什么」。
+if git diff --cached --name-only -- src-tauri/src src-tauri/dist tools | grep -q .; then
   node tools/check-comment-invariants.mjs || exit 1
 fi
 

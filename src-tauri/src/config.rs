@@ -482,6 +482,12 @@ pub struct Config {
     pub shortcut_switch_notify: bool,
     #[serde(default = "default_theme_mode")]
     pub theme_mode: String,
+    /// 界面语言：`i18n::locale_codes()` 之一。
+    ///
+    /// ⚠ 具名 helper：真实默认值来自**系统区域**而不是常量，
+    ///   裸 `#[serde(default)]` 会得到空串 ⇒ 回落链把整个界面渲染成 key。
+    #[serde(default = "default_language")]
+    pub language: String,
     #[serde(default = "default_window_material")]
     pub window_material: String,
     #[serde(default)]
@@ -515,6 +521,12 @@ fn default_popup_size() -> String {
 fn default_theme_mode() -> String {
     "follow_system".to_string()
 }
+/// `language` 的 serde 默认值：系统区域判定，走 `i18n::system_default()`
+/// 的进程内缓存（解析一次、锁内纯读）。首启解析成具体值后即落盘，
+/// 此后系统语言变化不再影响应用（✗ 不做「跟随系统」动态档）。
+fn default_language() -> String {
+    crate::i18n::system_default().as_str().to_string()
+}
 fn default_window_material() -> String {
     "default".to_string()
 }
@@ -536,6 +548,9 @@ const VALID_LOG_LEVELS: &[&str] = &["off", "standard", "verbose"];
 const VALID_POPUP_TABS: &[&str] = &["devices", "volume"];
 const VALID_POPUP_SIZES: &[&str] = &["small", "default", "large"];
 const VALID_THEME_MODES: &[&str] = &["follow_system", "light", "dark"];
+/// ✓ 由 `i18n::locale_codes()` 派生（const 同源）。
+/// ✗ 手写第二份清单必漂。
+const VALID_LANGUAGES: [&str; 2] = crate::i18n::locale_codes();
 // ✗ 必须覆盖前端材质下拉的全部 `data-value`（settings.html win-combo-item 四项）；
 //   漏项不会报错，而是每次写入都被归一化静默回退成 default ⇒ 该档位永远存不住。
 const VALID_WINDOW_MATERIALS: &[&str] = &["default", "recommended", "acrylic", "mica"];
@@ -638,7 +653,7 @@ fn backfill_device_name_keys(config: &mut Config) -> bool {
 fn fold_pinned_alias_into_device_names(config: &mut Config) -> bool {
     // 先收集再改：`device_names` 的插入与 `alias` 的清空都会改变被遍历的结构。
     //
-    // ✓ **折叠后必须清掉 `alias` 本身**（P0，用户 评审定案）：
+    // ✓ **折叠后必须清掉 `alias` 本身**：
     //   `resolved_display_name` 的第 1 级是 `pin.alias`、**优先于** `device_names`。
     //   若只折进全局表却留着 alias，用户日后全局改名为 Y 时：
     //   任务栏仍显示 alias「X」、其余各处显示 Y ⇒ **刚修掉的不一致原样复发**，
@@ -708,7 +723,7 @@ fn fold_pinned_alias_into_device_names(config: &mut Config) -> bool {
 /// 才能 `emit`，直接单测代价高；而这段归并逻辑恰恰**必须**被单测钉住（它是静默失效的来源）。
 /// 抽成纯函数后既可直接测，也与本仓 `normalize_config` 的既有风格一致。
 pub fn apply_device_rename(config: &mut Config, original: &str, new_name: &str) -> bool {
-    // ✓ **后端也要 trim**（P4）：前端 `showDeviceInfoDialog` 虽有 `input.value.trim()`，
+    // ✓ **后端也要 trim**：前端 `showDeviceInfoDialog` 虽有 `input.value.trim()`，
     //   但命令是公开入口，直接调用可存进 `"  "` ⇒ 各表面的 `if (custom)` 判空
     //   失败、静默回落原名，表现为「改名没生效」且无处可查。
     let new_name = new_name.trim();
@@ -931,7 +946,7 @@ pub fn resolve_device_name_in(
     // ✗ 为什么必须有：前两级只看 `core_name(raw)` 与 `raw` 两个**确定的**键。
     //   当「短名键是空白、长形态键有值」时（手改配置 / 历史条目），
     //   音量页走长形态能取到别名、设备页走短名却只能回落原名
-    //   ⇒ **同一设备两套名字**，正是本轮一直在消灭的那类不一致。
+    //   ⇒ **同一设备两套名字**，正是设备名解析单一口径要消灭的那类不一致。
     //
     // ⚠ 多个同源键同时有效时按**键名排序**取第一个：`HashMap` 迭代顺序不确定，
     //   不排序就会「同一个配置每次启动显示的名字可能不同」。
@@ -998,7 +1013,9 @@ pub fn migrate_taskbar_drag(text: &str, c: &mut Config) -> bool {
 /// **为什么是「归一化」而不是「报错」**：这些值来自用户可直接编辑的 `config.toml`。
 /// 报错会让一个字段牵连整份配置（那条不可逆路径），归一化则只影响该字段本身。
 ///
-/// 纯函数：不读全局状态、不持锁、不做 I/O ⇒ 可被加载路径与写入路径复用，也便于单测。
+/// 内存归一函数：不持锁、不做 I/O ⇒ 可被加载路径与写入路径复用，也便于单测。
+/// ⚠ 「不读全局状态」对 `language` 一条是例外：`default_language()` 读的是
+///   `i18n` 的进程内 `OnceLock` 缓存（纯内存读，不在锁内做 FFI）。
 /// 返回 `true` 表示至少有一个字段被替换。
 fn normalize_config(config: &mut Config) -> bool {
     let mut changed = false;
@@ -1007,6 +1024,9 @@ fn normalize_config(config: &mut Config) -> bool {
     changed |= normalize_choice(&mut config.default_popup_tab, VALID_POPUP_TABS, "devices");
     changed |= normalize_choice(&mut config.popup_size, VALID_POPUP_SIZES, "default");
     changed |= normalize_choice(&mut config.theme_mode, VALID_THEME_MODES, "follow_system");
+    // ⚠ 回落对象是 default_language()（系统区域）而不是常量 "zh-CN"：
+    //   非法值用户应与首启用户拿同一默认。
+    changed |= normalize_choice(&mut config.language, &VALID_LANGUAGES, &default_language());
     changed |= normalize_choice(
         &mut config.window_material,
         VALID_WINDOW_MATERIALS,
@@ -1097,6 +1117,7 @@ impl Default for Config {
             enable_device_shortcut_cycle: false,
             shortcut_switch_notify: false,
             theme_mode: default_theme_mode(),
+            language: default_language(),
             window_material: default_window_material(),
             low_battery_notify: false,
             low_battery_devices: vec![],
@@ -1174,20 +1195,54 @@ fn config_path() -> std::path::PathBuf {
     crate::process::writable_root().join("config.toml")
 }
 
-/// 启动时配置解析失败的原因（含备份路径）。只在 `init_config` 写入一次，供前端提示。
-/// 非清除式：popup 与 settings 两个窗口都会读，读到的是同一条信息。
-static CONFIG_LOAD_ERROR: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+/// 启动时配置解析失败的**状态**（只存数据，不存成品文案）。只在 `init_config`
+/// 写入一次，供前端提示。非清除式：popup 与 settings 两个窗口都会读，读到的是同一条信息。
+///
+/// ✓ 成品句必须留到 `get_load_error` 调用时按语言包现拼，✗ 不得把拼好的句子存进本静态。
+///   依据：`init_config` 跑在 `i18n::set` **之前**（主流程要先拿到配置里的语言值才能定
+///   语言，见 `main.rs` 的 `i18n::set` 调用序），置值时刻 `current()` 还是编译期默认
+///   en-US ⇒ 存成品句会让中文系统的「配置损坏」提示定格成英文。
+///   位置：文案的唯一拼装点在 `get_load_error`，日志侧就地拼（见 `init_config` 末段）。
+static CONFIG_LOAD_ERROR: OnceLock<Mutex<Option<LoadFailed>>> = OnceLock::new();
 
-fn set_load_error(msg: String) {
-    let slot = CONFIG_LOAD_ERROR.get_or_init(|| Mutex::new(None));
-    *crate::state::lock_unpoisoned(slot) = Some(msg);
+/// 解析失败的两类结局。**两条出口的严重性不同**（可手工恢复 / 不可恢复）⇒ 用类型区分，
+/// ✗ 不得塌缩回单一 `Option<String>`（成品句一旦进静态就得在语言未定时渲染）。
+#[derive(Clone)]
+enum LoadFailed {
+    /// 磁盘原文已另存为该路径（不可逆路径留下了唯一的救生索）
+    BackedUp(std::path::PathBuf),
+    /// 备份也失败——后续任意一次写入都会用默认值覆盖原文
+    BackupFailed,
 }
 
-/// 供前端查询的「启动期配置错误」。`None` 表示本次启动读取正常。
-pub fn get_load_error() -> Option<String> {
+fn set_load_error(rec: LoadFailed) {
+    let slot = CONFIG_LOAD_ERROR.get_or_init(|| Mutex::new(None));
+    *crate::state::lock_unpoisoned(slot) = Some(rec);
+}
+
+/// 日志侧只读访问：返回原始状态、不渲染文案（日志不本地化，文案口径见 `get_load_error`）。
+fn load_error_state() -> Option<LoadFailed> {
     CONFIG_LOAD_ERROR
         .get()
         .and_then(|slot| crate::state::lock_unpoisoned(slot).clone())
+}
+
+/// 供前端查询的「启动期配置错误」。`None` 表示本次启动读取正常。
+/// ✓ 句子在**本函数被调用时**才按 `i18n::t` 拼装——命令到达前端时启动链已置好语言；
+///   ✗ 不得把成品句改存回静态（依据与位置见 `CONFIG_LOAD_ERROR` 注释）。
+pub fn get_load_error() -> Option<String> {
+    let rec = load_error_state()?;
+    let hint = match &rec {
+        LoadFailed::BackedUp(path) => {
+            let path = path.display().to_string();
+            crate::i18n::tf("error.config.backed-up", &[("path", &path)])
+        }
+        LoadFailed::BackupFailed => crate::i18n::t("error.config.backup-failed"),
+    };
+    Some(crate::i18n::tf(
+        "error.config.load-failed",
+        &[("hint", &hint)],
+    ))
 }
 
 /// 解析失败时把磁盘原文另存为 `config.toml.bak`。
@@ -1242,14 +1297,13 @@ pub fn init_config() {
                     // 解析失败：**先备份磁盘原文，再回退默认值**——默认值一旦被后续
                     // 写入落盘，原始配置就永久消失（唯一不可逆路径）。
                     let bak = backup_broken_config(&path);
-                    let hint = match &bak {
-                        Some(p) => format!("原配置已备份为 {}，可据此手工恢复", p.display()),
-                        None => "原配置备份失败，请先手工复制 config.toml 再改设置".to_string(),
-                    };
                     // stderr 直出：日志门控依赖本文件解析成功，失败时必须可见
-                    eprintln!("[config] parse error: {}（{}）", e, hint);
-                    standard_log!("[config] parse error: {}（{}）", e, hint);
-                    set_load_error(format!("配置文件解析失败，已恢复默认设置。{}", hint));
+                    eprintln!("[config] parse error: {}", e);
+                    standard_log!("[config] parse error: {}", e);
+                    set_load_error(match bak {
+                        Some(p) => LoadFailed::BackedUp(p),
+                        None => LoadFailed::BackupFailed,
+                    });
                     Config::default()
                 }
             },
@@ -1314,9 +1368,20 @@ pub fn init_config() {
     // 安装版没有控制台，上面那句 `eprintln!` 也无处可见。若不强制打开，
     // 「配置为什么坏了」将没有任何可查的证据（只剩前端一条提示）。
     // 注意：仅本次运行生效，不写盘、不改用户配置。
-    if let Some(err) = get_load_error() {
+    // ✓ 日志侧按存储状态就地拼中文，✗ 不得复用 `get_load_error` 的成品句——此刻
+    //   语言尚未落定（`i18n::set` 还在主流程后面），而日志文案保持中文、不本地化。
+    //   位置：UI 文案唯一拼装点在 `get_load_error`，两侧共用同一份 `LoadFailed` 状态。
+    if let Some(rec) = load_error_state() {
         LOG_LEVEL.store(1, Ordering::Relaxed);
-        standard_log!("[config] {}", err);
+        match rec {
+            LoadFailed::BackedUp(p) => standard_log!(
+                "[config] 配置文件解析失败，已恢复默认设置（原配置已备份为 {}）",
+                p.display()
+            ),
+            LoadFailed::BackupFailed => {
+                standard_log!("[config] 配置文件解析失败，已恢复默认设置（原配置备份失败）")
+            }
+        }
     }
     // 初始化脏检查缓存：读取磁盘文件内容作为基准
     if let Ok(content) = std::fs::read_to_string(config_path()) {
@@ -1496,7 +1561,7 @@ fn persist_now(job: &PersistJob) {
         return;
     }
 
-    // #23 脏检查：内容未变化时跳过写盘（减少高频配置操作的 I/O）
+    // 脏检查：内容未变化时跳过写盘（减少高频配置操作的 I/O）
     //
     // ⚠ 守卫必须收在块内，不能提升到函数作用域：本函数末尾（写盘成功后）
     // 还要**再取一次同一把锁**，Mutex 不可重入 ⇒ 同线程重复加锁 = 直接死锁。
@@ -1594,6 +1659,7 @@ macro_rules! for_each_config_field {
             enable_device_shortcut_cycle,
             shortcut_switch_notify,
             theme_mode,
+            language,
             window_material,
             low_battery_notify,
             low_battery_devices,
@@ -1702,7 +1768,7 @@ impl Drop for ConfigLockDepthGuard {
 
 /// 只读访问配置。
 ///
-/// **锁纪律（P0 死锁防护，勿破坏）**：闭包内**只允许纯内存操作**（读字段、clone、算术）。
+/// **锁纪律（死锁防护，勿破坏）**：闭包内**只允许纯内存操作**（读字段、clone、算术）。
 /// 禁止在闭包内调用任何「向主线程分发并同步等待」的 API，典型为：
 /// Tauri 菜单（`MenuItem::with_id` / `Submenu::append` / `set_text` / `set_menu` /
 /// `set_icon` / `set_tooltip`）、窗口 getter（`is_visible` / `hwnd` / `show`）、
@@ -1744,7 +1810,7 @@ fn finalize_before_persist(config: &mut Config) -> (bool, Option<String>) {
 
 /// 可变访问配置（改内存 + 归一化 + 同步日志缓存 + 序列化快照，落盘交给写线程）。
 ///
-/// **锁纪律（P0 死锁防护，勿破坏）**：同 [`with_config`]——闭包内只允许纯内存操作，
+/// **锁纪律（死锁防护，勿破坏）**：同 [`with_config`]——闭包内只允许纯内存操作，
 /// 严禁调用任何会向主线程分发并同步等待的 Tauri API、COM/WMI 查询或文件 I/O。
 pub fn with_config_mut<F, R>(f: F) -> R
 where
@@ -1876,14 +1942,14 @@ mod tests {
     /// 这里复现的是**同一判据**（`config_lock_held()` 是两处唯一的公共依赖），
     /// 不是复制实现：包装体里也只有 `debug_assert!(!config_lock_held(), …)`。
     #[test]
-    #[should_panic(expected = "P0-4")]
+    #[should_panic(expected = "持配置锁时调用菜单 API")]
     fn menu_style_assertion_panics_inside_config_lock() {
         ensure_config_ready();
 
         with_config(|_| {
             debug_assert!(
                 !config_lock_held(),
-                "P0-4：持配置锁时调用菜单 API，会与主线程构成 AB/BA 永久死锁"
+                "持配置锁时调用菜单 API，会与主线程构成 AB/BA 永久死锁"
             );
         });
     }
@@ -2060,6 +2126,65 @@ mod tests {
         assert_eq!(cfg.popup_size, "default", "非法尺寸档位应回退默认值");
         assert_eq!(cfg.log_level, "verbose", "合法字段不得被改动");
         assert!(cfg.auto_start, "合法字段不得被改动");
+    }
+
+    /// `language` 的归一化必须接进加载路径，且回落对象是**系统区域默认**
+    /// 而不是写死 `"zh-CN"`（本机中文系统下两者同值，判据钉在「非法值不得留存」
+    /// 与「与 `default_language()` 同源」这两条可机械复核的事实上）。
+    ///
+    /// 可证伪：删掉 `normalize_config` 里的 language 行 ⇒ `fr-FR` 原样留在内存，转红。
+    #[test]
+    fn load_path_normalizes_invalid_language() {
+        let (cfg, normalized) =
+            parse_config_text("language = \"fr-FR\"\n").expect("非法语言值不得让整份配置解析失败");
+        assert!(normalized, "非法语言值应触发归一化");
+        assert_eq!(
+            cfg.language,
+            super::default_language(),
+            "非法语言必须回落到系统区域默认值"
+        );
+
+        // 合法值不得被改动
+        let (kept, normalized) =
+            parse_config_text("language = \"en-US\"\n").expect("合法语言值必须能解析");
+        assert_eq!(kept.language, "en-US");
+        assert!(!normalized, "合法语言值不得报告归一化");
+    }
+
+    /// serde 默认值必须**接线**到缓存入口 `system_default()`：两处各调一次系统解析
+    /// 就会漂移，绕开 `OnceLock` 还把 FFI 带进持锁路径（架构纪律 1）。
+    /// ✓ 判据：`default_language` 函数体必须引用 `system_default`、不得直调
+    ///   `resolve_system`——两侧同算的值比对对「换了调用对象」完全失明
+    ///   （都调 `resolve_system` 时返回值仍相等、用例照绿），故用 `include_str!`
+    ///   钉调用点文本，再断言**接线**（`Config::default().language` == `default_language()`
+    ///   且可被 `Locale::parse` 解析）。
+    /// ⚠ 「解析只发生一次」仍由 `OnceLock` 结构保证（i18n.rs 的 `system_default` 注），
+    ///   本用例不为此加生产插桩。
+    #[test]
+    fn default_language_wires_the_cached_entry() {
+        const SRC: &str = include_str!("config.rs");
+        let body = SRC
+            .split_once("fn default_language() -> String {")
+            .and_then(|(_, rest)| rest.split_once('}').map(|(inner, _)| inner))
+            .expect("必须能切出 default_language 的函数体");
+        assert!(
+            body.contains("system_default("),
+            "default_language 必须接线到带缓存的 system_default"
+        );
+        assert!(
+            !body.contains("resolve_system("),
+            "default_language 不得直调无缓存的 resolve_system"
+        );
+        let lang = Config::default().language;
+        assert_eq!(
+            lang,
+            super::default_language(),
+            "Config 整体默认与 serde 字段默认必须同源"
+        );
+        assert!(
+            crate::i18n::Locale::parse(&lang).is_some(),
+            "默认值必须是可解析的语言码: {lang}"
+        );
     }
 
     /// **写入路径**必须「先归一化、后序列化」。
@@ -2471,7 +2596,7 @@ mod tests {
         assert_eq!(
             current.device_names.get("VID_1").map(String::as_str),
             Some("我的鼠标"),
-            "并发的改名不能被整份覆盖抹掉（P1-11 的原始症状）"
+            "并发的改名不能被整份覆盖抹掉"
         );
     }
 
@@ -2736,7 +2861,7 @@ pinned_taskbar_devices = [{ key = \"c:abc\" }]
     /// 与日志队列用例同构。
     #[test]
     fn persist_queue_contract_never_loses_a_job() {
-        let marker = format!("# B11 队列契约 {}\n", std::process::id());
+        let marker = format!("# 队列契约 {}\n", std::process::id());
         for i in 0..200 {
             enqueue_persist(format!("{marker}{i}\n"));
         }
@@ -3155,7 +3280,7 @@ pinned_taskbar_devices = [{ key = \"c:abc\" }]
             cfg.device_names
         );
 
-        // ① 已有全局条目 ⇒ alias 仍要清：留着它会让任务栏继续显示旧名（P0）
+        // ① 已有全局条目 ⇒ alias 仍要清：留着它会让任务栏继续显示旧名
         assert_eq!(
             cfg.pinned_taskbar_devices[0].alias, None,
             "alias 必须退休，否则它作为更高优先级把任务栏拉回旧名"
@@ -3172,7 +3297,7 @@ pinned_taskbar_devices = [{ key = \"c:abc\" }]
         );
     }
 
-    /// ✓ P0 的核心防线：`pin.alias` 折叠后必须清空。
+    /// ✓ 核心防线：`pin.alias` 折叠后必须清空。
     ///
     /// ✗ 可证伪：去掉 `to_clear` 那段（只折进 `device_names`、保留 alias），
     ///   本测试转红 —— 届时用户全局改名后任务栏显示旧 alias、别处显示新名。

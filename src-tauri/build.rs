@@ -12,7 +12,7 @@
 /// ⚠ `app_manifest(..)` 是**整份替换**而非合并 ⇒ `app.manifest` 里已**逐字保留**
 ///    默认清单的 Common-Controls v6 `dependency`（否则 Tauri 对话框类 API 会失效）。
 ///
-/// ✗ **`app.manifest` 绝对不能带 XML 声明（`<?xml ... ?>`）与注释**（2026-09-24 实测）：
+/// ✗ **`app.manifest` 绝对不能带 XML 声明（`<?xml ... ?>`）与注释**（真机实测）：
 ///   带上 `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` 时，
 ///   进程**根本无法启动**，`Start-Process` 报：
 ///     「应用程序无法启动，因为应用程序的并行配置不正确」

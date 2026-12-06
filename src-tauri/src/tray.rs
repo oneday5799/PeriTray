@@ -10,6 +10,7 @@ use tauri::{
 
 use crate::audio;
 use crate::config;
+use crate::i18n;
 use crate::popup;
 use crate::state::{get_devices_cache, AUTO_MENU_ITEM, AUTO_START, TRAY_POS};
 use crate::windows;
@@ -18,12 +19,12 @@ static TRAY_ICON: OnceLock<Mutex<Option<TrayIcon<tauri::Wry>>>> = OnceLock::new(
 
 // ── 主线程分发 API 的薄包装 ──────────────────────────────────
 //
-// 下面 4 个函数是**唯一**允许直接调用托盘/菜单 setter 的地方。每个包装体内断言
+// 下面 5 个函数是**唯一**允许直接调用托盘/菜单 setter 的地方。每个包装体内断言
 // 「当前线程未持有配置锁」——理由见 `config.rs` 的说明：这类 API 会**无超时地
 // 同步等主线程**，而主线程自身要取配置锁 ⇒ 持锁调用即构成 AB/BA 永久死锁
 // （整进程冻结，看门狗也救不回）。
 //
-// 为什么必须**收口**而不是让各调用点自己写断言：断言散在 4 处，新增第 5 个调用点
+// 为什么必须**收口**而不是让各调用点自己写断言：断言散在 5 处，新增第 6 个调用点
 // 时很容易忘。收口后「调用 setter」这个动作被收敛到一处——新代码要么走包装
 // （自动受保护），要么直接调 API（评审时一眼可见）。
 //
@@ -33,7 +34,7 @@ static TRAY_ICON: OnceLock<Mutex<Option<TrayIcon<tauri::Wry>>>> = OnceLock::new(
 fn apply_tooltip(tray: &TrayIcon<tauri::Wry>, tooltip: String) {
     debug_assert!(
         !config::config_lock_held(),
-        "P0-4：持配置锁时调用 TrayIcon::set_tooltip，会与主线程构成 AB/BA 永久死锁"
+        "持配置锁时调用 TrayIcon::set_tooltip，会与主线程构成 AB/BA 永久死锁"
     );
     let _ = tray.set_tooltip(Some(tooltip));
 }
@@ -41,7 +42,15 @@ fn apply_tooltip(tray: &TrayIcon<tauri::Wry>, tooltip: String) {
 fn apply_text(item: &MenuItem<tauri::Wry>, text: &str) {
     debug_assert!(
         !config::config_lock_held(),
-        "P0-4：持配置锁时调用 MenuItem::set_text，会与主线程构成 AB/BA 永久死锁"
+        "持配置锁时调用 MenuItem::set_text，会与主线程构成 AB/BA 永久死锁"
+    );
+    let _ = item.set_text(text);
+}
+
+fn apply_submenu_text(item: &Submenu<tauri::Wry>, text: &str) {
+    debug_assert!(
+        !config::config_lock_held(),
+        "持配置锁时调用 Submenu::set_text，会与主线程构成 AB/BA 永久死锁"
     );
     let _ = item.set_text(text);
 }
@@ -49,7 +58,7 @@ fn apply_text(item: &MenuItem<tauri::Wry>, text: &str) {
 fn apply_icon(tray: &TrayIcon<tauri::Wry>, icon: Image<'static>) {
     debug_assert!(
         !config::config_lock_held(),
-        "P0-4：持配置锁时调用 TrayIcon::set_icon，会与主线程构成 AB/BA 永久死锁"
+        "持配置锁时调用 TrayIcon::set_icon，会与主线程构成 AB/BA 永久死锁"
     );
     let _ = tray.set_icon(Some(icon));
 }
@@ -57,7 +66,7 @@ fn apply_icon(tray: &TrayIcon<tauri::Wry>, icon: Image<'static>) {
 fn apply_menu(tray: &TrayIcon<tauri::Wry>, menu: Menu<tauri::Wry>) {
     debug_assert!(
         !config::config_lock_held(),
-        "P0-4：持配置锁时调用 TrayIcon::set_menu，会与主线程构成 AB/BA 永久死锁"
+        "持配置锁时调用 TrayIcon::set_menu，会与主线程构成 AB/BA 永久死锁"
     );
     let _ = tray.set_menu(Some(menu));
 }
@@ -113,14 +122,14 @@ fn build_tooltip_text() -> String {
     });
 
     if lines.is_empty() {
-        "外设监控".to_string()
+        i18n::t("app.name")
     } else {
         lines.join("\n")
     }
 }
 
 /// 更新托盘 tooltip
-fn update_tooltip() {
+pub(crate) fn update_tooltip() {
     let tooltip = build_tooltip_text();
 
     // 先取句柄再释放锁：`set_tooltip` 内部同步等主线程（同 build_audio_devices_menu 注释）
@@ -408,9 +417,9 @@ fn start_theme_watcher() {
                         std::thread::spawn(update_tray_icon);
                     }
                     // ⚠ 系统主题走**独立**判据；任务栏重绘本身是异步投递，
-                    //    不阻塞这个监听线程（`notify_system_theme_changed` 只置标志 + 投递）。
+                    //    不阻塞这个监听线程（`notify_render_params_changed` 只置标志 + 投递）。
                     if theme_changed_for_taskbar(&mut sys_state) {
-                        crate::taskbar_widget::notify_system_theme_changed();
+                        crate::taskbar_widget::notify_render_params_changed();
                     }
                     registered =
                         RegNotifyChangeKeyValue(hkey, 0, REG_NOTIFY_CHANGE_LAST_SET, event, 1) == 0;
@@ -424,7 +433,7 @@ fn start_theme_watcher() {
                 // 见上：系统主题独立判据 ⇒ 通知任务栏重绘（✗ 只刷托盘图标是不够的：
                 // 任务栏要等到 hover 才会更新）。
                 if theme_changed_for_taskbar(&mut sys_state) {
-                    crate::taskbar_widget::notify_system_theme_changed();
+                    crate::taskbar_widget::notify_render_params_changed();
                 }
                 // 事件已被消费（手动重置事件 + 上轮等待返回后需重新注册）
                 registered =
@@ -443,25 +452,76 @@ pub fn init_auto_start() {
     AUTO_START.store(config::with_config(|c| c.auto_start), Ordering::Relaxed);
 }
 
+/// 顶层菜单里「文案随语言变」的项句柄（`auto_i` 不在此列——它另有
+/// `AUTO_MENU_ITEM` 这一处唯一登记，见 `update_auto_text`）。
+/// 声音子菜单条目连同取文案的键一起存，切语言时无需再回查 `WIN_SOUND_ITEMS`。
+#[derive(Clone)]
+struct MenuTexts {
+    show: MenuItem<tauri::Wry>,
+    volume: MenuItem<tauri::Wry>,
+    settings: MenuItem<tauri::Wry>,
+    about: MenuItem<tauri::Wry>,
+    exit: MenuItem<tauri::Wry>,
+    audio_devices: Submenu<tauri::Wry>,
+    win_sound: Submenu<tauri::Wry>,
+    /// 声音子菜单条目（三元组见 `WinSoundItems`）
+    win_sound_items: WinSoundItems,
+}
+
+/// 锁序登记见 `state.rs` 清单（顶层锁：锁内只 clone，调 setter 前必须释放）。
+/// ✓ 每轮 `build_full_menu` 都要覆盖它：`set_text` 只作用于当前还活着的原生菜单对象，
+///   菜单树重建后旧句柄指向已 dispose 的项，拿旧句柄改文案是静默无效。
+static MENU_TEXTS: OnceLock<Mutex<Option<MenuTexts>>> = OnceLock::new();
+
 /// 构建完整的顶层菜单
 fn build_full_menu(
     app: &tauri::AppHandle,
     audio_devices_menu: &Submenu<tauri::Wry>,
 ) -> Result<Menu<tauri::Wry>, Box<dyn std::error::Error>> {
     let auto_text = if AUTO_START.load(Ordering::Relaxed) {
-        "开机自启 ✓"
+        i18n::t("tray.auto-start.on")
     } else {
-        "开机自启"
+        i18n::t("tray.auto-start.off")
     };
-    let show_i = MenuItem::with_id(app, "show", "设备信息", true, None::<&str>)?;
-    let volume_i = MenuItem::with_id(app, "volume", "音量控制", true, None::<&str>)?;
-    let settings_i = MenuItem::with_id(app, "settings", "设置", true, None::<&str>)?;
-    let about_i = MenuItem::with_id(app, "about", "关于", true, None::<&str>)?;
+    let show_i = MenuItem::with_id(
+        app,
+        "show",
+        i18n::t("common.device-info"),
+        true,
+        None::<&str>,
+    )?;
+    let volume_i = MenuItem::with_id(
+        app,
+        "volume",
+        i18n::t("tray.volume-control"),
+        true,
+        None::<&str>,
+    )?;
+    let settings_i = MenuItem::with_id(
+        app,
+        "settings",
+        i18n::t("tray.settings"),
+        true,
+        None::<&str>,
+    )?;
+    let about_i = MenuItem::with_id(app, "about", i18n::t("tray.about"), true, None::<&str>)?;
     let auto_i = MenuItem::with_id(app, "auto_start", auto_text, true, None::<&str>)?;
-    let exit_i = MenuItem::with_id(app, "exit", "退出", true, None::<&str>)?;
-    let win_sound_menu = build_windows_sound_settings_menu(app)?;
+    let exit_i = MenuItem::with_id(app, "exit", i18n::t("tray.exit"), true, None::<&str>)?;
+    let (win_sound_menu, win_sound_items) = build_windows_sound_settings_menu(app)?;
     let slot = AUTO_MENU_ITEM.get_or_init(|| Mutex::new(None));
     *crate::state::lock_unpoisoned(slot) = Some(auto_i.clone());
+    // 存句柄只为「切语言时就地改文案」，不做任何菜单调用（`MENU_TEXTS` 的锁序见 state.rs）
+    let texts_slot = MENU_TEXTS.get_or_init(|| Mutex::new(None));
+    *crate::state::lock_unpoisoned(texts_slot) = Some(MenuTexts {
+        show: show_i.clone(),
+        volume: volume_i.clone(),
+        settings: settings_i.clone(),
+        about: about_i.clone(),
+        exit: exit_i.clone(),
+        audio_devices: audio_devices_menu.clone(),
+        win_sound: win_sound_menu.clone(),
+        win_sound_items,
+    });
 
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
@@ -508,7 +568,7 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     let _tray = TrayIconBuilder::with_id("main-tray")
         .icon(tray_icon)
-        .tooltip("外设监控")
+        .tooltip(i18n::t("app.name"))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| {
@@ -725,11 +785,44 @@ fn update_auto_text() {
         None => return,
     };
     let text = if AUTO_START.load(Ordering::Relaxed) {
-        "开机自启 ✓"
+        i18n::t("tray.auto-start.on")
     } else {
-        "开机自启"
+        i18n::t("tray.auto-start.off")
     };
-    apply_text(&item, text);
+    apply_text(&item, &text);
+}
+
+/// 语言切换后就地刷新托盘菜单文案：菜单对象是启动时建的，✗ 不重建整棵树
+/// （重建要过 COM 枚举与全量建树，属重活，只能留在子线程）。
+/// ✓ 必须在 `config::with_config` / `with_config_mut` **返回之后**调用：本函数逐个
+///   `set_text`，而 `set_text` 会无超时地同步等主线程（架构纪律 7，断言见 `apply_text`）。
+///   从主线程调也安全——`tauri-runtime-wry 2.11.4::send_user_message` 在「当前线程就是
+///   主线程」时就地执行闭包，不入队等待。
+/// ✓ 这里的文案键必须与 `build_full_menu` 建项时的键同批：只改一侧会让切换后的菜单
+///   停在旧文案或裸键名（`check-i18n.mjs` 判据 5 只兜「旧键已从语言包删掉」那一半）。
+/// ✗ 调用方没有先 `i18n::set()` 就不要调本函数：本函数读 `i18n::current()`，否则只会白刷一遍旧文案。
+pub fn rebuild_menu_texts(_app: &tauri::AppHandle) {
+    let Some(slot) = MENU_TEXTS.get() else {
+        return;
+    };
+    // 先取句柄、出作用域即释放锁，再逐条 apply_*（同 update_auto_text 的次序）
+    let texts = crate::state::lock_unpoisoned(slot).clone();
+    let Some(texts) = texts else { return };
+    apply_text(&texts.show, &i18n::t("common.device-info"));
+    apply_text(&texts.volume, &i18n::t("tray.volume-control"));
+    apply_text(&texts.settings, &i18n::t("tray.settings"));
+    apply_text(&texts.about, &i18n::t("tray.about"));
+    apply_text(&texts.exit, &i18n::t("tray.exit"));
+    apply_submenu_text(&texts.audio_devices, &i18n::t("tray.audio-devices"));
+    apply_submenu_text(&texts.win_sound, &i18n::t("tray.sound-settings"));
+    for (item, key, suffix) in &texts.win_sound_items {
+        apply_text(item, &win_sound_label(key, *suffix));
+    }
+    // ✗ 不在这里重拼自启项文案：它自带选中态对勾，唯一实现点在 update_auto_text
+    update_auto_text();
+    // ✗ 本函数不触发整棵菜单重建：只就地 set_text，重建会覆盖刚刷好的文案；
+    //   音频子菜单的动态条目（空态那条）只有整棵重建才翻新，交由
+    //   app.listen("config-changed") 里的 update_audio_devices_menu() 做
 }
 
 /// 根据默认打开页面与系统深色模式更新托盘图标
@@ -751,7 +844,7 @@ fn update_tray_icon() {
 /// **音量侧**（音频端点）的显示名：**别名优先**，否则按「简化设备名称」开关。
 ///
 /// ✓ 抽出来是因为这段判据在 `tray.rs`（音频菜单）与 `shortcut.rs`（切默认设备
-///   的热键通知）里是**逐字相同**的两份副本（P2）——副本必然漂移，
+///   的热键通知）里是**逐字相同**的两份副本——副本必然漂移，
 ///   而漂移的后果是「同一个设备在托盘菜单和热键通知里名字不同」。
 /// ⚠ 只用于**音量侧**：设备信息页/任务栏的默认名是物理设备名，不走简化。
 pub(crate) fn resolve_audio_display_name(raw_name: &str, c: &crate::config::Config) -> String {
@@ -784,7 +877,7 @@ pub(crate) fn simplify_device_name(name: &str) -> &str {
 
 /// 构建音频设备切换子菜单
 ///
-/// **锁纪律（P0 死锁防护，勿破坏）**：`config::with_config` 闭包内**只允许纯内存拷贝**。
+/// **锁纪律（死锁防护，勿破坏）**：`config::with_config` 闭包内**只允许纯内存拷贝**。
 ///
 /// Tauri 的菜单 API（`MenuItem::with_id` / `Submenu::append` / `set_menu` /
 /// `set_icon` / `set_tooltip` / `set_text` …）内部一律经 `run_item_main_thread!` 展开为
@@ -798,10 +891,16 @@ pub(crate) fn simplify_device_name(name: &str) -> &str {
 fn build_audio_devices_menu(
     app: &tauri::AppHandle,
 ) -> Result<Submenu<tauri::Wry>, Box<dyn std::error::Error>> {
-    let submenu = Submenu::with_id(app, "audio_devices", "音频设备", true)?;
+    let submenu = Submenu::with_id(app, "audio_devices", i18n::t("tray.audio-devices"), true)?;
     let devices = audio::enumerate_output_devices().unwrap_or_default();
     if devices.is_empty() {
-        let empty = MenuItem::with_id(app, "audio_dev_empty", "无音频设备", false, None::<&str>)?;
+        let empty = MenuItem::with_id(
+            app,
+            "audio_dev_empty",
+            i18n::t("tray.audio-devices.empty"),
+            false,
+            None::<&str>,
+        )?;
         submenu.append(&empty)?;
     } else {
         // 锁内：只做纯内存快照（菜单 id + 显示文案），不触碰任何 Tauri API
@@ -832,11 +931,13 @@ fn build_audio_devices_menu(
 
 /// 音频菜单重建的单飞标志 / 合并标志。
 ///
-/// 触发源有三个且都在**各自新开的线程**上：`config-changed`（一次连做
-/// 图标 + 菜单 + 设备缓存 + tooltip）、`tray-devices-changed`、
-/// `audio-devices-changed`。改造前它们各自独立重建菜单，撞车时「后写覆盖」——
-/// 较慢的那次会用稍旧的一份菜单盖掉较新的一份，且整棵菜单（含 COM 枚举）
-/// 会被重复构造。现由 [`crate::state::run_coalesced`] 收敛为「单飞 + 合并」。
+/// 触发源有三个且都在**各自新开的线程**上：托盘菜单事件选中某个音频设备
+/// （`audio_dev_*` 分支的收尾）、`config-changed`（一次连做图标 + 菜单 +
+/// 设备缓存 + tooltip）、`audio-devices-changed`。⚠ `tray-devices-changed`
+/// 只重拼 tooltip，不重建菜单，不在这三个里。改造前它们各自独立重建菜单，
+/// 撞车时「后写覆盖」——较慢的那次会用稍旧的一份菜单盖掉较新的一份，且整棵
+/// 菜单（含 COM 枚举）会被重复构造。现由 [`crate::state::run_coalesced`]
+/// 收敛为「单飞 + 合并」。
 static MENU_REBUILD_RUNNING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 static MENU_REBUILD_PENDING: std::sync::atomic::AtomicBool =
@@ -898,24 +999,55 @@ fn rebuild_audio_devices_menu_once() {
     apply_menu(&tray, menu);
 }
 
-/// 构建 Windows 声音设置子菜单
+/// 声音子菜单的条目登记：`(句柄, 文案键, 是否拼 Classic 后缀)`，三元组直接取自
+/// `WIN_SOUND_ITEMS`。
+type WinSoundItems = Vec<(MenuItem<tauri::Wry>, &'static str, bool)>;
+
+/// 声音子菜单条目表：`(菜单 id, 文案键, 是否拼 Classic 后缀)`——建菜单
+/// （`build_windows_sound_settings_menu`）与切语言改文案（`rebuild_menu_texts`）共读
+/// 这一张表，✗ 两处各摆一份文案必然漂移。
+const WIN_SOUND_ITEMS: [(&str, &str, bool); 6] = [
+    (
+        "win_sound_volume_mixer",
+        "tray.sound-settings.volume-mixer",
+        true,
+    ),
+    ("win_sound_playback", "tray.sound-settings.playback", true),
+    ("win_sound_recording", "tray.sound-settings.recording", true),
+    ("win_sound_sounds", "tray.sound-settings.sounds", true),
+    ("win_sound_settings", "tray.sound-settings", false),
+    (
+        "win_sound_app_volume",
+        "tray.sound-settings.volume-mixer",
+        false,
+    ),
+];
+
+/// 一条声音菜单文案的唯一拼法。
+/// ✓ Classic 后缀单独成键并与菜单名拼接：`win_sound_volume_mixer` 与
+///   `win_sound_app_volume` 共用 volume-mixer 键，整串两份必然跨语言漂移。
+fn win_sound_label(key: &str, with_classic_suffix: bool) -> String {
+    let base = i18n::t(key);
+    if with_classic_suffix {
+        format!("{}{}", base, i18n::t("tray.sound-settings.classic-suffix"))
+    } else {
+        base
+    }
+}
+
+/// 构建 Windows 声音设置子菜单，另返回条目句柄（`rebuild_menu_texts` 就地改文案用）。
+/// ✓ 条目与文案键只从 `WIN_SOUND_ITEMS` 取，本函数不得内联文案。
 fn build_windows_sound_settings_menu(
     app: &tauri::AppHandle,
-) -> Result<Submenu<tauri::Wry>, Box<dyn std::error::Error>> {
-    let submenu = Submenu::with_id(app, "win_sound", "声音设置", true)?;
-    let items = [
-        ("win_sound_volume_mixer", "音量合成器 (Classic)"),
-        ("win_sound_playback", "播放设备 (Classic)"),
-        ("win_sound_recording", "录制设备 (Classic)"),
-        ("win_sound_sounds", "声音 (Classic)"),
-        ("win_sound_settings", "声音设置"),
-        ("win_sound_app_volume", "音量合成器"),
-    ];
-    for (id, label) in items {
-        let item = MenuItem::with_id(app, id, label, true, None::<&str>)?;
+) -> Result<(Submenu<tauri::Wry>, WinSoundItems), Box<dyn std::error::Error>> {
+    let submenu = Submenu::with_id(app, "win_sound", i18n::t("tray.sound-settings"), true)?;
+    let mut items = Vec::with_capacity(WIN_SOUND_ITEMS.len());
+    for (id, key, suffix) in WIN_SOUND_ITEMS {
+        let item = MenuItem::with_id(app, id, win_sound_label(key, suffix), true, None::<&str>)?;
         submenu.append(&item)?;
+        items.push((item, key, suffix));
     }
-    Ok(submenu)
+    Ok((submenu, items))
 }
 
 #[cfg(test)]

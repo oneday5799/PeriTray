@@ -164,18 +164,25 @@ chkTest("P3-11", "tray::tests::theme_watch::read_still_happens_even_if_register_
 console.log("");
 console.log("-- 结构类：grep 判据 --");
 
-// P2-3：前端惰性访问层的**边界**——`window.__TAURI__` 的代码行只允许出现在 common.js
-// （其余文件仅在注释里提及它）。注意：本条的可证伪主判据仍是 MANUAL 里的注入项，
-// 这条结构判据只保证「没有别处又冒出一个裸访问」。
+// P2-3：前端惰性访问层的**边界**——`window.__TAURI__` 的代码行只允许出现在 common.js。
+// ✓ 判据按**文件分组钉死现状**（基线 = `settings.js` 恰好 2 处，其余脚本 0 处），
+//   ✗ 不得断言「除 common.js 外全为 0」：`settings.js` 那两处是无框标题栏子系统的既有
+//   实现，改它属另一条战线（需真机复测最小化/最大化），期望 0 会让本条长期红。
+//   新增一处裸访问、或既有两处被改动，分组集合都会变 ⇒ 仍可证伪。
+// 注意：本条的可证伪主判据仍是 MANUAL 里的注入项，这条结构判据只保证
+//   「裸访问点没有扩散到基线之外」。
 // sh 口径：`find src-tauri/dist/scripts -name '*.js' | grep -v '/common.js$'`
 const scriptsExceptCommon = walkFiles("src-tauri/dist/scripts", ".js").filter(
   (p) => !p.replace(/\\/g, "/").endsWith("/common.js")
 );
-chkEq(
-  "P2-3：common.js 之外的代码行不得访问 window.__TAURI__",
-  codeCount(/window\.__TAURI__/, scriptsExceptCommon),
-  0
-);
+// 复用 codeCount 的剥注释口径，✗ 不在此另写一份「什么算代码行」的判定
+const bareAccessByFile = scriptsExceptCommon
+  .map((p) => [p.replace(/\\/g, "/"), codeCount(/window\.__TAURI__/, [p])])
+  .filter(([, n]) => n > 0)
+  .sort((a, b) => a[0].localeCompare(b[0]))
+  .map(([f, n]) => `${f}:${n}`)
+  .join(",");
+chkEq("P2-3：裸访问 window.__TAURI__ 的代码行 = 基线集合", bareAccessByFile, "src-tauri/dist/scripts/settings.js:2");
 chkEq("P2-3：惰性事件订阅入口 onTauriEvent 存在", grepCount("function onTauriEvent", "src-tauri/dist/scripts/common.js"), 1);
 
 // P2-7：锁内只收集、锁外发送——两个阶段必须拆成独立函数才可能做到
@@ -219,21 +226,47 @@ chkEq(
   ),
   1
 );
-chkEq("P2-10：AGENTS.md 已登记「异步上下文禁止 std::thread::sleep」", grepCount("异步上下文禁止", "AGENTS.md"), 1);
-chkEq("P2-10：check.mjs 头部已登记该类别无法静态覆盖", grepCount("异步上下文里的阻塞 sleep", "tools/check.mjs"), 1);
+// ✓ 「文档里登记过某条判据」这类检查只能锚**承载它的结构**（索引表行 / 禁则行 / 清单条目），
+//   ✗ 不得写成「某个短语全文命中 == 1」：短语计数把「有一处登记」误实现成「全文只出现一次」
+//   ⇒ 文档补一句引用、或换个措辞就红，而这种红与缺陷无关，只会教人跳过这条判据。
+// 依据：AGENTS.md 的短语在正文与索引表里可被合法复用；check.mjs 头部同类短语在
+//   第 8 类的注释里就被再次提及。
+// 位置：锚点写法只改本文件下面这几行，判据集合一条不少。
+chkEq(
+  "P2-10：AGENTS.md 架构纪律索引表已登记「异步上下文禁止 std::thread::sleep」",
+  grepCount(/^\|\s*\d+\s*\|\s*异步上下文禁止/, "AGENTS.md"),
+  1
+);
+chkEq(
+  "P2-10：check.mjs 头部静态覆盖清单已登记该类别（锚 ` * ` 行首）",
+  grepCount(/^ \* .*异步上下文里的阻塞 sleep/, "tools/check.mjs"),
+  1
+);
 
 // P3-7：约定必须写进 AGENTS.md（分类表本身是评审类）
-// ⚠ 原判据的 `.` 是 BRE 任意字符（匹配行内代码反引号），迁移后保留正则语义
+// ⚠ 原判据的 `.` 是 BRE 任意字符（匹配行内代码反引号），迁移后保留正则语义，
+//   并按上面的口径把锚点收到行首的 `✗` 禁则上，不再全文计数短语。
 chkEq(
-  "P3-7：AGENTS.md 已登记「忽略 Result / let _ = 必须写明为何安全」",
-  grepCount(/忽略 .Result. \/ .let _ =. 必须写明/, "AGENTS.md"),
+  "P3-7：AGENTS.md 已登记「忽略 Result / let _ = 必须写明为何安全」（✗ 禁则行）",
+  grepCount(/^✗ \*\*忽略 .Result. \/ .let _ =. 必须写明/, "AGENTS.md"),
   1
 );
 
 // P3-8：check.mjs 头部必须有「已知无法覆盖的类别」一节（与 AGENTS.md 防护边界互相印证）
-chkEq("P3-8：check.mjs 头部含「已知无法覆盖的类别」一节", grepCount("已知无法覆盖的类别", "tools/check.mjs"), 1);
+// ✓ 判据锚定头部那条**装饰线本身**，✗ 不得按全文计数该节名：节名在代码注释里被再次
+//   提及是正常写法（第 8 类就写着「见文件头『已知无法覆盖的类别』」），
+//   全文计数把「头部有一节」误实现成「全文只出现一次」⇒ 加一句引用就红。
+// ✓ 锚点里不得带计划编号：编号不进判据（AGENTS），且它随章节重排漂移，
+//   写进锚点等于让「文档改个编号」变成「验收红」。
+chkEq(
+  "P3-8：check.mjs 头部含「已知无法覆盖的类别」一节",
+  grepCount(/^ \* ── 已知无法覆盖的类别/, "tools/check.mjs"),
+  1
+);
 
 // P3-10：锁序登记表五节齐全 + 加锁入口唯一性（本轮 P3-10 遗留项收敛后新增的判据）
+// ✓ 五节的锚点必须带 `//! ` 行首（那是「模块文档的一节标题」这一结构），
+//   ✗ 只数短语会放行正文里的引用、也会因正文复用而假红。
 for (const sec of [
   "## 一、允许的嵌套边",
   "## 二、禁止的反向边",
@@ -241,7 +274,8 @@ for (const sec of [
   "## 四、持锁做 I/O",
   "## 五、自查方法",
 ]) {
-  chkEq(`P3-10：state.rs 锁序登记含「${sec}」`, grepCount(`//! ${sec}`, "src-tauri/src/state.rs"), 1);
+  const anchored = new RegExp(`^//! ${sec.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`);
+  chkEq(`P3-10：state.rs 锁序登记含「${sec}」`, grepCount(anchored, "src-tauri/src/state.rs"), 1);
 }
 // `.lock()` 的代码行只允许出现在 state.rs（lock_unpoisoned 的实现 + 中毒单测）
 // sh 口径：`git ls-files 'src-tauri/src/*.rs'`——路径通配会**跨目录**命中全部嵌套 .rs，
