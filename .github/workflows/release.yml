@@ -209,7 +209,7 @@ jobs:
           out="$RUNNER_TEMP/release-notes.md"
           # ✗ **必须先把 tag 对象显式取回来，否则下面那道守卫恒成立。**
           #
-          # 2026-09-30 实测事故（v1.4.0-beta.2 发布失败）：远端 tag **确实是附注 tag**
+          # 实测事故（v1.4.0-beta.2 发布失败）：远端 tag **确实是附注 tag**
           # （`git cat-file -t` 与 GitHub API 的 `object.type` 双向确认均为 `tag`），
           # 守卫却照样 `exit 1`。日志给出的原因是 checkout 的 refspec：
           #
@@ -221,7 +221,7 @@ jobs:
           # `refs/tags/$TAG` 是个**指向 commit 的轻量 tag** ⇒ `cat-file -t` 恒为
           # `commit`，**与远端 tag 实际类型无关**。
           # ⇒ 后果：这道「轻量 tag」守卫在默认浅克隆下**永远触发**，
-          #   **附注 tag 也发不出去**（2026-09-28 加守卫以来首个 Release 才撞上）。
+          #   **附注 tag 也发不出去**（守卫上线后首个 Release 才撞上）。
           #
           # `--no-tags` 只抑制「自动跟随其它 tag」，显式 refspec 一个 tag ref 时
           # git 仍会取回 tag 对象 ⇒ 这一行之后 `cat-file -t` 才是可信的。

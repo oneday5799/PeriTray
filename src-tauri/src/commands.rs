@@ -122,12 +122,10 @@ pub(crate) fn devices_for_taskbar_within(
     let (cached, age) = crate::state::devices_cache_snapshot();
     let out = devices_for_taskbar_with(cached, age, max_age_ms, || query_devices(false));
     if let Ok(devices) = &out {
-        // ✓ **写回是这次改动的关键一行**。
-        //   此前**只有** `tray::refresh_devices_cache` 写缓存，而它在默认配置下
-        //   整个循环体被 `if !has_tray && !has_battery_notify { continue; }` 跳过
-        //   ⇒ **共享缓存**恒空 ⇒「缓存优先」从未生效，每轮都白付一次
-        //   517~684ms 的 `query_devices`。
-        //   谁现查谁写回，缓存才会真的热起来。
+        // ✓ **谁现查谁写回** —— 这条写回是共享缓存唯一的加热入口。
+        //   ✗ 只靠 `tray::refresh_devices_cache` 不够：默认配置下它的整个循环体被
+        //   `if !has_tray && !has_battery_notify { continue; }` 跳过 ⇒ **共享缓存**恒空
+        //   ⇒「缓存优先」不生效，每轮都白付一次 517~684ms 的 `query_devices`。
         //
         // ✗ **别把这句读成「电量每次都现查」—— 那是个已证伪的说法。**
         //   `query_devices()` 是四步，**电量值早就在复用后台缓存**：
@@ -328,7 +326,7 @@ pub fn get_locale_pack() -> LocalePack {
 /// ✓ 同步命令允许：只做 `FindWindowW` + `GetWindowRect` + `GetSystemMetrics`，
 ///   无文件 I/O、无 COM、无等待（口径见 `taskbar_widget::current_edge`）。
 /// ⚠ 查不到任务栏时由 `edge_of_rect` 的**显式分支**回落 `bottom`（零矩形会被判成
-///   `top`，故不能借道零矩形）⇒ 文案保持「靠左/靠右」（与旧行为一致）。
+///   `top`，故不能借道零矩形）⇒ 文案保持「靠左/靠右」。
 #[tauri::command]
 pub fn get_taskbar_orientation() -> String {
     crate::taskbar_widget::current_edge_name().to_string()
@@ -375,7 +373,7 @@ pub fn set_window_theme(window: tauri::Window, theme: String) {
 /// 并只套用这些字段（见 `config::merge_config`），从而不会把弹窗侧并发的
 /// 改名 / 隐藏 / 分组等改动整份抹掉。
 ///
-/// `base` 为 `None` 时退回整体覆盖（旧行为）并打**告警**日志——该分支只为兼容，
+/// `base` 为 `None` 时退回整体覆盖并打**告警**日志——该分支只为兼容，
 /// 正常前端一定会带上 `base`；日志里出现这条告警即说明有调用点漏传。
 #[tauri::command]
 pub fn update_config(app: tauri::AppHandle, base: Option<Config>, mut new_config: Config) {
@@ -1385,7 +1383,7 @@ pub fn set_device_shortcut(
             config::with_config_mut(|c| rollback_device_shortcut(c, &device_id, previous));
             // 回滚后**必须再同步一次**：上面那次同步已经把旧键注销了
             //（desired 里换成了新键），不重同步的话用户会「改键失败」
-            // 且**连原来能用的键也一起丢**。实测证据见提交信息。
+            // 且**连原来能用的键也一起丢**。
             let _ = crate::shortcut::sync_device_shortcuts(&app);
             let config_snapshot = config::with_config(|c| c.clone());
             let _ = app.emit("config-changed", config_snapshot);

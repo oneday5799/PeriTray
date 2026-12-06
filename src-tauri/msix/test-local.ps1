@@ -1,4 +1,4 @@
-# test-local.ps1 - Test MSIX locally (requires Developer Mode)
+﻿# test-local.ps1 —— 本机测试 MSIX（需开发者模式）
 param(
     [string]$Version = "1.3.5.0",
     [string]$Target = "x64"
@@ -16,7 +16,7 @@ if (-not (Test-Path $outputMsix)) {
     exit 1
 }
 
-# Check Developer Mode
+# 检查开发者模式
 $devMode = Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock" -Name "AllowDevelopmentWithoutDevLicense" -ErrorAction SilentlyContinue
 if ($devMode.AllowDevelopmentWithoutDevLicense -ne 1) {
     Write-Host "Developer Mode not enabled, attempting to enable..." -ForegroundColor Yellow
@@ -24,11 +24,11 @@ if ($devMode.AllowDevelopmentWithoutDevLicense -ne 1) {
     Write-Host "Developer Mode enabled (may require restart)" -ForegroundColor Green
 }
 
-# Uninstall old version (if exists)
+# 卸载旧版本（若存在）
 Write-Host "Uninstalling old version..." -ForegroundColor Cyan
 Get-AppxPackage -Name "Oneday.PeriTray" | Remove-AppxPackage -ErrorAction SilentlyContinue
 
-# For unsigned MSIX, use -Register with AppxManifest.xml instead
+# 未签名的 MSIX 改用 -Register + AppxManifest.xml 注册
 Write-Host "Installing MSIX (using Register method for unsigned package)..." -ForegroundColor Cyan
 $manifestPath = Join-Path $stageDir "AppxManifest.xml"
 if (-not (Test-Path $manifestPath)) {
@@ -38,7 +38,7 @@ if (-not (Test-Path $manifestPath)) {
 
 Add-AppxPackage -Register $manifestPath
 
-# Clean up duplicate Start Menu shortcut (loose EXE entry from -Register)
+# 清理开始菜单里的重复项（-Register 会额外留下裸 EXE 条目）
 $shortcutPath = Join-Path ([Environment]::GetFolderPath('StartMenu')) 'Programs\PeriTray.lnk'
 if (Test-Path $shortcutPath) {
     Remove-Item $shortcutPath -Force

@@ -418,8 +418,8 @@ pub fn hit_test_music(cursor: (i32, i32)) -> MusicHit {
             };
         }
     }
-    // ✓ 封面（⇒ 激活对应应用）。⚠ 判据**只认封面方块本身**，不把整个
-    //   正文左侧都算进去：正文里还有双排文字，点文字没理由切换应用。
+    // ✓ **只认封面方块本身**（⇒ 点它激活对应应用）。
+    //   ✗ 不把正文左侧都算进去：正文里还有双排文字，点文字没理由切换应用。
     if l.cover.right > l.cover.left && point_in(&l.cover, cursor) {
         return MusicHit::Cover;
     }
@@ -450,7 +450,7 @@ fn advance_switch_target(hwnd: *mut core::ffi::c_void) {
     //   ⇒ 设备面板上这个按钮**只切面板**，一次到位；
     //     音乐面板上它才是「下一个会话」，会话走完再交给 ② 切面板。
     //
-    //   ⚠ 这也顺带修掉「永远切不过去」：`current` 由 worker 按系统当前重算，
+    //   ⚠ 同一处口径还决定「能不能切过去」：`current` 由 worker 按系统当前重算，
     //     不钉住的话第①步恒成立（见 `taskbar_music::pinned_session_id`）。
     let on_music_panel = cur_panel == Some(crate::config::TaskbarPanel::Music);
     if on_music_panel && n > 1 && snap.current + 1 < n {
@@ -487,7 +487,7 @@ fn advance_switch_target(hwnd: *mut core::ffi::c_void) {
         let anim_ok = current_orientation() != crate::taskbar_orientation::Orientation::Vertical
             && begin_switch_anim(hwnd, from, other);
         if !anim_ok {
-            // 拿不到守卫 / 画不出素材 / 竖排 ⇒ 落回**瞬时切换**（与动画引入前一致）
+            // 拿不到守卫 / 画不出素材 / 竖排 ⇒ 落回**瞬时切换**
             FORCE_REPAINT.store(true, Ordering::Release);
             refresh_async();
         }
@@ -976,8 +976,8 @@ pub fn activate_music(hwnd: *mut core::ffi::c_void, hit: MusicHit) {
         MusicHit::PlayPause => crate::taskbar_music::cmd_play_pause(),
         MusicHit::Next => crate::taskbar_music::cmd_next(),
         MusicHit::Switch => advance_switch_target(hwnd),
-        // ✓ 点封面 ⇒ 激活该会话对应的应用。⚠ 用**快照里的当前会话 id**
-        //   （与绘制、tooltip、滚轮同一份），不得在这里重取会话列表。
+        // ✓ 点封面 ⇒ 激活该会话对应的应用，会话 id 取**快照里的那份**
+        //   （与绘制、tooltip、滚轮同一源）；✗ 不得在这里重取会话列表。
         MusicHit::Cover => {
             let snap = crate::taskbar_music::snapshot();
             match snap.current_session() {
@@ -1225,11 +1225,11 @@ fn draw_music_render(hwnd: *mut core::ffi::c_void, publish: bool) -> Painted {
 
     // ── 建字体 + 测量（与设备面板同一套度量/测量入口）────────────────
     let (font, memdc) = unsafe {
-        // ⚠ **不加粗**：设备面板与音乐面板同为常规字重（加粗的旧方案已取消，
-        //   演进见 Wiki 15「字重：三处统一为常规」小节）；但歌名 / 歌手是**连续文字**，加粗后 Segoe UI Variable Text 在 15px 下
+        // ⚠ **不加粗**：设备面板与音乐面板同为常规字重（口径统一记录见 Wiki 15
+        //   「字重：三处统一为常规」小节）；但歌名 / 歌手是**连续文字**，加粗后 Segoe UI Variable Text 在 15px 下
         //   笔画粘连、字腔变窄，观感偏「糊成一团」。
         //   ✓ 顺带与 **tooltip 对齐**了：tooltip 走 `create_font_cleartype(.., false)`
-        //   本来就是常规字重，之前面板加粗 / tooltip 常规 ⇒ 同一首歌在两处粗细不一。
+        //   本来就是常规字重 ⇒ 两处对齐，同一首歌不会在两处粗细不一。
         // ✗ 字号取 `m_art`（固定档）：双排信息不随缩放设置变
         let f = ffi::create_font(m_art.font, false);
         if f.is_null() {
@@ -1243,7 +1243,7 @@ fn draw_music_render(hwnd: *mut core::ffi::c_void, publish: bool) -> Painted {
         //   判据 `measure_text_with_null_dc_does_not_crash_but_returns_garbage`），
         //   但「文字宽度 = 0」会让 `body_w` 算窄 ⇒ **面板过窄、文本被裁切**，
         //   且**零日志** —— 与「静默丢数据」同类的哑故障。
-        //   两条路径（设备 / 音乐）此前判据不一致，属于典型的分叉点。
+        //   设备 / 音乐两条路径是分叉点：✗ 只改一处会让两侧判据漂移。
         if dc.is_null() {
             windows_sys::Win32::Graphics::Gdi::DeleteObject(f);
             return Painted::Committed(draw_blank(hwnd, m_art.pad_x * 2));
@@ -1812,7 +1812,7 @@ pub struct Metrics {
 
 #[cfg(target_os = "windows")]
 impl Metrics {
-    /// 按给定 DPI 换算，**底衬与内容同口径**（= `Default` 档，也是本设置引入前的行为）。
+    /// 按给定 DPI 换算，**底衬与内容同口径**（= `Default` 档）。
     ///
     /// ⚠ 保留这个签名是给**只消费底衬量**的调用点用的（`create_popup` /
     ///   `widget_y_offset` / `draw_blank` / `draw_frame`）：它们只用 `h` / `radius`，
@@ -2040,7 +2040,7 @@ pub fn item_rect_on_screen_for(
     o: crate::taskbar_orientation::Orientation,
     index: usize,
 ) -> Option<(i32, i32)> {
-    // 中毒时恢复（原来 `.ok()?` 会让 tooltip 锚点**永久**失效）。
+    // 中毒时恢复（若在此早退会让 tooltip 锚点**永久**失效）。
     // 先把要用的矩形拷出来并结束守卫：下面的窗口查询是 Win32 调用（`FindWindowW` /
     // `GetWindowRect`），持锁跨越它们违反持锁区纪律。
     let r = {
@@ -2086,7 +2086,7 @@ pub fn item_anchor_screen(index: usize) -> Option<(i32, i32)> {
 /// 已发布命中的条目数（诊断用）。
 #[cfg(target_os = "windows")]
 pub fn item_rect_count() -> usize {
-    // 诊断量：中毒时给真实长度（原来 `unwrap_or(0)` 会让排查时**谎报 0 条**）。
+    // 诊断量：中毒时给真实长度（`unwrap_or(0)` 会让排查时**谎报 0 条**）。
     crate::state::lock_unpoisoned(&LAST_ITEM_RECTS).len()
 }
 
@@ -2135,7 +2135,7 @@ fn volume_worker_sender() -> Option<std::sync::mpsc::Sender<WheelTarget>> {
     type Chan = std::sync::mpsc::Sender<WheelTarget>;
     static SLOT: std::sync::OnceLock<std::sync::Mutex<Option<Chan>>> = std::sync::OnceLock::new();
     let slot = SLOT.get_or_init(|| std::sync::Mutex::new(None));
-    // 中毒时恢复：原来 `Err(_) => return None` ⇒ sender **永久**拿不到
+    // 中毒时恢复：若写成 `Err(_) => return None` ⇒ sender **永久**拿不到
     // ⇒ 滚轮调音量彻底失效且无日志。
     let mut guard = crate::state::lock_unpoisoned(slot);
     if guard.is_none() {
@@ -3065,7 +3065,7 @@ pub(crate) mod ffi {
         PostMessageW(hwnd, WM_APP_RAISE, 0, 0);
     }
 
-    /// 空白区装不下时隐藏 widget；下一次重绘重新找到空白区后再显示。
+    /// 收起 widget：`SLOT_VALID` 为假（找不到可用槽位）或本帧无内容时走这里。
     pub unsafe fn hide(hwnd: HWND) {
         ShowWindow(hwnd, 0 /* SW_HIDE */);
     }
@@ -3171,7 +3171,6 @@ pub(crate) mod ffi {
     /// `Vec::<u16>::new().as_ptr()` 是**悬垂的对齐哨兵指针**（u16 对齐 = 2），
     /// **不是有效内存**。而 `DrawTextW` 即使 `cch = 0` 也会去解引用它
     /// ⇒ **访问违例**：进程直接消失，**无 panic、无 WER、panic 文件为空**
-    /// （这正是它此前被反复误判成「不是 panic、是访问违例之外的某种怪东西」的原因）。
     ///
     /// 触发条件很窄：**某个会话上报 `artist = ""`** ⇒ 同一首歌画得好好的，
     /// 「切换媒体会话」后崩 ⇒ 看起来像会话切换的 bug，实际是**空串**。
@@ -3289,23 +3288,6 @@ pub(crate) mod ffi {
         Some((out, w, h))
     }
 
-    /// 建一个与 widget 高度相称的 GUI 字体。
-    ///
-    /// ⚠ 用**两级降级**：`Segoe UI` → `Microsoft YaHei UI`（中文界面常见）
-    ///   → 系统默认（`lfFaceName` 留空）。字体缺失时 GDI 自动回退，不会失败。
-    /// ⚠ `cleartype = 0`（关掉子像素抗锯齿）：ClearType 会产生**彩色边缘**，
-    ///   而我们要的是灰度覆盖度（子像素渲染依赖屏幕的 RGB 排列，在分层窗口上
-    ///   还会被预乘过程破坏）。`quality = 5`（CLEARTYPE_QUALITY）→ 改用
-    ///   `ANTIALIASED_QUALITY(4)`，得到灰度抗锯齿。
-    /// 建字体。`bold` ⇒ `FW_BOLD`（700），否则 `FW_NORMAL`（400）。
-    ///
-    /// `bold` 参数目前**两个调用点都传 `false`**（设备面板与
-    ///   音乐面板文字都取消加粗，tooltip 一直是常规字重 ⇒ 三处统一）。
-    ///   ✗ **别把它当成死参数**： 曾要求「电量/音量加粗」（理由是 11px 细体
-    ///   在浅色任务栏上偏虚）， 又推翻 —— 说明这条是**观感取舍、不是技术上不可行**，
-    ///   换字体后基础条件变了结论就会变，改前先量一下实际效果。
-    /// ✗ 加粗会让文本**变宽**：`measure_text` 与绘制共用同一个 HFONT，
-    ///   故排版宽度自动跟着变（这正是「测量与绘制必须同字体」那条纪律的收益）。
     /// 面板用的字体族（**带回落**，Win10 上必须能降级）。
     ///
     /// ✗ **为什么不能直接写死 "Segoe UI Variable Text"**：
@@ -3366,6 +3348,23 @@ pub(crate) mod ffi {
         !want_nz.is_empty() && got.len() >= want_nz.len() && got[..want_nz.len()] == want_nz[..]
     }
 
+    /// 建一个与 widget 高度相称的 GUI 字体。
+    ///
+    /// ⚠ 用**两级降级**：`Segoe UI` → `Microsoft YaHei UI`（中文界面常见）
+    ///   → 系统默认（`lfFaceName` 留空）。字体缺失时 GDI 自动回退，不会失败。
+    /// ⚠ `cleartype = 0`（关掉子像素抗锯齿）：ClearType 会产生**彩色边缘**，
+    ///   而我们要的是灰度覆盖度（子像素渲染依赖屏幕的 RGB 排列，在分层窗口上
+    ///   还会被预乘过程破坏）。`lfQuality` 取 `DEFAULT_QUALITY(0)`——它保留灰度
+    ///   AA 且开启 hinting。
+    /// `bold` ⇒ `FW_BOLD`（700），否则 `FW_NORMAL`（400）。
+    ///
+    /// `bold` 参数目前**两个调用点都传 `false`**（设备面板与
+    ///   音乐面板都用常规字重，tooltip 一直是常规字重 ⇒ 三处统一）。
+    ///   ✗ **别把它当成死参数**：加粗与否是**观感取舍**，不是技术上不可行
+    ///   （11px 细体在浅色任务栏上偏虚是要加粗的理由，加粗后笔画粘连是不要的），
+    ///   换字体后基础条件变了结论就会变，改前先量一下实际效果。
+    /// ✗ 加粗会让文本**变宽**：`measure_text` 与绘制共用同一个 HFONT，
+    ///   故排版宽度自动跟着变（这正是「测量与绘制必须同字体」那条纪律的收益）。
     pub unsafe fn create_font(px_height: i32, bold: bool) -> HFONT {
         let face: &[u16] = widget_face();
         CreateFontW(
@@ -3410,8 +3409,8 @@ pub(crate) mod ffi {
     ///   一旦叠到半透明底衬上就会脏（`taskbar_widget` 头部记着这条）。
     pub unsafe fn create_font_cleartype(px_height: i32, bold: bool) -> HFONT {
         // ✓ 与面板**同一个字体族**：tooltip 是面板的延续，
-        // 族名若与面板不同，同一首歌在两处的字形/字距就不一样（此前是
-        // 面板 Segoe UI + tooltip 也 Segoe UI，但字重不同 ⇒ 观感仍不一致）。
+        // 族名若与面板不同，同一首歌在两处的字形/字距就不一样；同族下
+        // 字重不同同样会不一致 —— 族名与字重都要对齐面板。
         let face: &[u16] = widget_face();
         CreateFontW(
             -px_height,
@@ -3632,8 +3631,8 @@ pub(crate) mod ffi {
             //   `repaint_from_snapshot` → `draw_items` → `sync` → 重入本分支。
             let idx = wp as isize;
             // ✓ **每次**决策都记标准级：包括「要显示」与「要隐藏」两条路径。
-            //   此前只记成功路径 ⇒ 「提示停在最左端」这类**位置类**故障
-            //   在日志里没有现场，无法定位（真机连报三次）。
+            //   ✗ 只记「要显示」一条路 ⇒ 「提示停在最左端」这类**位置类**故障
+            //   在日志里没有现场，无法定位。
             super::append_log(&format!(
                 "[widget] tooltip: 收到 SHOW idx={} 锚点={:?} rects={} widget={:?}",
                 idx,
@@ -4160,7 +4159,7 @@ fn tooltip_item_text(it: &WidgetItem, fine_adjust: bool) -> String {
 // ✓ 与「弹出窗口·音量控制页」的滑块滚轮**逐字对齐**（`popup-audio.js`）：
 //   ① 滑块值域是 `0..100`（百分点），COM 给的是 `0..1` 分数；
 //   ② 滑块**初值先取整**（`fineAdjustEnabled ? Math.round(v*1000)/10
-//      : Math.round(v*100)`，`popup-audio.js:181`）；
+//      : Math.round(v*100)`，`popup-audio.js` 的音量回填）；
 //   ③ 步进：精细 ⇒ `round((v ± 0.1) * 10) / 10`；普通 ⇒ 上 `floor(v)+1`、
 //      下 `ceil(v)-1`（**不是** `round(v±1)`）。
 // ✗ ②③ 任何一条照抄错，手感都会与页面对不上（② 错 ⇒ 每格少 1%，
@@ -4226,12 +4225,13 @@ fn hit_test_item_rects(
 
 /// 图标资源与解码（**编译期嵌入 + 进程内缓存**）。
 ///
-/// ✓ 五类语义图标 × 深浅两套 = 10 张 PNG，全部 `include_bytes!` 进二进制：
+/// ✓ 六类语义图标 × 深浅两套 = 12 张 PNG，全部 `include_bytes!` 进二进制：
 ///   · `tray-icon{,-dark}.png`          —— 默认图标，同时作为 2.4G 鼠标图标
 ///   · `tray-keyboard-icon{,-dark}.png` —— 2.4G 键盘
 ///   · `tray-gamepad-icon{,-dark}.png`  —— 2.4G 手柄
 ///   · `tray-speaker-icon{,-dark}.png`  —— 扬声器（音频端点前缀是「扬声器」）
 ///   · `tray-headphone-icon{,-dark}.png`—— 耳机（音频端点前缀是「耳机」）
+///   · `tray-phone-icon{,-dark}.png`    —— 手机（`AudioKind::Phone`）
 ///
 /// ✗ **为什么必须嵌二进制而不是运行时读文件**：MSIX 包安装目录只读、
 ///   且 Tauri 的 `resources` 部署路径与 exe 不同
@@ -4279,7 +4279,7 @@ mod resample {
     ///   每次重绘都重跑 Lanczos3 + 锐化（缓存对封面永久失效）。
     /// ✗ 图标条目**永不淘汰**：键有界，淘汰会让静态图标退化成每帧重采样。
     ///   满容量时必有封面条目在缓存里（封面键持续新增）；极端的纯图标
-    ///   满容量态 ⇒ 放弃插入，与旧行为一致（只损失命中，不损正确性）。
+    ///   满容量态 ⇒ 放弃插入（只损失命中，不损正确性）。
     ///   判据唯一实现点在本函数；两个 `scale_cached*` 调用点不得各写一份。
     fn cache_store(c: &mut Vec<(u32, u32, RgbaAlias)>, slot: u32, side: u32, r: &RgbaAlias) {
         if c.len() < CACHE_CAP {
@@ -4297,7 +4297,7 @@ mod resample {
     /// 取缓存的缩放结果，没有就现算并记下。
     ///
     /// ✓ **必须有缓存**：重采样是 O(母图像素数) 的，而 `scale_to` 在**每帧重绘**
-    ///   时对每个图标都调一次（此前还会每次新分配一个 `Vec`）。缓存键只含
+    ///   时对每个图标都调一次（无缓存则每次还要新分配一个 `Vec`）。缓存键只含
     ///   「图标 + 尺寸」，两者都要用户改设置/换主题才会变 ⇒ 稳态下**零重算**。
     pub fn scale_cached(slot: u32, side: u32, src: &RgbaAlias) -> Option<RgbaAlias> {
         {
@@ -4775,7 +4775,7 @@ mod icons {
     use crate::device_identity::AudioKind;
     use std::sync::OnceLock;
 
-    // 10 张图，编译期嵌入
+    // 每类别×主题一张，编译期嵌入
     static MOUSE_LIGHT: &[u8] = include_bytes!("../icons/tray-widget-mouse-icon.png");
     static MOUSE_DARK: &[u8] = include_bytes!("../icons/tray-widget-mouse-icon-dark.png");
     static KEYBOARD_LIGHT: &[u8] = include_bytes!("../icons/tray-keyboard-icon.png");
@@ -4792,7 +4792,7 @@ mod icons {
     /// 解码后的 RGBA 位图（`(像素, 宽, 高)`）。像素顺序 = RGBA（`image` crate 约定）。
     pub type Rgba = (Vec<u8>, u32, u32);
 
-    // 每种「类别 + 主题」一份缓存。用 6 个独立 OnceLock 而不是 HashMap：
+    // 每种类别 × 主题一份缓存，用独立 OnceLock 而不是 HashMap：
     // 键空间在两维上都极小且固定，静态化可以避免加锁（截图路径常被调用）。
     static CACHE_MOUSE_LIGHT: OnceLock<Option<Rgba>> = OnceLock::new();
     static CACHE_MOUSE_DARK: OnceLock<Option<Rgba>> = OnceLock::new();
@@ -4873,7 +4873,7 @@ mod icons {
     ///   音乐图标用 `NS_MUSIC + 序号×2+主题`、封面用 `NS_COVER | hash`——封面
     ///   无主题变体）——它是缓存键，撞车会让一个图标**显示成另一个**。
     ///   ✗ 不要用 `AudioKind as u32` 直接当槽：那只是碰巧不撞，没有语义保护。
-    /// ⚠ **这不是假设，本仓库已经踩过**：两个单测各用 `900_002/4` 缩**不同**的
+    /// ⚠ 两个单测各用 `900_002/4` 缩**不同**的
     ///   合成图，并行跑时谁先谁污染 ⇒ 另一个拿到**别人的像素**
     ///   （表现为 `scale_up_interpolates` 偶发失败、单跑却通过）。
     ///   ⇒ **每个调用点都要独占一个槽位**；测试里用互不相交的大数字。
@@ -4892,7 +4892,7 @@ mod icons {
 ///   切换图标由生成脚本从 80 腐蚀到 51.2 ⇒ 与现有设备图标**同量级**。
 ///   生成脚本 `generate_music_icons.mjs`（一次性、不入库）在 **1024 分辨率**下
 ///   实测描边厚度 —— 32px 下量会被像素量化主导（1.6px 的描边量出来只有 1px，
-///   无论真实线宽多少都量出 32.0）。这个坑我踩过一次。
+///   无论真实线宽多少都量出 32.0）。
 #[cfg(target_os = "windows")]
 mod music_icons {
     use std::sync::OnceLock;
@@ -5082,7 +5082,7 @@ fn widget_y_offset_for(tb: (i32, i32, i32, i32)) -> i32 {
     )
 }
 
-/// 当前任务栏朝向。取不到任务栏矩形时按**横排**回落（旧行为）。
+/// 当前任务栏朝向。取不到任务栏矩形时按**横排**回落。
 ///
 /// ✓ 判据：定位链（槽位 / 居中偏移 / 拖拽 / blank 帧 / 初建尺寸）的朝向一律读本函数。
 /// ✗ 不得为取朝向再调一次 `taskbar_rect()`；需要矩形本身的路径从各自已取的那一份
@@ -5214,8 +5214,8 @@ fn find_widget_slot() -> Option<(i32, i32)> {
 ///   `margin + 图标内缩 = 图标间距` ⇒ **`margin = 20 − 10 = 10 DIP`**。
 ///
 /// ⚠ 这两个值都被实测证伪过，改动前先看数字：
-///   · `margin = 0` ⇒ 组件离邻居图标只有 **13px**（用户：「间距不可能为0」）；
-///   · `margin = 20`（曾误用 `EDGE_MARGIN_DIP`）⇒ **33px**（用户：「间距还是有点大」）。
+///   · `margin = 0` ⇒ 组件离邻居图标只有 **13px**；
+///   · `margin = 20` ⇒ **33px**。
 ///
 /// ✗ **不得复用 `EDGE_MARGIN_DIP`**：那个常量的语义是「距**任务栏边缘**的留白」
 ///   （依据是开始按钮 26px / 时钟 24px），与「图标之间的间距」完全无关。
@@ -5236,7 +5236,7 @@ const AUTO_GAP_MARGIN_DIP: i32 = 10;
 ///   ——它是 Windows 自己画的，不认识我们的内容缩放设置。所以凡是「与原生对齐」
 ///   的量都必须走 `m.dpi`（= 底衬 DPI = 系统 DPI）。
 ///
-/// ✗ **取整必须用「下取整」，✗ 不许用 `dip_of`（它 `round` 进位）。**
+/// ✗ **取整必须用「下取整」，不许用 `dip_of`（它 `round` 进位）。**
 ///   依据（本机 125% 逐像素实测，可复核）：原生槽位内缩 = **12.5px**，
 ///   我们表示不了半像素 ⇒ `round` 得 **13** ⇒ 总距 `13 + 13 = 26px`，
 ///   而原生图标↔图标实测是 **25px**（8 对相邻图标全是 25，非常一致）；
@@ -5325,7 +5325,7 @@ fn auto_gap(
     got
 }
 
-/// 「手动拖拽」档 ⇔ 旧「不固定位置」开关：拖拽落点优先于贴靠（优先级 → `resolve_rel_x`）。
+/// 「手动拖拽」档：拖拽落点优先于贴靠（优先级 → `resolve_rel_x`）。
 /// ✓ 判据的**唯一实现点**：两个绘制路径都用它算 `locked`，✗ 不得在调用点各写一遍
 /// `!= "drag"` —— 拖拽档的判据改了只改这一处（`drag_enabled` 是它的配置侧入口）。
 fn position_locked(position: &str) -> bool {
@@ -5387,7 +5387,7 @@ pub fn mark_slot_stale() {
 /// ✗ **必须留在主线程**：窗口在 `apply_from_config` 里于**主线程**创建 ⇒ 绘制
 ///   与 `fetch_into_snapshot` **同线程** ⇒ `SLOT_X/W/IS_GAP` 始终是**单写者**。
 ///   一旦改成别的线程写，三个原子量会被读到「新的 `X` + 旧的 `W`」的撕裂组合
-///   ⇒ 位置按新槽算、宽度按旧槽算 ⇒ **窗口正好压在图标上**（本次修的缺陷复发）。
+///   ⇒ 位置按新槽算、宽度按旧槽算 ⇒ **窗口正好压在图标上**。
 ///
 /// ✗ 与 `fetch_into_snapshot` 里那次是**同一个 [`find_widget_slot`]**（唯一实现点），
 ///   区别只在节奏：那里搭 30s 的设备刷新（`REFRESH_EVERY_TICKS`），这里由占用区
@@ -5452,10 +5452,10 @@ fn align_in_slot(
     let offset = match position {
         "fixed_left" => margin,
         "fixed_right" => max_offset - margin,
-        // ✗ `auto_left` ⇒ **贴空隙左缘（offset = 0）**，✗ 不许居中、✗ 不许加边距。
+        // ✗ `auto_left` ⇒ **贴空隙左缘（offset = 0）**：不许居中、不许加边距。
         //   依据（真机实测，本机 2560 宽任务栏）：空隙 `x=869 w=1005`，而音乐面板
         //   只有 `w=506` ⇒ 空隙是组件的 **2 倍**。居中会把组件扔到空地正中，
-        //   两侧各留 250px —— 用户报「距离应用图标太远，之间有大片空白」。
+        //   两侧各留 250px：再窄会挨上邻居图标。
         //   贴左缘则是**紧邻应用图标那一排**，多出来的空隙全落在另一侧（观感正常）。
         //   ✗ 别再加 `margin`：空隙边界**已经**含了 `find_free_interval` 的间距
         //   （占用块各向外扩 `margin`），再加一次等于边距翻倍（实测 25 → 50px）。
@@ -5479,8 +5479,8 @@ fn align_in_slot(
 ///   正落在实测区间内。
 ///
 /// ✗ **不要退回旧 `SLOT_SAFE_MARGIN = 100`**：那是 125% 下的 **100px**，是 Windows 观感的
-///   4 倍，且它当初是为了「避让第三方 widget」而存在的（该方案已被用户否决）。
-///   本常量**只为观感**服务，与避让无关。
+///   4 倍。本常量**只为观感**服务，✗ 不承载「避让第三方 widget」的职责
+///   （该方案的否决记录 → Wiki 15 §13）。
 ///
 /// ✗ 单位是 **DIP**（不是像素）：必须经 `Metrics` 的 `content_dpi` 换算 —— 否则
 ///   高 DPI 下留白会显得过窄。换算入口见调用点（`m` 已是内容口径）。
@@ -5566,7 +5566,7 @@ fn badge_geometry(m: &Metrics) -> BadgeGeometry {
 /// 徽章圆角半径（纯函数）：**按徽章高的比例**折算（约 1/3），不照抄绝对值。
 ///
 /// ✓ 与 `cover_radius` 同一条口径：小部件照抄大部件的绝对半径会「圆得离谱」。
-/// 1/3 介于「直角方块」与「胶囊」（1/2）之间——用户要的是**圆角矩形**，不是胶囊。
+/// 1/3 介于「直角方块」与「胶囊」（1/2）之间：要**圆角矩形**，不是胶囊。
 /// ✗ 下限 2：小于 2px 的圆角在抗锯齿采样下退化成直角。
 #[cfg(target_os = "windows")]
 fn badge_radius(badge_h: i32) -> i32 {
@@ -5587,7 +5587,7 @@ fn badge_stroke(font_px: i32) -> i32 {
 /// 逐项的**客户区矩形**（物理像素）：`(left, top, right, bottom)`。
 ///
 /// ✓ 抽成**纯函数**的唯一理由：**绘制与 tooltip 注册必须共用同一份布局**。
-/// 旧实现只用 running `cursor` 逐项自增、用完即弃 ⇒ 任何第二处要「第 i 项在哪」
+/// 若只用 running `cursor` 逐项自增、用完即弃 ⇒ 任何第二处要「第 i 项在哪」
 /// 就只能重新推导一遍 ⇒ 分叉后 tooltip 会指向错误的设备，**且不报错**
 /// （与本文件「绘制与测宽必须同走 `current_content()`」是同一条纪律）。
 ///
@@ -5852,9 +5852,9 @@ fn fill_hover_backdrop(px: &mut [u32], w: i32, h: i32, alpha: u32, radius: i32) 
 
 /// ✓ 封面圆角半径：**按底衬的「半径/边长」比例**折算，不是照抄底衬的绝对值。
 ///
-/// ⚠✗ **照抄绝对值会让封面圆得离谱**：本机实测底衬 `r=8` 配 `h=60`
+/// ✗ **照抄绝对值会让封面圆得离谱**：本机实测底衬 `r=8` 配 `h=60`
 ///   ⇒ 比例 **13.3%**；而封面边长 32 ⇒ 照抄 8px 就是 **25%**，比底衬还圆
-///   **一倍**（用户实测报「圆角太大」）。按比例折算：`32 × 8 / 60 ≈ 4` ⇒ 12.5%。
+///   **一倍**。按比例折算：`32 × 8 / 60 ≈ 4` ⇒ 12.5%。
 /// ⇒ 口径是「同**比例**」，不是同**数值**——两者尺寸差一个数量级。
 /// 顺带的好处：封面边长随「内容缩放」变，比例折算自动跟着变，✗ 不用再单独调。
 ///
@@ -5869,19 +5869,19 @@ fn cover_radius(cover_edge: i32, m: &Metrics) -> i32 {
 
 /// 圆角**覆盖率**（0..255），给封面角做**抗锯齿**。
 ///
-/// ⚠✗ **必须做抗锯齿**：`inside_rounded_rect` 是**硬判据**（内 / 外），
-///   直接拿它当遮罩 ⇒ 角上就是**阶梯状锯齿**（用户实测报「锯齿感很强」）。
+/// ✓ **必须做抗锯齿**：`inside_rounded_rect` 是**硬判据**（内 / 外），
+///   直接拿它当遮罩 ⇒ 角上就是**阶梯状锯齿**。
 ///   分层窗是 32bpp 预乘，边缘本来就该有过渡带，而不是一刀切。
 ///
 /// ✓ **不另写一份圆角几何**：把坐标、边长、半径**整体乘 `S`** 再喂给**生产用的
 ///   `inside_rounded_rect`**，形状完全等价（等比缩放）⇒ 覆盖率与硬判据
 ///   **逐像素一致**，杜绝「两套圆角定义漂移」。
 ///
-/// ⚠✗ **`S` 必须 ≥ 8**：采样点是整数坐标。像素内 4 等分点
+/// ✓ **`S` 必须 ≥ 8**：采样点是整数坐标。像素内 4 等分点
 ///   `0.125 / 0.375 / 0.625 / 0.875` 在 **8 倍**坐标下才落在整数（`i*8 + 1/3/5/7`）。
 ///   用 4 倍只会落在 `0.0625 / 0.1875 / 0.3125 / 0.4375` ⇒ 采样整体偏向左上角
 ///   ⇒ 最外角像素拿到 **95/255** 而不是 0（实测踩过），边缘**外扩半像素**。
-/// ⚠ 覆盖率粒度由**样本数**（16）决定，✗ 与 `S` 无关：`(hit * 255) / 16`。
+/// ✗ 覆盖率粒度由**样本数**（16）决定，与 `S` 无关：`(hit * 255) / 16`。
 /// ⚠ 16 次谓词 × 封面 32×32 ≈ **1.6 万次纯算术/帧**；相对一次 UIA 探针
 ///   （30~160ms）可忽略，不值得为它引缓存。
 ///
@@ -5983,7 +5983,7 @@ fn pressed_after_hover(want: bool, pressed: i32) -> i32 {
 
 /// 把**预乘**的源像素按 **source-over** 合成到目标像素上（两者都是预乘 `0xAARRGGBB`）。
 ///
-/// ✗ **为什么不能用「取最大 alpha」**（本函数引入前的写法）：底衬会先把整块区域写成
+/// ✗ **不能用「取最大 alpha」**：底衬会先把整块区域写成
 ///   `alpha = 153`，于是**抗锯齿边缘**（覆盖度 < 153）被 `a > dst_a` 判假而**丢弃** ⇒
 ///   字形笔画被侵蚀、文字看起来**变细**（报的「hover 时内容会变细」）。
 ///   alpha=28 的旧底衬下，边缘覆盖度几乎都 > 28，所以那时看不出来；换成 153 后立刻显形。
@@ -6007,9 +6007,9 @@ fn blend_over(dst: u32, a: u32, pr: u32, pg: u32, pb: u32) -> u32 {
 /// ✓ 徽章文字的**光学居中**靠它：GDI `DT_SINGLELINE` 对齐的是**行盒**（含内部隔），
 ///   数字字形的墨压在行盒下半部 —— 掩码高 17 行时墨带在 8..16（真机截图实测），
 ///   按「掩码顶 = 徽章顶」blit 会让墨中心（行 12）偏离徽章中心（行 8）约 4px，
-///   即用户报的「文字偏下」。⇒ 必须按**墨的上下界**重排，不许按行盒。
+///   ⇒ 必须按**墨的上下界**重排，不许按行盒。
 /// 判据口径：有墨 = 绿通道 < 255（与 [`blit_text_mask`] 同一份覆盖度定义）。
-/// ⚠ 全白掩码（空文本路径）返回 `None` ⇒ 调用方回落行盒顶对齐（行为与旧版一致）。
+/// ⚠ 全白掩码（空文本路径）返回 `None` ⇒ 调用方回落行盒顶对齐。
 #[cfg(target_os = "windows")]
 fn mask_ink_rows(mask: &(Vec<u8>, i32, i32)) -> Option<(i32, i32)> {
     let (buf, mw, mh) = mask;
@@ -6525,9 +6525,6 @@ fn draw_items_render(hwnd: *mut core::ffi::c_void, items: &[WidgetItem], publish
         .map(|_| m.icon + m.icon_text_gap + badge_w)
         .collect();
     // ✓ 逐项 x 起点**物化成纯函数**（`item_rects`）：绘制与 tooltip 注册**共用同一份**。
-    //   旧代码只用 running `cursor` 现算、用完即弃 ⇒ tooltip 若自行重算就是
-    //   **第二个布局来源**，分叉后提示会挂到错误的设备上且不报错
-    //   （与 AGENTS.md「绘制与测宽必须同源」是同一类纪律）。
     let item_rects = item_rects(&per_item, &m, m.h);
     // ✓ 设备面板的「切换」按钮**恒在最右**（与音乐面板同一套几何/图标）。
     //   判据只看「两个开关都开」——`switch_visible(Devices)` 里那半是多会话项，
@@ -6575,7 +6572,7 @@ fn draw_items_render(hwnd: *mut core::ffi::c_void, items: &[WidgetItem], publish
     // 自然宽度上报给自动求空隙用（`fit_width` 只钳最终宽度，不改它）。
     DESIRED_W.store(desired_w, Ordering::Release);
     // ✗ **宽度兜底口径由可用区分档**（判据与两档差异 → [`fit_width`]）：
-    //   整条任务栏时不许收进「槽宽」（旧避让的 53px 窄槽会截断内容，用户抱怨过）；
+    //   整条任务栏时不许收进「槽宽」（53px 窄槽实测会截断内容）；
     //   自动空隙时必须收进空隙，否则会盖住相邻图标。
     let total_w = fit_width(desired_w, slot_w, tb_main_len, &m);
     // ✓ 靠左/靠右的留白：**DIP → 物理像素**（见 `EDGE_MARGIN_DIP`）。
@@ -8041,7 +8038,7 @@ pub fn apply_from_config(app: &tauri::AppHandle) {
         let want = should_show();
         let mounted = widget_alive();
         // ✗ **不再有「位置不可用」这条路径**：它曾用于报告「槽不够宽 ⇒ 贴靠三档同解」，
-        //   而两代避让逻辑已整体删除（`find_widget_slot` 的文档 + 留档 → Wiki 15 §13）
+        //   避让逻辑已整体删除（`find_widget_slot` 的文档 + 留档 → Wiki 15 §13）
         //   ⇒ 可用区恒为整条任务栏，不会再被第三方透明窗挤成「三档同解」。
         //   ✓ 现在的规则只有一条：能显示就显示（内容放不下由绘制侧截断）。
         match (want, mounted) {
@@ -8130,7 +8127,7 @@ fn fetch_into_snapshot(force: bool) -> bool {
         &resolve_widget_labels(&devices),
         show_disconnected,
     );
-    // ✗ **不再做像素扫描 / 宽度估算**（第二次方案变更，见 `find_widget_slot`）：
+    // ✗ **不再做像素扫描 / 宽度估算**（见 `find_widget_slot`）：
     //    可用区恒为**整条任务栏**，与内容宽度无关 ⇒ 设备数变化不再让位置漂移。
     //    ⚠ `estimate_widget_width` 现仅用于**单测**核对绘制侧的 `desired_w` 口径；
     //      生产路径的宽度由 `draw_items` 里的 `content_w + pad_x*2` 直接算。
@@ -8612,7 +8609,7 @@ const ORIENTATION_WAKE_MS: u32 = 1000;
 ///
 /// ⚠ 运行在**装钩子线程**上（`WINEVENT_OUTOFCONTEXT` 的回调按装钩子线程的消息队列投递）。
 /// ✓ 判据：只做「退出闸 + 类名过滤 + 矩形比较 + 投递」——本线程不是主线程，
-///   故 ✗ 不碰 widget 窗口、✗ 不 `emit`、✗ 不读配置。
+///   故 ✗ 不碰 widget 窗口、不 `emit`、不读配置。
 /// ✓ Win32 调用一律在锁外：先 `GetWindowRect` 取矩形，再进锁比较，
 ///   锁只覆盖「比较 + 更新」这一段。
 #[cfg(target_os = "windows")]
@@ -8827,13 +8824,12 @@ pub fn install_event_listeners(app: &tauri::AppHandle) {
         //       （`enumerate_output_devices`，实测 13~15ms），设备列表没动。
         //     - `audio-devices-changed`：同上，端点本身是实时枚举的。
         //     - `bt-battery-updated`：**电量新鲜度归 30s 心跳所有**。
-        //       ✗ 曾把它标成「强制」，实测证明那是错的：该推送在启动 1 秒内
+        //       ✗ 它**不是强制**的：实测该推送在启动 1 秒内
         //       **连发 5 次**（蓝牙栈在连上 / 恢复时集中补推），每次强制 ⇒
         //       连续 4 轮 517~684ms 的 WMI，widget 首帧被拖到 2.5 秒。
         //       而且它**只携带蓝牙那一台**的电量 —— 2.4G 接收器没有任何推送，
-        //       所以「靠推送即时刷新 widget」从一开始就不成立。
-        //       widget 的电量新鲜度历来由 30s 心跳给（本次改动前后一致），
-        //       改成读缓存**不是回归**。
+        //       ⇒「靠推送即时刷新 widget」不成立。
+        //       widget 的电量新鲜度本就由 30s 心跳供给 ⇒ 改读缓存**不是回归**。
         //     - `a2dp-changed`：手机的 connected/音量由 relay 绑定在取数时写入
         //       （判据 = a2dp 状态机 LinkReady，见 `bind_relay_volume_with`），
         //       图标亮/灰完全跟着它走 —— 读 10 秒缓存 = 图标晚亮/晚灰数秒 ⇒ 强制。
@@ -8983,7 +8979,7 @@ mod tests {
     #[test]
     fn switch_hover_zone_covers_the_reserved_width() {
         use super::Metrics;
-        // ⚠ 用纯构造的 `Metrics`，**不**用 `current_content()`：后者读配置，
+        // ✗ 用纯构造的 `Metrics`，不用 `current_content()`：后者读配置，
         //   而单测进程里 `Config` 未初始化（`Config not initialized` 直接 panic）。
         let m = Metrics::for_scales(120, crate::config::TaskbarContentScale::Default);
         let gap = m.icon_text_gap;
@@ -10484,7 +10480,7 @@ mod tests {
     // ── 逐项布局（tooltip 命中区与绘制共用同一份） ──
     /// ✓ `item_rects` 必须与**绘制循环**逐字同源。
     ///
-    /// 旧实现只用 running `cursor` 逐项自增、用完即弃 ⇒ tooltip 若自行重算就是
+    /// 若第二处自行按 running `cursor` 重算就是
     /// **第二个布局来源**，分叉后提示会挂到错误设备上且**不报错**。
     ///
     /// 本条把「首项贴 `pad_x`、逐项加 `item_gap`」钉死：
@@ -11690,7 +11686,7 @@ mod tests {
         );
     }
 
-    /// ✗ 间距换算**必须走任务栏 DPI**，✗ 不许走 `m.dip()`（内容 DPI）。
+    /// ✗ 间距换算**必须走任务栏 DPI**，不许走 `m.dip()`（内容 DPI）。
     ///
     /// 依据（本机实测）：`taskbar_content_scale = "smaller"` ⇒
     ///   `content_dpi = 120 / 1.25 = 96` ⇒ `m.dip(10) == 10`，而按任务栏 DPI
@@ -11789,10 +11785,9 @@ mod tests {
 
     /// ✗ `auto_left` 必须**贴空隙左缘**（`offset = 0`）—— 判据来自真机证伪。
     ///
-    /// 依据（本机 2560 宽任务栏实测）：空隙 `x=869 w=1005`，而音乐面板只有
-    ///   `w=506` ⇒ **空隙是组件的 2 倍**。曾按「缝隙通常刚好等于窗口宽」把
-    ///   自动档归入居中，真机表现是组件被丢在空地正中、两侧各空 250px
-    ///   ⇒ 用户报「距离应用图标太远，之间有大片空白」。
+    /// 依据（本机 2560 宽任务栏实测）：空隙 `x=869 w=1005`，音乐面板只有
+    ///   `w=506` ⇒ **空隙是组件的 2 倍**，✗ 不得按「缝隙刚好等于窗口宽」归入居中：
+    ///   那样组件被丢在空地正中、两侧各空 250px（观感＝离应用图标太远）。
     ///
     /// 判别力：删掉 `"auto_left" => 0` 这一臂（退回 `_ => max_offset / 2`）
     ///   ⇒ 本用例的 `auto_left == slot_x` 立刻转红（会得到 `slot_x + 249`）。
@@ -12057,7 +12052,7 @@ mod tests {
 
     /// ✓ 无底衬（`dst` 全 0）⇒ 合成结果必须**逐位等于**源像素。
     ///
-    /// 意义：钉住「改合成**不会回归**未悬停时的外观」—— 那是本次改动最大的回归风险面。
+    /// 意义：钉住「改合成**不会回归**未悬停时的外观」—— 合成路径是最大的回归风险面。
     /// 可证伪：把 `blend_over` 改成「恒返回 `dst`」⇒ 本条三条断言全红。
     #[test]
     fn blend_over_with_no_backdrop_is_identity() {
@@ -12115,7 +12110,7 @@ mod tests {
             (8, 50, 40),
             "125% 下底衬 r8/h50、封面 40px（本判据的前提）"
         );
-        // ✗ 照抄绝对值 = 20%，而底衬自身只有 16% ⇒ 封面比底衬还圆（用户报「圆角太大」）
+        // ✗ 照抄绝对值 = 20%，而底衬自身只有 16% ⇒ 封面比底衬还圆（观感＝圆角过大）
         assert_eq!(m.radius * 100 / m.icon, 20, "照抄绝对值得 20%");
         assert_eq!(m.radius * 100 / m.h, 16, "底衬自身比例 = 16%");
         assert_eq!(
@@ -12131,7 +12126,7 @@ mod tests {
         assert_eq!(cover_radius(40, &bad), bad.radius, "h<=0 ⇒ 退回底衬半径");
     }
 
-    /// ✗ 覆盖率必须**分档**，✗ 不许退回硬判据（否则角上仍是阶梯锯齿）。
+    /// ✗ 覆盖率必须**分档**，不许退回硬判据（否则角上仍是阶梯锯齿）。
     #[test]
     fn rounded_rect_coverage_is_graded_not_binary() {
         let (w, h, r) = (32, 32, 4);
@@ -12169,7 +12164,7 @@ mod tests {
             );
             prev = c;
         }
-        // ⚠ 粒度由**样本数**定（16 档，`hit * 255 / 16`），✗ 与缩放倍数 `S` 无关
+        // ✗ 粒度由**样本数**定（16 档，`hit * 255 / 16`），与缩放倍数 `S` 无关
         assert!(
             corner
                 .iter()
@@ -12180,7 +12175,7 @@ mod tests {
 
     /// ✓ 覆盖率与硬判据**不得漂移**（只钉两个**单向**约束）。
     ///
-    /// ✗ **不能断言「`cov == 255` ⇒ 硬判据为真」** —— 我第一版就是这么写的，
+    /// ✗ **不能断言「`cov == 255` ⇒ 硬判据为真」** ——
     ///   实测 `(3, 0)` 立刻转红。原因是两者问的**不是同一件事**：覆盖率采样的是
     ///   像素**面积**（4×4 子点），硬判据取的是**那个像素坐标点**。像素 `(3,0)`
     ///   的 16 个子点全在圆内、而坐标点 `(3,0)` 在圆外 —— **本就差半像素**，
@@ -12222,7 +12217,7 @@ mod tests {
         }
     }
 
-    /// ✗ **调用点**：封面遮罩必须走 `cover_radius`，✗ 不许直接用 `m.radius`。
+    /// ✗ **调用点**：封面遮罩必须走 `cover_radius`，不许直接用 `m.radius`。
     ///
     /// ⚠ 为什么只能钉调用点：圆角是逐像素遮罩，`draw_music_render` 需要真 HWND，
     ///   单测里**看不到画出来的结果** ⇒ 纯函数判据对「调用点传错对象」完全失明。
@@ -12310,7 +12305,7 @@ mod tests {
     ///   · 正确（RGB 按 `a/255` 缩放）⇒ 严格落在区间内；
     ///   · 错误（只压 alpha）      ⇒ G/B **冲出区间上限**（数值 207/197
     ///     都大于底衬 153）⇒ 一眼可辨。
-    /// ⚠ ✗ **不能用「色相（R:G:B 相对比例）不变」当判据**：预乘覆盖度
+    /// ✗ **不能用「色相（R:G:B 相对比例）不变」当判据**：预乘覆盖度
     ///   一变，比值就必然变（底衬对三分量贡献相同）⇒ 对该缺陷**结构性失明**。
     /// ⚠ 也不能用「按下的总亮度必须低于松开」：本例正确解总亮度 376 **高于**
     ///   松开态 310 —— 覆盖度降了、底衬透得更多 ⇒ 更亮是**物理事实**。
@@ -12784,9 +12779,9 @@ mod tests {
 
     /// ✓ **两个组件开关都关 ⇒ 整个组件不显示**（实测）。
     ///
-    /// ✗ **这一格此前从未被测过**，bug 就藏在那个空格里：
-    /// 旧用例（现名 `panel_follows_the_candidate_set_not_the_memory_alone`）的「零候选」那格用 `Config::default()`，
-    /// 而它的 `taskbar_panel` 默认是 **Devices** ⇒ 走的是「设备不可用 ⇒ None」
+    /// ✗ **「零候选」这一格不得用 `Config::default()` 构造**：
+    /// `panel_follows_the_candidate_set_not_the_memory_alone` 的「零候选」那格
+    /// 若沿用默认配置，其 `taskbar_panel` 是 **Devices** ⇒ 走「设备不可用 ⇒ None」
     /// 那条路，**碰不到**「记住的是音乐」这一支。
     /// ⇒ 「两个开关都关 + 记住=Music + 有会话」会**穿过** ① 的
     /// `Music if music_available` ⇒ 组件仍然存在，且留下的**恰是本应最后关闭的那块**。

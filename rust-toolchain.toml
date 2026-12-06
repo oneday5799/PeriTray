@@ -1,7 +1,7 @@
 # Rust 工具链固定版本 —— 本地与 CI 的单一来源
 #
 # ── 为什么固定 ──────────────────────────────────────────────
-# 2026-09-19 实测到一次「本地绿、CI 红」：本机 stable 是 1.96.0，而 CI 的
+# 实测到一次「本地绿、CI 红」：本机 stable 是 1.96.0，而 CI 的
 # `dtolnay/rust-toolchain@stable` 已推进到 1.98.1。后者往 clippy::all 新增了
 # `chunks_exact_to_as_chunks`，直接命中**存量**代码（src-tauri/src/app_icon.rs），
 # 在 CI 的 `-D warnings` 下变成编译错误。

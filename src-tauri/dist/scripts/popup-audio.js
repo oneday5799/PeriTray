@@ -383,7 +383,7 @@ async function showAudioContextMenu(x, y, device) {
   // ✓ 「钉到任务栏」——与设备信息页同一功能。
   //
   // ✓ 位置：**菜单最底部、「空间音效」之下**。
-  //    故本块刻意排在上面那段 await 之后追加——顺带天然满足
+  //    本块必须排在上面那段 await 之后追加，天然满足
   //    ✗「菜单项必须在所有 await 之后追加」：`showAudioContextMenu` 带
   //    `audioMenuToken` 重入令牌，提前追加会与空间音效查询竞态。
   //

@@ -1,12 +1,12 @@
 <p align="center">
-  <a href="README.md">简体中文</a> · <a href="README.en-US.md">English</a>
-</p>
-
-<p align="center">
   <img src="src-tauri/icons/128x128@2x.png" width="128" alt="PeriTray Logo">
 </p>
 
 <h1 align="center">PeriTray</h1>
+
+<p align="center">
+  <a href="README.md">简体中文</a> · <a href="README.en-US.md">English</a>
+</p>
 
 <p align="center">
   A lightweight Windows system-tray tool that monitors connected peripherals and shows their live status.

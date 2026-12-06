@@ -52,8 +52,8 @@ const MAX_WINDOWS_SCANNED: usize = 8192;
 
 /// 按 pid 找它的**主窗口**（面积最大的可见顶层窗口）。
 ///
-/// ✓ 口径与 .NET 的 `Process.MainWindowHandle` 同源（`ck/FluentFlyout`、
-///   `ck/AF-Media-Bar` 都用它）：**可见 + 面积最大**。
+/// ✓ 主窗口口径 = **可见 + 面积最大**（与 .NET 的 `Process.MainWindowHandle`
+///   同义）：可见者才可能是用户要回去的窗口，其中最大者即主窗。
 /// ⚠ pid 过滤**同时排掉了本进程**的窗口：widget 与 tooltip 都是本进程的
 ///   顶层窗口，激活它们等于「点了没反应」，而 `SetForegroundWindow` 会
 ///   **成功返回** ⇒ 更迷惑（所以这里必须靠 pid 过滤而不是事后判断）。
@@ -126,8 +126,8 @@ fn bring_window_to_front(pid: u32) -> Option<Activated> {
 /// ✓ 只在 AUMID **含 `!`** 时才用：`shell:AppsFolder` 的参数必须是
 ///   「包族名 + `!` + 应用 id」（`Spotify_zpdnekdrzrea0!Spotify`）；
 ///   Win32 应用自设的 AUMID（`com.vendor.player`）会被 shell 拒绝。
-///   ⚠ 这个 `!` 判据来自 `ck/AF-Media-Bar` 的同款实现（它也只认 `!`），
-///   不是本仓臆造。
+///   ⚠ 按 `!` 分档而不是猜「像不像包名」：`!` 是 shell 唯一能解析的
+///   分隔位，缺它就不是合法的 AppsFolder 参数（→ Wiki 15 §12）。
 /// ⚠ 走 `ShellExecuteW` 而不用 `Command::new`：`explorer.exe` 已在运行时，
 ///   `ShellExecute` 只是把请求转给它、自己立刻返回（实测毫秒级）⇒ 窗口
 ///   线程可接受；而 `Command::new` 会真的多起一个 explorer 进程。
@@ -152,7 +152,7 @@ fn shell_apps_folder(aumid: &str) -> bool {
     }
 }
 
-/// ✗ **浏览器一律不按 exe 重新启动**（与 `ck/FluentFlyout` 同款取舍）：
+/// ✗ **浏览器一律不按 exe 重新启动**：
 ///   浏览器的 exe 启动只会开一个**空白新窗口**，而用户的意图是「回到我正在
 ///   放音乐的那个标签页」⇒ 必须靠窗口激活，而浏览器多进程的窗口归属又
 ///   判不准 ⇒ 这里宁可不启动，也不开一个多余的空白窗。
@@ -171,8 +171,8 @@ fn is_browser_exe(exe_path: &str) -> bool {
 
 /// `ShellExecuteW` 直接跑目标 exe（应用已在跑但**没有可见窗口**时的兜底）。
 ///
-/// ✓ 依据 `ck/FluentFlyout`：它的第三段也是「`Process.Start(exe)`」，
-///   并且同样**排除了浏览器**（见 [`is_browser_exe`]）。
+/// ✓ 兜底口径：跑目标 exe，并且同样**排除浏览器**（见 [`is_browser_exe`]）——
+///   浏览器 exe 启动只会多开一个空白窗，与「回到放音乐的标签页」相反。
 /// ⚠ 对**已在运行**的进程，Windows 会把它当「启动该程序的另一个实例」
 ///   ——托盘类应用（无主窗口、只有气泡 UI）的典型行为就是**拉出它的窗口**。
 /// ⚠ 但这**依赖应用自己的单实例实现**（有的会转发到已有实例、有的真开新的）
@@ -196,7 +196,7 @@ fn launch_exe(exe_path: &str) -> bool {
 
 /// 点封面的主入口：把 AUMID 对应的应用拉到前台。
 ///
-/// ✓ **三段递进**（路线与 `ck/AF-Media-Bar` / `ck/FluentFlyout` 同源）：
+/// ✓ **三段递进**（前一段判不到才走下一段，路线 → Wiki 15 §12）：
 ///   ① 快照里的 pid → 找主窗口 → `ShowWindow(SW_RESTORE)` +
 ///      `SetForegroundWindow`。覆盖**有窗口的已运行应用**；
 ///   ② pid 在、但**一个可见窗口都没有**（托盘/气泡类应用；实测该应用的

@@ -164,7 +164,7 @@ async fn check_store_update(current_version: &str) -> Result<UpdateInfo, String>
     })
 }
 
-/// WinHTTP GET request, returns response body as String
+/// 用 WinHTTP 发 GET 请求，响应体按字符串返回。
 fn winhttp_get(host: &str, path: &str) -> Result<String, String> {
     let user_agent = crate::process::to_wide("PeriTray");
     let host_wide = crate::process::to_wide(host);
@@ -589,7 +589,7 @@ mod tests {
         assert_eq!(compare_version_nums(&[1, 10], &[1, 9]), Ordering::Greater);
     }
 
-    /// 预发布语义不应被本次改动破坏。
+    /// 预发布语义（beta < 正式版）必须保持不变。
     #[test]
     fn prerelease_semantics_preserved() {
         assert!(compare_versions("1.2.0-beta", "1.2.0"), "预发布 < 正式版");

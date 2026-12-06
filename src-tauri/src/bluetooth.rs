@@ -682,7 +682,7 @@ pub fn init_bt_event_handle(app: &tauri::AppHandle) {
     BT_EVENT_HANDLE.set(app.clone()).ok();
 }
 
-/// Check connection status of a single Bluetooth device by device_id
+/// 按 `device_id` 查单个蓝牙设备的连接状态。
 pub fn check_device_connection(device_id: &str) -> Option<bool> {
     find_paired_bluetooth_devices(false)
         .ok()?

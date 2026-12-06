@@ -138,7 +138,7 @@ pub fn query_devices_with(con: &WMIConnection, fresh: bool) -> Result<Vec<Device
         );
     }
 
-    // Temporarily hide status for devices not detected by WinRT Bluetooth API
+    // WinRT 蓝牙 API 没探测到的设备，暂时隐藏其状态
     for d in &mut all {
         if d.is_bluetooth && !bt_names.contains(&core_name(&d.name)) {
             d.status.clear();
@@ -463,7 +463,7 @@ fn fill_24g_battery(all: &mut [Device], targets: Vec<wireless_24g::BatteryTarget
     // 「设备为什么没电量」的第一层证据；
     // 内容变化时才输出，避免托盘轮询反复刷屏。
     // `×N` 是该型号下**不同身份键**的个数（N>1 即同型号多台）：
-    // 旧实现在这里看不出「两台同款」，正是串号缺陷长期不可见的原因之一。
+    // ✗ 只列型号名就看不出「两台同款」⇒ 串号缺陷不可见。
     if !targets.is_empty() {
         let mut models: Vec<(&str, &str)> = targets
             .iter()

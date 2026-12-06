@@ -29,7 +29,7 @@
         </svg>
         <svg class="icon-restore" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1">
           <!-- 后框只画上/右/下右段（前框覆盖处留口），与 WinUI 还原图标一致，
-               避免两框线段交叉（此前起笔画进前框内部，真机实测样式混乱） -->
+               避免两框线段交叉（起笔若画进前框内部就会交叉） -->
           <path d="M3.5 0.5h6v6h-3"/>
           <rect x="0.5" y="3.5" width="6" height="6"/>
         </svg>
@@ -56,7 +56,7 @@
   <div class="settings-resize-edge edge-sw" data-dir="SouthWest"></div>
   <div class="settings-resize-edge edge-se" data-dir="SouthEast"></div>
   <div class="settings-container">
-    <!-- Left Sidebar (NavigationView Pane) -->
+    <!-- 左侧边栏（NavigationView 窗格） -->
     <nav class="win-nav-left-panel">
       <div class="win-nav-indicator" id="nav-indicator"></div>
       <div class="win-nav-header">
@@ -122,12 +122,12 @@
       </div>
     </nav>
 
-    <!-- Right Content (NavigationView Content) -->
+    <!-- 右侧内容（NavigationView 内容区） -->
     <main class="win-nav-content">
       <div class="win-nav-page-header" id="page-header" data-i18n="settings.nav.general">通用设置</div>
 
       <div class="settings-tab-viewport">
-      <!-- Tab: General -->
+      <!-- 标签页：通用设置 -->
       <div class="tab-content active" id="tab-general">
       <div class="card">
         <div class="card-left">
@@ -464,7 +464,7 @@
       </div>
     </div>
 
-    <!-- Tab: Shortcut -->
+    <!-- 标签页：快捷键 -->
     <div class="tab-content" id="tab-shortcut">
       <div class="section-title" data-i18n="settings.shortcut.basic.section">基础快捷键</div>
       <div class="card">
@@ -559,7 +559,7 @@
       <div id="device-shortcut-list"></div>
     </div>
 
-    <!-- Tab: Device Info -->
+    <!-- 标签页：设备信息 -->
     <div class="tab-content" id="tab-device">
       <div class="card">
         <div class="card-left">
@@ -707,7 +707,7 @@
       <div class="device-groups" id="device-groups"></div>
     </div>
 
-    <!-- Tab: Audio -->
+    <!-- 标签页：音量控制 -->
     <div class="tab-content" id="tab-audio">
       <div class="card">
         <div class="card-left">
@@ -799,7 +799,7 @@
       </div>
     </div>
 
-    <!-- Tab: Taskbar -->
+    <!-- 标签页：任务栏 -->
     <div class="tab-content" id="tab-taskbar">
       <div class="card expandable" id="taskbar-widget-card">
         <div class="card-left">
@@ -870,7 +870,7 @@
              ✗ 改档位值必须同时改读取期迁移（`migrate_taskbar_position_value` /
              `migrate_taskbar_drag`）—— 老用户配置里存的是旧字面量，只改值不迁移
              会被归一化冲回默认档 ⇒ 用户**静默丢失设置**（无报错、无提示）。
-             ✓ 顺序对齐 EchoMusicNext 的位置下拉：自动两档在前，拖拽收尾。 -->
+             ✓ 顺序：自动两档在前，拖拽收尾。 -->
         <div class="win-combo-box" id="combo-taskbar-position">
           <button class="win-combo-btn" role="combobox" aria-expanded="false">
             <span class="win-combo-content" data-i18n="enum.pos-mode-h.auto-right">自动靠右</span>
@@ -960,7 +960,7 @@
       </div>
     </div>
 
-    <!-- Tab: About -->
+    <!-- 标签页：关于 -->
     <div class="tab-content" id="tab-about">
       <div class="win-infobar win-infobar-card" id="about-update-infobar" role="alert" hidden>
         <div class="card-left">

@@ -1,12 +1,12 @@
 <p align="center">
-  <a href="README.md">简体中文</a> · <a href="README.en-US.md">English</a>
-</p>
-
-<p align="center">
   <img src="src-tauri/icons/128x128@2x.png" width="128" alt="PeriTray Logo">
 </p>
 
 <h1 align="center">PeriTray</h1>
+
+<p align="center">
+  <a href="README.md">简体中文</a> · <a href="README.en-US.md">English</a>
+</p>
 
 <p align="center">
   一款轻量级的 Windows 系统托盘外设监控工具，实时显示所有连接设备的状态信息。

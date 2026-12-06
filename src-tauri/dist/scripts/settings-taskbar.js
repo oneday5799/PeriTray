@@ -49,8 +49,6 @@ function initTaskbarWidgetCard() {
   const expandable = createExpandableCard(items, arrow);
 
   // ✓ 开关 → `config.taskbar_widget_enabled`。
-  // ⚠ 判据写 `=== true` 而不是 `!!get()`：`!!undefined` 会把「老配置缺键」翻成 true，
-  //    与「默认关闭」相悖（后端读入时已把老配置迁移成显式 true）。
   bindToggle("toggle-taskbar-widget", {
     get: () => config.taskbar_widget_enabled === true,
     set: (v) => { config.taskbar_widget_enabled = !!v; },
@@ -160,10 +158,6 @@ function initTaskbarMusicCard() {
   const toggle = document.getElementById("toggle-taskbar-music");
   if (!card || !toggle) return;
 
-  // ⚠ 判据写 `=== true` 而不是 `!!get()`：`!!undefined`（老配置缺键）会得到 false，
-  //    而 false 恰是本项默认值 —— 结果对，但**读法有歧义**（分不清「显式关」与「没这个键」）。
-  //    与上面那个开关的 `!== false` 写法**不同是有意的**：那边默认 true、本项默认 false，
-  //    两边都得按「字段缺键时的默认值」选方向，别互相照抄。
   // ⚠ 落盘是**必须的**：后端 `config::taskbar_panel_for` 直接读本字段，
   //    不落盘 = 开关点了没反应。
   bindToggle("toggle-taskbar-music", {

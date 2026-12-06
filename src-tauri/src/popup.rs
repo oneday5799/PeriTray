@@ -19,7 +19,7 @@ const POPUP_TASKBAR_GAP: f64 = 13.0;
 /// 滑动起点再往屏幕外多退的距离（逻辑像素）。
 const POPUP_SLIDE_OFFSCREEN: f64 = 10.0;
 
-/// cubic-bezier(0.62, 0, 0.32, 1) easing — same as win11React
+/// Win11 标准缓动 `cubic-bezier(0.62, 0, 0.32, 1)` 的求值。
 fn cubic_bezier(t: f64) -> f64 {
     let p1x = 0.62;
     let p2x = 0.32;

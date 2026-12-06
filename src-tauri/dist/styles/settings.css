@@ -32,8 +32,8 @@ body:not(:has(.settings-title-bar)) .settings-container {
 
 /* ✗ 不得透明：DWM 在窗口失焦重画时于窗口顶合成不透明标题 band（20348 上
  * 全部属性开关无效，穷尽实证见 Wiki 07 §17.1），透过透明像素露出——恒铺
- * 0.97 不透明底衬遮盖（「聚焦透明、失焦瞬切底衬」的动态遮盖因 JS 延迟
- * 追不上 DWM 重画而闪烁，已实测否决）。 */
+ * 0.97 不透明底衬遮盖（「聚焦透明 + 失焦瞬切底衬」的动态遮盖方案已否决，
+ * 实证记录见 Wiki 07 §17.1）。 */
 html[data-material] .settings-title-bar {
   background: var(--material-topbar) !important;
   border-bottom-color: var(--material-border) !important;
@@ -99,7 +99,7 @@ html[data-material] .settings-title-bar {
   background: transparent;
 }
 
-/* ── Left Sidebar (NavigationView Pane) ──────── */
+/* ── 左侧边栏（窗格） ───────────────── */
 .win-nav-left-panel {
   width: 240px;
   flex-shrink: 0;
@@ -153,7 +153,7 @@ html[data-material] .settings-title-bar {
   min-height: 36px;
 }
 
-/* ── Navigation Indicator (single element, WinUI NavigationView style) ──────── */
+/* ── 导航指示条（单元素，WinUI NavigationView 样式） ───────────────── */
 .win-nav-left-panel .win-nav-indicator {
   left: 8px;
   top: 0;
@@ -162,7 +162,7 @@ html[data-material] .settings-title-bar {
   z-index: 10;
 }
 
-/* ── Right Content (NavigationView Content) ──────── */
+/* ── 右侧内容（内容区） ────────────────── */
 .win-nav-content {
   flex: 1;
   display: flex;
@@ -210,14 +210,14 @@ html[data-material] .settings-title-bar {
   padding: var(--page-padding);
 }
 
-/* Slide Navigation Transition (WinUI SlideNavigationTransitionInfo, vertical) */
+/* 滑动导航过渡（WinUI SlideNavigationTransitionInfo，纵向） */
 /* 进入面板置于离开面板之上（侧栏序与面板 DOM 序不一致，反向切换时必须显式提层） */
 .settings-container .tab-content.slide-enter-down {
   z-index: 1;
   animation: SlideFromBottom_Enter 450ms var(--ease-decel) both;
 }
 
-/* Leave to top (forward navigation) */
+/* 向上离开（前进导航） */
 .settings-container .tab-content.slide-leave-up {
   animation: SlideFromBottom_Leave 167ms var(--ease-accel) both;
 }
@@ -263,7 +263,7 @@ html[data-material] .settings-title-bar {
   overflow: visible;
 }
 
-/* ── Filter regex ─────────────────────────────── */
+/* ── 过滤正则 ───────────────────────────────── */
 .filter-regex-wrap {
   max-height: 0;
   overflow: hidden;
@@ -297,7 +297,7 @@ html[data-material] .settings-title-bar {
   justify-content: flex-end;
 }
 
-/* ── About tab ────────────────────────────────── */
+/* ── 关于标签页 ────────────────────────────────── */
 /* 关于卡使用标准卡片尺寸（header 60px，列表自然出血到左右下边缘） */
 
 .about-info-card .card-desc {

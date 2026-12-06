@@ -115,8 +115,8 @@ function renderGroups() {
 
       const nameEl = document.createElement("div");
       nameEl.className = "card-item-name";
-      // ✓ 必须走 `getDisplayName`（别名两级查找）：此前直接写 `dev.name`，
-      //    导致**在弹出窗口改过名、设置页仍显示原名**——同一台设备两处名字不一致。
+      // ✓ 必须走 `getDisplayName`（别名两级查找）：直接写 `dev.name` 只认原名，
+      //    ⇒ **弹出窗口改过名、设置页仍显示原名**——同一台设备两处名字不一致。
       //    `title` 一并给出别名，否则被省略号截断时无从查证。
       const shownName = getDisplayName(dev, config.device_names || {});
       nameEl.textContent = shownName;
@@ -157,7 +157,7 @@ function initDeviceFilterTab() {
     onChange: async () => { await loadDevicesAsync(); }
   });
 
-  // Filter regex input
+  // 过滤正则输入框
   const regexInput = document.getElementById("filter-regex");
   regexInput.value = config.filter_regex || "";
 
@@ -228,7 +228,7 @@ function initDeviceFilterTab() {
     set: (v) => { config.use_system_bt = v; }
   });
 
-  // Open 2.4G device list button
+  // 「打开 2.4G 设备列表」按钮
   document.getElementById("btn-add-24g").addEventListener("click", async () => {
     try {
       await invoke("open_24g_device_file");
@@ -237,7 +237,7 @@ function initDeviceFilterTab() {
     }
   });
 
-  // Help link for 2.4G device
+  // 2.4G 设备的帮助链接
   document.getElementById("help-24g").addEventListener("click", async () => {
     try {
       await invoke("open_url", { url: "https://github.com/oneday5799/PeriTray#24g-%E8%AE%BE%E5%A4%87%E6%94%AF%E6%8C%81" });

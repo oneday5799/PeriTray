@@ -18,7 +18,7 @@ jobs:
   check:
     runs-on: windows-latest
     env:
-      # dtolnay/rust-toolchain 的 action 原本会设这个值，换成手写步骤后显式保留：
+      # 该值由 dtolnay/rust-toolchain 的 action 负责设；本仓手写步骤 ⇒ 必须显式保留：
       # CI 里增量编译只让 target 膨胀、缓存变大，没有收益。
       CARGO_INCREMENTAL: "0"
     steps:

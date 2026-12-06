@@ -169,7 +169,7 @@ fn make_panic_hook(
 /// 告知；后台线程只落日志（`standard_log!` + stderr 双通道），把栈展开还给 panic 运行时。
 ///
 /// 副作用（知情）：release 下后台线程 panic 现在会**真的**走到 `abort()`，
-/// 即整个进程终止（此前是「弹框 + 线程僵死 + 进程存活」）。这是 `panic = "abort"`
+/// 即整个进程终止。这是 `panic = "abort"`
 /// 的既定语义，也是「快速失败优于带病运行」的选择；若不希望如此，
 /// 应改为 `panic = "unwind"` 并让后台任务自行兜底，而不是靠 hook 卡住进程。
 fn install_panic_hook() {
@@ -258,8 +258,8 @@ fn wait_process_exit(_pid: u32, _timeout_ms: u32) {}
 
 /// 探活连续超时几次判定「事件循环僵死」⇒ 自愈重启。
 ///
-/// 单次超时（5s）可能只是偶发瞬时卡顿（GC、磁盘抖动、杀软扫描），
-/// 连续两次（最坏 ~40s）才足以判定僵死。抽成纯函数以便边界单测。
+/// 单次超时（2s）可能只是偶发瞬时卡顿（GC、磁盘抖动、杀软扫描），
+/// 连续两次（最坏 ~10s）才足以判定僵死。抽成纯函数以便边界单测。
 fn should_restart(stuck_streak: u32) -> bool {
     stuck_streak >= 2
 }
@@ -741,7 +741,7 @@ fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
                         return;
                     }
                 }
-                // 失焦关闭此前全程沉默，排障时无法与其它关闭路径区分
+                // 失焦关闭若不记日志则全程沉默，排障时无法与其它关闭路径区分
                 // （「点顶部即收起」排查靠它定罪），状态变化留 standard
                 standard_log!("[popup] blur-close triggered");
                 // close_popup 内部自带 ANIMATING/is_visible 防护，
@@ -826,7 +826,7 @@ fn main() {
 
     install_panic_hook();
 
-    // Init COM with apartment-threaded mode (same as Tauri) BEFORE Tauri starts.
+    // 先按 apartment-threaded 模型初始化 COM（与 Tauri 一致），必须在 Tauri 启动前完成。
     // 供 bluetooth/audio 等 WinRT 消费方使用；wmi 0.18 已在查询侧经 CoIncrementMTAUsage 自行初始化
     unsafe {
         let hr = windows_sys::Win32::System::Com::CoInitializeEx(
@@ -877,7 +877,7 @@ fn main() {
                 // popup 每次点击都重定位，持久化无意义且会以旧物理坐标覆盖新算位置
                 .with_denylist(&["popup"])
                 // ✗ 必须剔除 DECORATIONS 位：插件恢复时按存量文件调
-                // set_decorations（旧版有框时代的 decorated:true 已固化在
+                // set_decorations（有框时代的 decorated:true 可能固化在
                 // .window-state.json）⇒ tao flags 的 MARKER_DECORATIONS 永久
                 // 置位 ⇒ 此后每次 apply_diff（含 toggleMaximize 的 MAXIMIZED
                 // 翻转）都经 to_window_styles 写回 CAPTION|SYSMENU——最大化态

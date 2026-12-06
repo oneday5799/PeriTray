@@ -51,10 +51,10 @@
  *   代价是换成了「改 channel 的人必须自己把本脚本跑一遍」——故 `rust-toolchain.toml`
  *   文件头写了升级三步（跑五道闸门 / 看 CI 十步全绿 / 同步 Wiki 08）。
  *   立此条的实测依据：浮动的 `@stable` 推进到 1.98 后新增 `chunks_exact_to_as_chunks`，
- *   命中**存量**代码 `src-tauri/src/app_icon.rs:477`，在 `-D warnings` 下成为编译错误
+ *   命中**存量**代码（`app_icon.rs` 的分块遍历），在 `-D warnings` 下成为编译错误
  *   （已修，`d8a483c`）。
  * · `significant_drop_in_scrutinee`（nursery，默认关）实测命中 1 处
- *   （`src/windows.rs:146` 的 `if let Some(info) = *lock_unpoisoned(...)`，
+ *   （`src-tauri/src/windows.rs` 的 `if let Some(info) = *lock_unpoisoned(...)`，
  *   守卫活到 `if let` 结束）——该处 body 只有 `return info;`，**当前无害**；
  *   未启用该 lint（nursery 组随版本变动，不宜进闸门），仅此登记。
  */

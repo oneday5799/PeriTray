@@ -366,8 +366,8 @@ fn should_delete_log(name: &str, retention: crate::config::LogRetention, today_d
 /// 判断日志文件是否正被**任意进程**持有（活动性探测）。
 ///
 /// **为什么需要它**：`Once` 保留策略下 `should_delete_log` 一律返回 true，而
-/// 「跳过活动日志」原本只比对**本进程**的文件名（`log_path()` 按 pid 命名）。
-/// 于是第二个实例启动时——也就是用户双击图标的最高频路径——会把**主实例正在写**
+/// 「跳过活动日志」只比对**本进程**的文件名（`log_path()` 按 pid 命名）是不够的：
+/// 否则第二个实例启动时——用户双击图标的最高频路径——会把**主实例正在写**
 /// 的 `debug_once_{主pid}.log` 删掉；主实例的写线程仍缓存着该句柄（`LogSink`），
 /// 后续日志全部写进「已从目录删除」的文件 ⇒ 磁盘有数据但目录里看不见。
 /// `clean_old_logs()` 早于单实例插件注册（`main.rs`），故单实例机制帮不上忙。
@@ -665,7 +665,7 @@ pub fn shell_open(file: &str, params: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-/// 打开旧版声音控制面板 (mmsys.cpl)
+/// 打开传统声音控制面板 (mmsys.cpl)
 pub fn open_sound_panel(panel: &str) {
     let _ = shell_open(
         "rundll32.exe",
@@ -1243,7 +1243,6 @@ mod tests {
     }
 
     /// 打不开目标（此处指向一个已存在的目录）时：不得 panic，也不得写坏进程状态。
-    /// 旧实现在此处是 `return`，新实现同样如此；本用例防止把 `unwrap` 引回来。
     #[test]
     fn write_batch_failure_does_not_panic() {
         let dir = tmp_path("open_fail");

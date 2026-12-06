@@ -67,7 +67,7 @@ pub enum TaskbarContentScale {
     /// **默认档**：内容按**系统（任务栏）DPI** 布局，即与底衬同口径。
     ///
     /// ✗ 这一档在 之前叫 `follow_system`（文案「跟随系统」）——
-    ///   改名时**语义不变**，只是文案贴合实际（它本来就是本设置引入前的行为）。
+    ///   改名时**语义不变**，只是文案贴合实际。
     #[default]
     Default,
     /// **偏小档**：内容按**比系统低一档**的 DPI 布局（125% ⇒ 100%，
@@ -332,10 +332,8 @@ pub struct Config {
     /// ✗ **与 `pinned_taskbar_devices` 是两个独立维度，缺一不可**：
     /// · 本字段 = 「要不要**显示**这个窗」；
     /// · `pinned_taskbar_devices` = 「这个窗里**显示谁**」。
-    /// 关掉本字段**不碰** `pinned_taskbar_devices` ⇒ 用户重新打开时设备列表原样回来，
-    /// 不必重新勾选（这正是「关闭后保留任务栏设备的信息」这条要求的落点）。
-    /// ⇒ 旧版把「列表非空」当显示开关的做法**必须退役**：那样「关掉」就等于
-    /// 「清空列表」，与「关闭只隐藏」这条要求直接冲突。
+    /// ✓ 关掉本字段**不碰** `pinned_taskbar_devices` ⇒ 重新打开时设备列表原样回来，不必重新勾选。
+    /// ✗ 不得把「列表非空」当显示开关：那样「关掉」等于「清空列表」，与「关闭只隐藏」直接冲突。
     ///
     /// ✓ 用裸 `bool` 而**不是** `Option<bool>`（`Option` 路线已试过并否决）：
     ///   serde 对 `None` **跳过序列化** ⇒ 新装用户配置里永远没这个键
@@ -406,7 +404,7 @@ pub struct Config {
     ///
     /// · 关（默认）：任务栏只画**已连接**的钉住设备；设备连上后由 `device-changed` /
     ///   `a2dp-changed` 事件驱动刷新自动出现；全未连接时整窗为透明帧（不可见、不命中）。
-    /// · 开：与旧行为一致——钉住设备**常驻**，离线占位条目置灰（`should_dim_item`）。
+    /// · 开：钉住设备**常驻**，离线占位条目置灰（`should_dim_item`）。
     ///
     /// ✗ 「全未连接 ⇒ 拆窗」不可行：`refresh_async_with` 在未挂载时早退，而取数是
     ///   快照的**唯一**生产者 ⇒ 拆窗后快照永不更新、永远重挂不回来。
@@ -566,7 +564,7 @@ const VALID_TASKBAR_POSITIONS: &[&str] = &[
 /// 低电量阈值个数上限（与前端 `settings-devices.js` 的「最多5个阈值」一致）
 const MAX_BATTERY_THRESHOLDS: usize = 5;
 /// 电量刷新间隔的合法区间（秒），与前端 blur 校验的「须为10-3600的整数」一致。
-/// 注意 `tray.rs` 读取时只用 `.max(10)` 钳制了下界，上界原本无兜底。
+/// 注意 `tray.rs` 读取时只用 `.max(10)` 钳下界 ⇒ 上界只由这里兜。
 const MIN_BATTERY_REFRESH_SECS: u32 = 10;
 const MAX_BATTERY_REFRESH_SECS: u32 = 3600;
 
@@ -712,10 +710,10 @@ fn fold_pinned_alias_into_device_names(config: &mut Config) -> bool {
 /// ⇒ 于是「同一台设备在两个页面名字形态不同」这件事，只能靠**把两种形态都写上**来抹平：
 /// 读取侧 `resolve_device_name` 三级回退，两处都能命中。
 ///
-/// ✗ **若只写 `device_names[original]`**（旧实现），从音量页改名后设备页/任务栏
+/// ✗ **若只写 `device_names[original]` 一种形态**，从音量页改名后设备页/任务栏
 /// **仍显示原名** —— 既不报错也不告警的**静默失效**（已由单测钉住）。
 ///
-/// 语义与旧实现完全兼容：
+/// 语义规则：
 /// · `new_name` 为空、或与原名相同 ⇒ 视为「恢复默认」，**两种形态都删净**；
 /// · 否则两种形态都写入同一个自定义名。
 ///
@@ -1128,7 +1126,7 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Combined regex for all device exclusion filters (case-insensitive)
+    /// 设备排除过滤的合并正则（大小写不敏感）。
     fn default_filter_regex() -> String {
         "Virtual|虚拟|^HID|^符合 HID|Audio Device|Audio 设备|Hands-Free|A2DP|gvinput Device|英特尔\\(R\\)|^NVIDIA"
             .to_string()

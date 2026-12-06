@@ -1,4 +1,4 @@
-# pack.ps1 - Create MSIX package using MakeAppx.exe
+﻿# pack.ps1 —— 用 MakeAppx.exe 生成 MSIX 包
 param(
     [string]$Target = "x64",
     [string]$Version = "1.3.5.0"
@@ -11,18 +11,18 @@ $StageDir = Join-Path $ScriptDir "stage"
 $outputDir = Join-Path $ScriptDir "output"
 $outputMsix = Join-Path $outputDir "PeriTray_${Version}_${Target}.msix"
 
-# Ensure stage directory exists
+# 确保 staging 目录存在
 if (-not (Test-Path $StageDir)) {
     Write-Error "Stage directory not found. Run stage.ps1 first."
     exit 1
 }
 
-# Create output directory
+# 创建输出目录
 if (-not (Test-Path $outputDir)) { 
     New-Item -ItemType Directory -Path $outputDir -Force | Out-Null 
 }
 
-# Find MakeAppx.exe
+# 定位 MakeAppx.exe
 $makeAppxPaths = @(
     "C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\MakeAppx.exe",
     "C:\Program Files (x86)\Windows Kits\10\bin\10.0.22621.0\x64\MakeAppx.exe",
@@ -42,10 +42,10 @@ if (-not $makeAppx) {
 
 Write-Host "Using MakeAppx: $makeAppx" -ForegroundColor Cyan
 
-# Remove old file
+# 删除旧包文件
 if (Test-Path $outputMsix) { Remove-Item $outputMsix -Force }
 
-# Create MSIX package
+# 生成 MSIX 包
 Write-Host "Creating MSIX package..." -ForegroundColor Cyan
 & $makeAppx pack /d $StageDir /p $outputMsix /nv /o
 

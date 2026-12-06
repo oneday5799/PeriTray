@@ -1108,7 +1108,7 @@ pub struct MergedDevice {
 /// 若上游填入占位容器（`{…-ffffffffffff}`），占位容器上的多条无关设备就会
 /// **静默并成一条**（Spec §3.1：「比现状更糟」）。
 ///
-/// ✗ 今天的上游是安全的（`wmi_query.rs:242/333` 走 `device_key`，内部已过 `usable_container`），
+/// ✗ 今天的上游是安全的（`wmi_query.rs` 的 `query_pnp_devices` / `query_bt_devices` 走 `device_key`，内部已过 `usable_container`），
 /// 所以本函数在生产路径上**恒返回 `Some`** —— 它是**结构性防御**，不是补漏。
 /// 判据刻意做得极保守：**只拒绝 `c:` 级里不可用的容器**，其余一律原样放行
 /// （`i:` / `n:` 无可校验的语义，且它们的降级代价是「拆细」而非「串号」，方向安全）。
@@ -1188,7 +1188,7 @@ pub fn merge_by_identity(
         // ✗ **键必须过 `usable_container` 重置**，不可直接信任 `d.device_key`。
         //
         // 今天的生产端是安全的：`Device.device_key` 来自
-        // `wmi_query.rs:242`（PnP）与 `:333`（蓝牙）的 `device_identity::device_key(..)`，
+        // `wmi_query.rs` 的 `query_pnp_devices` 与 `query_bt_devices` 里的 `device_identity::device_key(..)`，
         // 而它内部的 `usable_container` 已排除占位容器 ⇒ 占位时该字段本就是 `None`。
         //
         // ⚠ 但那是**上游的巧合**，不是本函数的保证。若沿用 `d.device_key` 原文，
@@ -1602,8 +1602,8 @@ mod tests {
     ///
     /// 为什么这条单测必须最先存在：
     /// 任务栏设备选择器（`merge_by_identity`）的**整条合并判据**建立在这个等式上。
-    /// 此前只有 `probe-keyalign.py`（用 **Python 重实现**两个 key 函数）得出「相等」的结论
-    /// —— 那是**文档级验证，不是可执行验证**。若两键实际不逐字相等，
+    /// ⚠ 用 **Python 重实现**两个 key 函数比对得出的「相等」是
+    ///   **文档级验证、不是可执行验证**。若两键实际不逐字相等，
     /// 合并会在真机上**静默不合并**（不报错、不告警、不 panic），
     /// 而用手写 key 的单测**照样全绿**。**这是最危险的一类假验收。**
     ///
@@ -2565,7 +2565,7 @@ mod tests {
     }
 
     /// ✗ **防御性契约**：即使有人把**占位容器**填进 `Device.device_key`
-    /// （今天 `wmi_query.rs:242/333` 不会 —— 它走 `device_key`，内部已过 `usable_container`），
+    /// （今天 `wmi_query.rs` 的 `query_pnp_devices` / `query_bt_devices` 不会 —— 走 `device_key`，内部已过 `usable_container`），
     /// `merge_by_identity` 也必须**自己复核**，不得把「键已过滤」的责任全押给上游。
     ///
     /// ⚠ 本用例**会转红**：它暴露过「直接信任 `d.device_key`」的实现
@@ -3038,13 +3038,13 @@ mod tests {
     /// **`fallback` 字段的对外契约**：由后端算好返回，前端**零字符串处理**、原样回传。
     ///
     /// ── 为什么让后端算（**不是**因为前端算会得到不同结果）────────────────────
-    /// 前端有一个 `simplifyDeviceName`（`common.js:139`），它与 `core_name` 在**两个维度**
+    /// 前端有一个 `simplifyDeviceName`（`common.js` 的 `window.simplifyDeviceName`），它与 `core_name` 在**两个维度**
     /// 上不等价：① JS 取 `indexOf("(")` 而 Rust 取 `find(" (")`（要求前导空格）；
     /// ② Rust 剥 17 种协议后缀而 JS 不剥。实测 `"耳机 (WH-1000XM5 Stereo)"`：
     /// Rust 得 `WH-1000XM5`、JS 得 `WH-1000XM5 Stereo` ⇒ **两函数确实不等价**。
     ///
     /// ⚠ **但这条不等价在「选择器 → fallback」路径上不可达**：`m.name` 经 `pick_display_name`
-    /// 时**已经过一次 `core_name`**（该函数 `:526`），故它**恒为短名、不含括号**
+    /// 时**已经过一次 `core_name`**，故它**恒为短名、不含括号**
     /// ⇒ 前端即便拿它去喂 `simplifyDeviceName` 也是**恒等返回**，与后端结果**必然相同**。
     ///
     /// ⇒ 真正的理由只有**判据单一来源**：让「写入配置的 fallback」与「显示侧的判据」

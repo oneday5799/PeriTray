@@ -21,22 +21,22 @@ img {
  * base.css — 主窗口 + 设置页共享样式
  *
  * 目录：
- *   1.  Theme tokens          设计令牌（明/暗主题 + 缓动曲线）
+ *   1.  主题令牌              设计令牌（明/暗主题 + 缓动曲线）
  *   2.  窗口材质              data-material 统一材质层
- *   3.  Scrollbar             滚动条
- *   4.  Section title / Loading / Card / Navigation / Icon button / Button
- *   5.  Text field / Toggle switch
- *   6.  Flyout surface(4)     tooltip / toast 表面
- *   7.  Tooltip
- *   8.  Dialog                对话框
- *   9.  Context menu          右键菜单
- *   10. Flyout surface(8)     右键菜单浮层
- *   11. Toast                 通知
+ *   3.  滚动条
+ *   4.  小节标题 / 加载 / 卡片 / 导航 / 图标按钮 / 按钮
+ *   5.  文本框 / 开关
+ *   6.  浮出表面(4)           tooltip / toast 表面
+ *   7.  工具提示
+ *   8.  对话框
+ *   9.  右键菜单
+ *   10. 浮出表面(8)           右键菜单浮层
+ *   11. 通知
  *
  * 设置页专属组件（ComboBox/NumberBox/Infobar/更新浮层/过滤文本域）
  * 见 settings.css 尾部「设置页专属组件」分区。
  */
-/* ── Theme tokens (shared: settings page + main window) ─────── */
+/* ── 主题令牌（共享：设置页 + 主窗） ───────────────── */
 :root {
   --page-bg: #f3f3f3;
   --card-bg: #ffffff;
@@ -229,7 +229,7 @@ html[data-material] .card:hover { background: var(--material-card-hover) !import
 html[data-material] .card.expandable.no-hover:hover { background: var(--material-card) !important; }
 html[data-material] .card.expandable .card-items { background: var(--material-card) !important; }
 
-/* Windows 11 native scrollbar */
+/* Windows 11 原生滚动条 */
 ::-webkit-scrollbar {
   width: 10px;
 }
@@ -264,7 +264,7 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
   border-width: 2px;
 }
 
-/* ── Section title (shared) ─────────────────────────── */
+/* ── 小节标题（共享） ────────────────────────────── */
 .section-title {
   font-size: 14px;
   font-weight: 600;
@@ -274,7 +274,7 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
   padding: 0;
 }
 
-/* ── Loading placeholder (shared) ───────────────────── */
+/* ── 加载占位（共享） ─────────────────────────── */
 .loading {
   text-align: center;
   padding: 40px 0;
@@ -282,7 +282,7 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
   font-size: 14px;
 }
 
-/* ── Card component (shared: settings page + main window) ───── */
+/* ── 卡片组件（共享：设置页 + 主窗） ──────────────── */
 .card {
   display: flex;
   align-items: center;
@@ -533,7 +533,7 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
   height: 60px;
 }
 
-/* ── Navigation (shared: settings left pane + popup top bar) ── */
+/* ── 导航（共享：设置左栏 + 弹出面板顶栏） ─────────── */
 .win-nav-item {
   position: relative;
   box-sizing: border-box;
@@ -604,7 +604,7 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
   backface-visibility: hidden;
 }
 
-/* ── Icon button (shared base) ─────────────────────── */
+/* ── 图标按钮（共享基座） ────────────────────────── */
 .win-nav-icon-btn,
 .mute-btn,
 .shortcut-clear-btn {
@@ -639,7 +639,7 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
   color: var(--pressed-text);
 }
 
-/* ── Button (shared) ─────────────────────────────── */
+/* ── 按钮（共享） ───────────────────────────────── */
 .dialog-btn,
 .connect-btn,
 .add-device-btn,
@@ -729,7 +729,7 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
   cursor: not-allowed;
 }
 
-/* Link / hyperlink */
+/* 超链接 */
 .setting-link {
   font-size: 12px;
   color: var(--link);
@@ -763,7 +763,7 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
   background: var(--link-pressed-bg);
 }
 
-/* ── Text field (shared) ─────────────────────────── */
+/* ── 文本框（共享） ────────────────────────────── */
 .dialog-input,
 .shortcut-key-input {
   box-sizing: border-box;
@@ -1064,7 +1064,7 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
   background: var(--danger-pressed-bg);
 }
 
-/* ── Toggle switch (shared) ─────────────────────── */
+/* ── 开关（共享） ──────────────────────────── */
 .toggle {
   position: relative;
   display: inline-block;
@@ -1125,7 +1125,7 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
   backdrop-filter: var(--flyout-backdrop);
 }
 
-/* ── Tooltip (shared) ────────────────────────────── */
+/* ── 工具提示（共享） ────────────────────────────── */
 /* 应用名 tooltip：页面内 fixed 定位，超出边界自动避让 */
 .session-tip {
   position: fixed;
@@ -1222,7 +1222,7 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
   }
 }
 
-/* ── Dialog (shared) ─────────────────────────────── */
+/* ── 对话框（共享） ──────────────────────────────── */
 .dialog-overlay {
   position: fixed;
   inset: 0;
@@ -1294,7 +1294,7 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
   margin-top: 8px;
 }
 
-/* ── Context menu (shared) ───────────────────────── */
+/* ── 右键菜单（共享） ──────────────────────────── */
 .context-menu-item {
   min-height: 32px;
   margin: 2px 5px;

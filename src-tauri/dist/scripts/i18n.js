@@ -66,8 +66,8 @@ function i18nReady() {
 //   覆写它，口径见 tools/check-i18n.mjs 判据 6 的「首帧占位」豁免。
 // ✓ `data-i18n-tip` 走的是第四条通道「改属性而不改文本」：`[data-tip]` 的提示串由
 //   settings.js 在 pointerenter 时读 `el.dataset.tip`，而宿主元素的文本是「?」字形，
-//   ✗ 不能套 `data-i18n`（那会把「?」整棵子树覆写成词条）。✓ 与另两条属性通道同形，
-//   键名仍由判据 5 的 `data-i18n*` 模式在册校验。
+//   ✗ 不能套 `data-i18n`（那会把「?」整棵子树覆写成词条）。
+//   ✓ 与另两条属性通道同形，键名仍由判据 5 的 `data-i18n*` 模式在册校验。
 function applyI18n(root = document) {
   if (!I18N.loaded) return 0;
   let n = 0;

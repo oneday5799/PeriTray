@@ -87,7 +87,7 @@ function main() {
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
     // ⚠ Windows 上 cargo 是 .cmd，必须 shell:true 才能被找到。
-    // ✗ **stdin 必须 `ignore`**：本机（2026-09 实测，与 `tools/check.mjs:291`
+    // ✗ **stdin 必须 `ignore`**：本机（与 `tools/check.mjs` 的 node --check 是
     //    同一根因）子进程 stdin 走 pipe 时 node 恒抛 `EBUSY`（`spawnSync cmd.exe EBUSY`）
     //    ⇒ 判据会对**所有**输入假红。切勿删这个 `ignore` 改回默认 pipe。
     stdio: ["ignore", "pipe", "pipe"],

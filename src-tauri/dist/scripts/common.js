@@ -144,7 +144,7 @@ window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () 
 //   ⇒ 在这个**共享** handler 里同步，是唯一需要改的地方（两页都覆盖，且
 //   **不新增监听器、不新增取数**）。
 //
-// ⚠ `taskbarWidgetEnabled` 用 `let` 声明在下方（约 320 行），而这个监听器
+// ⚠ `taskbarWidgetEnabled` 用 `let` 声明在下方，而这个监听器
 //   在上方注册 —— **函数声明会提升、`let` 不会**，但事件是异步的，
 //   派发时整个脚本早已执行完毕 ⇒ 不存在 TDZ。仅此一处依赖该事实，已注记。
 onTauriEvent("config-changed", (event) => {
@@ -205,7 +205,7 @@ onTauriEvent("material-changed", (e) => {
 //   `apply_device_rename` 会把**两种形态归并**（长形态键 + 短名键都写），
 //   可**从设备页发起时入口键本身就是短名**，长形态键未必已存在 ⇒ 只写短名键。
 //   若读取侧只查精确键，音量页就永远查不到 ⇒「设备页改了名、音量页不变」。
-//   后端 `resolve_device_name` 本来就是两级查找，前端此前却是单键 ⇒ 两侧口径不一致。
+//   读取侧只查一层会和后端 `resolve_device_name` 的两级口径不一致。
 // ⚠ 边界：此处「短名」= `simplifyDeviceName`（取最外层括号内内容），而后端 `core_name`
 //   还会剥蓝牙协议后缀（` Stereo` / ` LE` …）。「类型 (设备名)」这种常见形态两者一致；
 //   带后缀的长形态回退会落空（此时退回显示括号内容，与关闭简化时的观感相同）。
@@ -661,7 +661,7 @@ window.bindComboBox = function (combo, selectedValue, onChange) {
     const rect = flyout.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) return;
 
-    // Edge strip at top (where button is), expand downward
+    // 顶部边缘条（按钮所在的那一段），向下展开
     const stripSize = 36;
     const margin = 15;
     const startRect = { left: 0, right: rect.width, top: 0, bottom: stripSize };

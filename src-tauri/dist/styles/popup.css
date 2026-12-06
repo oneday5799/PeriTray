@@ -8,7 +8,7 @@
   overflow: hidden;
 }
 
-/* ── WinUI NavigationView - Top pane ───────────── */
+/* ── WinUI NavigationView · 顶栏 ─────────────── */
 .win-nav-top-bar {
   position: relative;
   display: flex;
@@ -47,7 +47,7 @@
   color: var(--pressed-text);
 }
 
-/* Right-side footer buttons (refresh / settings) */
+/* 右侧底部按钮（刷新 / 设置） */
 .win-nav-top-footer {
   display: flex;
   align-items: center;
@@ -55,7 +55,7 @@
   flex: 0 0 auto;
 }
 
-/* Sliding accent underline indicator (WinUI top-pane style) */
+/* 滑动的强调色下划线指示条（WinUI 顶部导航样式） */
 .win-nav-indicator-track {
   position: absolute;
   inset: 0;
@@ -73,7 +73,7 @@
   contain: layout paint;
 }
 
-/* ── Tab viewport (content area) ──────────────── */
+/* ── 标签视口（内容区） ───────────────────── */
 .tab-viewport {
   position: relative;
   flex: 1;
@@ -100,8 +100,8 @@
   display: block;
 }
 
-/* ── Slide Navigation Transition (WinUI SlideNavigationTransitionInfo, horizontal) ─── */
-/* Forward: old leaves to left, new enters from right */
+/* ── 滑动导航过渡（WinUI SlideNavigationTransitionInfo，横向） ───────────── */
+/* 前进：旧内容向左离开，新内容自右进入 */
 .tab-viewport .tab-content.slide-leave-left {
   animation: SlideRight_Leave 150ms var(--ease-accel) both;
 }
@@ -110,7 +110,7 @@
   animation: SlideRight_Enter 450ms var(--ease-decel) both;
 }
 
-/* Backward: old leaves to right, new enters from left */
+/* 后退：旧内容向右离开，新内容自左进入 */
 .tab-viewport .tab-content.slide-leave-right {
   animation: SlideLeft_Leave 150ms var(--ease-accel) both;
 }
@@ -152,7 +152,7 @@
   }
 }
 
-/* ── Device list ─────────────────────────────── */
+/* ── 设备列表 ───────────────────────────────── */
 .device-list {
   flex: 1;
   overflow-y: auto;
@@ -164,7 +164,7 @@
   margin-bottom: 12px;
 }
 
-/* Device card uses shared .card component (base.css) */
+/* 设备卡片复用共享的 .card 组件（base.css） */
 .card.device .card-title {
   display: block;
   white-space: nowrap;
@@ -180,7 +180,6 @@
   display: none;
 }
 /* ── 音量控制 tab ── */
-/* Volume control */
 .volume-control {
   flex: 1;
   overflow-y: auto;
@@ -258,7 +257,7 @@
   margin-bottom: 12px;
 }
 
-/* Audio device card (two-row: header + volume controls) */
+/* 音频设备卡片（两排：标题 + 音量控件） */
 .audio-device {
   cursor: pointer;
 }
@@ -324,7 +323,7 @@
   z-index: 100;
 }
 
-/* Audio session card */
+/* 音乐会话卡片 */
 .session {
   gap: 12px;
 }

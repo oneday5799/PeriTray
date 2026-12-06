@@ -80,10 +80,10 @@ window.addEventListener("focus", async () => {
 
 // ⚠ 这里**有意保留一个「捕获载体」**：它决定首屏走「快照水合」还是
 // 「DOMContentLoaded 兜底」（浏览器/dev 打开时 Tauri 运行时不存在）。
-// 但载体不再直接读 `window.__TAURI__`，而是问抽象层「invoke 能力是否就绪」——
+// 但载体不直接读 `window.__TAURI__`，而是问抽象层「invoke 能力是否就绪」——
 // 与本分支真正需要的能力一致（`i18nLoad()` / `initTheme()` / `loadDevices()` 都只需 invoke），
 // 半初始化（`__TAURI__` 在、`.core` 不在）时也能正确落到兜底分支；
-// 顺带消掉非 common.js 文件里最后一处裸访问。
+// ✓ 非 common.js 的脚本一律不得裸读 `window.__TAURI__`（口径唯一实现点在 common.js）。
 if (getInvoke()) {
   i18nLoad().finally(() => {
     initTheme();
@@ -97,7 +97,7 @@ if (getInvoke()) {
   });
 }
 
-// WinUI NavigationView top-pane indicator
+// WinUI NavigationView 顶栏指示条
 const INDICATOR_SIZE = 16;
 const EASE_OUT = "cubic-bezier(0.1, 0.9, 0.2, 1)";
 let prevNavItem = null;

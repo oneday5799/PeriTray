@@ -324,7 +324,7 @@ pub fn select_session(idx: usize) {
         // ✓ 记 **id**：下标会随会话列表重排而失效，id 不会
         //   （会话 id = 源应用 AUMID，见 `SessionInfo::id`）
         s.pinned_session_id = Some(s.sessions[idx].id.clone());
-        // ✗ **换会话必须同时清封面**（修「闪现另一个会话的封面」）。
+        // ✗ **换会话必须同时清封面**。
         //   `cover_hash` 是**由 worker 异步解码后回填**的，而 `current` 是这里
         //   **同步**改的 ⇒ 不清就会出现一段「`current` 已是新会话、`cover_hash`
         //   还是旧会话」的**内部不自洽**快照 ⇒ 面板先画出**旧封面**，
@@ -380,7 +380,7 @@ fn music_worker_loop(rx: Receiver<Cmd>) {
         }
     };
 
-    // ✓ **manager 层的两个事件必须订**（恰好漏了这俩 ⇒ 换 app 播放时
+    // ✓ **manager 层的两个事件都必须订**（只订一个 ⇒ 换 app 播放时
     //   要等下一次媒体属性变化才反应过来，慢一拍）：
     //   · `SessionsChanged`      → 有会话出现/消失（决定「音乐面板可不可用」）
     //   · `CurrentSessionChanged`→ 播放焦点转移（决定「当前是哪个会话」）
@@ -618,7 +618,7 @@ fn subscribe(session: &GlobalSystemMediaTransportControlsSession) -> Option<Subs
 ///
 /// **为什么需要它**：空 artist 是**访问违例闪退**的触发条件，而它的复现**不可控**
 ///   —— 得恰好有个播放器不上报 artist。
-///   ✗ **它不是那道闪退的兜底**：闪退已由机械判据
+///   ✗ **它不是闪退的兜底**：闪退已由机械判据
 ///   `measure_text_on_empty_slice_returns_zero_and_never_touches_gdi` 覆盖
 ///   （拆掉空串闸 → 测试进程 `0xc0000005`，CI 随时能跑）。
 ///   ⇒ 本门控只补**判据覆盖不到的那一格**：空 artist 下面板的**实际观感**
@@ -736,7 +736,7 @@ fn refresh_snapshot(mgr: &GlobalSystemMediaTransportControlsSessionManager) {
     }
 
     // ✓ 去重：内容与下标都没变就不发通知（SMTC 事件会**重复**触发，
-    //   不去重会让封面被反复重解码 —— 这是 踩过并修掉的）。
+    //   不去重会让封面被反复重解码（实测每帧一次）。
     {
         let mut snap = lock_unpoisoned(&SNAPSHOT);
         let same =
@@ -976,7 +976,7 @@ mod tests {
             "轮询预算 {budget:?} 必须 < 兜底间隔 {fallback:?}，否则兜底会被顶掉"
         );
         // ✓ 预算也不能太小：实测翻转发生在 ~40ms，窗口要罩得住它并留余量，
-        //   否则偶发慢一次就退回「等 1.5s 兜底」的旧行为。
+        //   否则偶发慢一次就退回「等 1.5s 兜底」。
         assert!(
             budget >= Duration::from_millis(300),
             "预算 {budget:?} 至少要罩住实测 ~40ms 的翻转变异 + 余量"
@@ -1185,12 +1185,12 @@ fn run_cmd(mgr: &GlobalSystemMediaTransportControlsSessionManager, cmd: Cmd) {
 /// ✗ 为什么必须等：SMTC 的 `TryTogglePlayPauseAsync()` 是「**投递即返回**」——
 ///   本机实测 `join()` 在 **0.4ms** 就完成，而应用真正把 `PlaybackStatus` 翻过来
 ///   要到 **~40ms**。若不等，worker 循环紧接着的那次 `refresh_snapshot`（+10ms）
-///   读到的还是**旧值**，图标就得等 **1.5s 兜底轮询**才变（用户报「图标切换有延迟」
-///   的根因）。⇒ 延迟不是我们的管线慢（整条管线 12ms），是**取数时机早于翻转**。
+///   读到的还是**旧值**，图标就得等 **1.5s 兜底轮询**才变，用户可见的切换延迟根因即此
+///   。⇒ 延迟不是我们的管线慢（整条管线 12ms），是**取数时机早于翻转**。
 ///
 /// ✗ **不能指望 `PlaybackInfoChanged` 事件兜住**：实测这次翻转**不再触发**该事件
 ///   （它只对命令投递触发过一次，且那时状态还没变）⇒ 事件路径在此场景不可靠，
-///   只能主动轮询确认。⚠ 这是本机 + EchoMusic 的实测结论，别当通用规律。
+///   只能主动轮询确认。⚠ 这是**本机**实测结论，别当通用规律。
 ///
 /// ✓ 做法：每 `PLAYPAUSE_POLL_MS` 读一次**当前会话**的 `PlaybackStatus`（单字段，
 ///   实测 ~0.5ms），与命令发出前的值不同即返回。✓ 上限 `PLAYPAUSE_POLL_MAX` 次

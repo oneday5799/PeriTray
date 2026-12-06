@@ -1,4 +1,4 @@
-﻿# stage.ps1 - Assemble MSIX packaging directory
+﻿# stage.ps1 —— 组装 MSIX 打包目录
 param(
     [string]$Target = "x64",
     [string]$Version = "1.3.5.0",
@@ -9,7 +9,7 @@ if (-not $PublisherDN) { $PublisherDN = $env:MSIX_PUBLISHER_DN }
 
 $ErrorActionPreference = "Stop"
 
-# Path configuration (relative to script location)
+# 路径配置（相对脚本所在目录）
 $ScriptDir = $PSScriptRoot
 $ProjectRoot = Split-Path (Split-Path $ScriptDir -Parent) -Parent
 switch ($Target) {
@@ -25,12 +25,12 @@ Write-Host "ScriptDir: $ScriptDir" -ForegroundColor Cyan
 Write-Host "ReleaseDir: $ReleaseDir" -ForegroundColor Cyan
 Write-Host "StageDir: $StageDir" -ForegroundColor Cyan
 
-# Clean old directory
+# 清理旧目录
 if (Test-Path $StageDir) { Remove-Item $StageDir -Recurse -Force }
 New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
 New-Item -ItemType Directory -Path "$StageDir\Assets" -Force | Out-Null
 
-# Copy Tauri build output (EXE + DLLs)
+# 复制 Tauri 构建产物（EXE + DLL）
 Write-Host "Copying build output..." -ForegroundColor Cyan
 $exePath = Join-Path $ReleaseDir "PeriTray.exe"
 if (-not (Test-Path $exePath)) {
@@ -39,7 +39,7 @@ if (-not (Test-Path $exePath)) {
 }
 Copy-Item -Path $exePath -Destination $StageDir
 
-# Copy all DLLs (WebView2Loader.dll etc.)
+# 复制全部 DLL（WebView2Loader.dll 等）
 Get-ChildItem -Path $ReleaseDir -Filter "*.dll" | ForEach-Object {
     Copy-Item -Path $_.FullName -Destination $StageDir
 }
@@ -51,11 +51,11 @@ Get-ChildItem -Path $ReleaseDir -Filter "*.dll" | ForEach-Object {
 # （旧版此处写过 `Join-Path $ProjectRoot "dist"`，路径少了一段 `src-tauri` ⇒ 恒不存在、
 #   被 Test-Path 兜住 ⇒ 整块从未执行；即便把路径改对，也只是把已嵌入的前端再塞一份进包。）
 
-# Copy Store icons
+# 复制商店图标
 Write-Host "Copying Store icons..." -ForegroundColor Cyan
 Copy-Item -Path "$AssetsDir\*.png" -Destination "$StageDir\Assets"
 
-# Generate AppxManifest.xml (replace version number and publisher DN)
+# 生成 AppxManifest.xml（替换版本号与发布者 DN）
 Write-Host "Generating AppxManifest.xml..." -ForegroundColor Cyan
 if (-not $PublisherDN) {
     Write-Error "MSIX_PUBLISHER_DN environment variable is not set. Please set it to your Partner Center publisher CN."

@@ -49,7 +49,7 @@ use crate::taskbar_widget::ffi;
 // 视觉常量（DIP 口径；像素值一律经 `tip_px` 换算）
 // ══════════════════════════════════════════════════════════════════════════
 
-/// 提示的最大宽度（**px**）——对齐 `base.css:920` 的 `max-width: 320px`。
+/// 提示的最大宽度（**px**）——对齐 `base.css:1174` 的 `max-width: 320px`。
 ///
 /// ✗ **按 px 不按 DIP**：CSS 的 `px` 在浏览器里是**设备无关像素**，
 ///   而本仓的「内容缩放」是一个**独立的用户设置**（`taskbar_content_scale`），
@@ -60,8 +60,8 @@ const TIP_MAX_W_PX: i32 = 320;
 /// 提示的字号（**px**）。
 ///
 /// ✓ 取 **15**：对齐面板歌名的实际像素高（歌名 12 DIP × 125% = 15px），比 14px
-///   显式小一号；12 与 14 用户都嫌「太虚太小」。
-/// ⚠ **有意偏离 `base.css:922` 的 `font-size: 12px`**；与页面 tooltip 的观感
+///   显式小一号。
+/// ⚠ **有意偏离 `base.css:1176` 的 `font-size: 12px`**；与页面 tooltip 的观感
 ///   一致性仍体现在底色/边框/圆角/阴影/内边距上（见文件头）。
 /// ✗ 别以「与页面 tooltip 保持一致」为理由改回 12 —— 那是 CSS 的口径，提示框跟的
 ///   是面板字号。
@@ -117,7 +117,7 @@ const TIP_CORNER_R_PX: i32 = 4;
 ///   的语义，125% 下若按 DIP 换算会变成 1.25px ⇒ 渲染时半边被吃掉、边框忽明忽暗。
 const TIP_BORDER_PX: i32 = 1;
 
-/// 气泡内边距（**px**）——对齐 `base.css:901` 的 `padding: 6px 9px 8px`。
+/// 气泡内边距（**px**）——对齐 `base.css:1115` 的 `padding: 6px 9px 8px`。
 ///
 /// ✓ 三值不对称（`6/9/8`）**照抄**，不「简化」成 6/6/6：
 ///   CSS 里 padding-bottom 比 top 多 2px 是刻意的（给 12px 字号的降部留气）。
@@ -146,7 +146,7 @@ const PALETTE_LIGHT: Palette = Palette {
     fg: (0, 0, 0),          // --flyout-text: rgba(0,0,0,.89)
 };
 
-/// 深色主题（`base.css:164-167`）。
+/// 深色主题（`base.css:165-168`）。
 const PALETTE_DARK: Palette = Palette {
     bg: (0x2C, 0x2C, 0x2C), // --flyout-bg: #2c2c2c
     border: (0, 0, 0),      // --flyout-border: rgba(0,0,0,.20)
@@ -184,10 +184,10 @@ const SHADOW_DARK: [ShadowLayer; 1] = [
 
 /// tooltip 与**任务栏外缘**之间的留白（**DIP**）。
 ///
-/// ✓ 取 **16**，对齐 `TaskbarWidgetControl.xaml:45` 的
-///   `ToolTipService.VerticalOffset="-16"`（要求「参考 FluentFlyout」）。
+/// ✓ 取 **16**，对齐参考实现的
+///   `VerticalOffset="-16"` 口径（外部源码不入库，出处 → Wiki 15 §12）。
 ///   ✗ 不接受凭观感估出来的值——本项目的尺寸一律要有出处。
-/// ⚠ 与上面那个 WPF tooltip 的**参照点**仍有一处**有意的**不同：
+/// ⚠ 与页面 tooltip 的**参照点**仍有一处**有意的**不同：
 ///   它是 `Placement="RelativePoint"` ⇒ 以**光标点**为参照，偏移 -16；
 ///   本仓光标在任务栏**内**（任务栏是交互面），以光标为参照会让提示压住任务栏
 ///   ⇒ 改为以**任务栏外缘**为参照。两者在「光标贴着任务栏上沿」时等价。
@@ -382,7 +382,7 @@ fn wrap_lines(
             continue;
         }
         // 换行符 = **硬换行**（音乐面板 tooltip 要「上排歌名 / 下排歌手」）。
-        // 此前这里只跳 NUL、按宽度折行，把两行文本当成一行里夹了个换行符，
+        // 若只跳 NUL 不认换行，两行文本会被当成一行里夹了个换行符，
         // DrawText 画出来是方框或空白。设备名不含换行符 ⇒ 对既有条目零影响。
         if c == 10 {
             lines.push(std::mem::take(&mut cur));
@@ -1028,7 +1028,7 @@ fn ensure_font() -> HFONT {
     if !cur.is_null() {
         return cur;
     }
-    // ⚠ 这里**必须**用 `create_font_cleartype`（质量 5），**不能**用 `create_font`
+    // ✓ 这里**必须**用 `create_font_cleartype`（质量 5），不能用 `create_font`
     //   （灰度 AA）：气泡底色不透明 ⇒ 文字走「实色底 + ClearType 直绘」这条路，
     //   子像素抗锯齿可用。灰度 AA 在 14px 下笔画边缘被摊成灰边 = 用户说的「发虚」。
     //   ✗ 反过来 widget 那边**必须**用灰度：它底衬半透明，彩色边缘会被预乘搞脏。
@@ -1080,7 +1080,7 @@ pub fn sync(_owner: HWND, entries: &[TipEntry]) {
         if hwnd.is_null() {
             return;
         }
-        // ✗ **这两行原来正是「同一函数两种中毒语义」的现场**：
+        // ✗ **同一函数不得混用两种中毒语义**（AGENTS 纪律 8）：
         //   上面读路径用 `unwrap_or_else(into_inner)`（中毒→恢复），这里却用 `if let Ok`
         //   （中毒→静默跳过）。后果是**闩锁**：ENTRIES 中毒而 LAST_SYNCED 未中毒时，
         //   本次写 ENTRIES 被跳过、LAST_SYNCED 却更新成功 ⇒ 下一帧 `*last == entries`
@@ -1094,7 +1094,7 @@ pub fn sync(_owner: HWND, entries: &[TipEntry]) {
     //
     // 这两条约束**方向相反**，合起来才唯一确定它只能待在 ③：
     //
-    //   ✗ **不能更早**（旧代码就在这里）：`render_and_show` 读的是**全局** `ENTRIES`，
+    //   ✗ **不能更早**：`render_and_show` 读的是**全局** `ENTRIES`，
     //      早于写入就等于**拿上一帧的条目渲染当前画面** ⇒ tooltip 落后一拍。
     //      实测：点「切换」那一瞬新会话元数据未到、标题为空
     //      （面板自己画兜底「未在播放」），tooltip 把这个**瞬时错值**渲染了出来；
@@ -1105,7 +1105,7 @@ pub fn sync(_owner: HWND, entries: &[TipEntry]) {
     //      ✗ 这类「靠下一帧自愈」的写法，等于把正确性押在「一定会有下一帧」上，
     //        而静止光标恰好是这个前提失效的常态。
     //
-    //   ✗ **不能更晚 / 不能加在早退之后**（旧代码的早退就在 ② 之前）：
+    //   ✗ **不能更晚 / 不能加在早退之后**（早退在 ② 之前）：
     //      「重新落位」的触发形态恰恰是「**条目没变、只有 widget 移了**」——
     //      设备快照前后一致，只有 `draw_blank`(x=0) → `draw_items`(x=1101) 切换时
     //      窗口位置变了 ⇒ `changed == false` ⇒ 提前 return ⇒ 永不重定位。
@@ -1190,15 +1190,15 @@ mod tests {
     ///
     /// ✗ **基准是本仓自己的 CSS**：要求
     ///   「与弹出窗口和设置窗口的 tooltip 样式尽量一致」⇒ 唯一来源是
-    ///   `src-tauri/dist/styles/base.css:896-912`。
+    ///   `src-tauri/dist/styles/base.css:1112-1140`。
     ///   ⚠ 唯二**有意偏离**：`font-size`(12→14) 与 `line-height`(16→字号+2)，
     ///   均为用户后续明确要求，理由见对应常量处的注释。
     /// 可证伪：改任何一个常量，或改 `base.css` 对应值而这里没跟着改 ⇒ 转红。
     #[test]
     fn visual_constants_match_base_css_tooltip() {
-        // base.css:901  padding: 6px 9px 8px
+        // base.css:1115  padding: 6px 9px 8px
         assert_eq!((TIP_PAD_TOP_PX, TIP_PAD_X_PX, TIP_PAD_BOT_PX), (6, 9, 8));
-        // base.css:908  border-radius: 4px
+        // base.css:1122  border-radius: 4px
         assert_eq!(TIP_CORNER_R_PX, 4);
         // base.css:907  border: 1px solid
         assert_eq!(TIP_BORDER_PX, 1);
@@ -1212,7 +1212,7 @@ mod tests {
         // ✓ 行高**不得有硬编码常数**（见 `line_h_px`）：它取自 `GetTextMetricsW`
         //   的 `tmHeight + tmExternalLeading`，换字体/字号自动跟随 ⇒ 这里只断言
         //   「行高至少放得下当前字号」，具体数值由运行期度量决定。
-        // base.css:920  max-width: 320px
+        // base.css:1174  max-width: 320px
         assert_eq!(TIP_MAX_W_PX, 320);
         // base.css:93/164  --flyout-bg
         assert_eq!(PALETTE_LIGHT.bg, (0xFC, 0xFC, 0xFC), "#fcfcfc");
@@ -1222,14 +1222,14 @@ mod tests {
         assert_eq!(PALETTE_DARK.border_a, 51, "0.20×255=51");
         // base.css:95  --flyout-text: rgba(0,0,0,.89) ⇒ 227
         assert_eq!(TIP_FG_ALPHA_LIGHT, 227, "0.89×255=226.95⇒227");
-        // base.css:166  --flyout-text（深色）: #ffffff
+        // base.css:167  --flyout-text（深色）: #ffffff
         assert_eq!(PALETTE_DARK.fg, (255, 255, 255));
     }
 
     /// ✓ 阴影必须**逐层**等于 `--flyout-shadow`，且**两层 ≠ 一层**。
     ///
     /// 浅色 `base.css:96`：`0 8px 16px rgba(0,0,0,.14), 0 0 2px rgba(0,0,0,.18)`
-    /// 深色 `base.css:167`：`0px 5px 15px rgba(0,0,0,0.2)`（**单层**）
+    /// 深色 `base.css:168`：`0px 5px 15px rgba(0,0,0,0.2)`（**单层**）
     ///
     /// 可证伪：把 `SHADOW_LIGHT` 砍成一层（或只留模糊最大的那层）⇒ 长度断言转红。
     #[test]
@@ -1582,7 +1582,7 @@ mod tests {
     /// 而 Segoe UI Variable Text 的单行占位高度本就 >17px
     /// ⇒ 下伸部与中文字形的底沿被逐行裁掉（**不报错、不 panic**）。
     ///
-    /// 判据：运行期取到的行高必须**大于**字号（旧实现恰好只比字号大 2）。
+    /// 判据：运行期取到的行高必须**大于**字号（只比字号大 2 已实测不够）。
     #[test]
     fn line_height_comes_from_font_metrics_and_fits_glyphs() {
         use windows_sys::Win32::Graphics::Gdi::{

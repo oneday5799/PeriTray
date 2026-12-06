@@ -307,7 +307,7 @@ function initNavigation() {
     };
   }
 
-  // Tab switching (NavigationView Left mode)
+  // 标签切换（NavigationView 左侧模式）
   const navItems = document.querySelectorAll(".win-nav-item");
   const pageHeader = document.getElementById("page-header");
   navItems.forEach((tab, index) => {
@@ -316,7 +316,6 @@ function initNavigation() {
       if (currentTabIndex === index) return;
       const oldIndex = currentTabIndex;
 
-      // Update nav item states
       navItems.forEach(item => {
         item.classList.remove("is-selected");
         item.setAttribute("aria-selected", "false");
@@ -326,7 +325,7 @@ function initNavigation() {
       tab.setAttribute("aria-selected", "true");
       tab.setAttribute("tabindex", "0");
 
-      // Animate indicator with stretch
+      // 指示条位移，带拉伸动画
       const indicatorEl = document.getElementById("nav-indicator");
       if (indicatorEl) {
         const oldTransform = indicatorEl.style.transform;
@@ -335,7 +334,7 @@ function initNavigation() {
         animateIndicator(oldY, newY);
       }
 
-      // Slide transition — always: old content slides up, new content slides in from bottom
+      // 滑动过渡 —— 方向恒定：旧内容上移离开，新内容自底部滑入
       const oldContent = document.getElementById("tab-" + navItems[oldIndex].dataset.tab);
       const newContent = document.getElementById("tab-" + tab.dataset.tab);
 
@@ -355,18 +354,16 @@ function initNavigation() {
     });
   });
 
-  // Initialize indicator position after layout is stable
+  // 布局稳定后再初始化指示条位置
   function initIndicator() {
     const selected = document.querySelector(".win-nav-item.is-selected");
     if (!selected) return;
     const indicatorEl = document.getElementById("nav-indicator");
     if (!indicatorEl) return;
     const y = getIndicatorY(selected);
-    // Verify position is reasonable (within panel bounds)
     if (y >= 0 && y < 500) {
       setIndicatorStyle(indicatorEl, y);
     } else {
-      // Retry after layout settles
       requestAnimationFrame(() => initIndicator());
     }
   }

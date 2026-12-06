@@ -670,8 +670,8 @@ unsafe fn find_session_volume(session_id: &str, device_id: &str) -> Result<ISimp
 ///   `Spotify_zpdnekdrzrea0!Spotify`（商店版 PFN + 应用 id）。
 ///   两者都**包含**该应用的 exe 文件名（无扩展名）。
 /// ✓ 因此本仓的口径是「AUMID 包含 exe 基名」——不需要任何硬编码别名表：
-///   同一件事 AF-Media-Bar 只能靠 `KnownSources` 12 条穷举表兜住，因为那边
-///   拿不到 pid；本仓能从 pid 查出 exe 名（`app_icon` 里有现成的 LRU），
+///   本仓能拿到 pid，不必穷举名单。exe 名
+///   由 `app_icon` 里现成的 LRU 查出，
 ///   动态求出的令牌天然覆盖新应用。
 /// ✗ **只认「AUMID 包含 exe 基名（不含扩展名）」这一条证据**：exe 基名可能
 ///   短到 `go` / `ms` 这种程度，反向包含会把一堆无关应用判成同一个。
