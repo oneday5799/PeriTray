@@ -998,7 +998,7 @@ tools/generate-widget-icons.mjs	<file>	✓	5
 tools/generate-widget-icons.mjs	<file>	✗	5
 tools/local/verify-b14.mjs	<file>	✗	2
 tools/local/verify-enum-i18n.mjs	<file>	✓	25
-tools/local/verify-enum-i18n.mjs	<file>	✗	15
+tools/local/verify-enum-i18n.mjs	<file>	✗	16
 tools/local/verify-err-detail.mjs	<file>	✗	2
 tools/local/verify-i18n.mjs	<file>	✓	13
 tools/local/verify-i18n.mjs	<file>	✗	4
@@ -1010,4 +1010,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	1901
+# FLOOR	✗+✓ 总数下界	1902

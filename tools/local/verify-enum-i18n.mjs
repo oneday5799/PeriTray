@@ -43,6 +43,12 @@ const flag = (name, dflt) => {
 };
 const ONLY = flag("--only", null);
 const HEAD_REV = flag("--rev", "HEAD");
+const revExplicit = argv.includes("--rev");
+// ⚠ 未带 --rev 时默认 HEAD 已是改后修订 ⇒ 配对表锚点必然丢失（预期红）。
+//   复跑要求直接进失败消息：✗ 让读者靠读脚本头或第二份文档才知道该带什么参数。
+const REV_HINT = revExplicit
+  ? ""
+  : "[enum-i18n] ⚠ 未带 --rev：默认 HEAD 是改后修订，配对表锚点必然丢失 ⇒ E8 系锚点红是预期红；复跑请带 --rev <改前修订>（脚本头「zh 零漂移」段）";
 // ✓ git 参数走 execFileSync 数组形式且先校验形态，✗ 不接受任意字符串（防 shell 元字符）
 if (!/^[0-9a-fA-F]{4,40}$|^HEAD$|^@h$/.test(HEAD_REV)) throw new Error(`非法 rev：${HEAD_REV}`);
 
@@ -614,4 +620,7 @@ if (ONLY !== "inject") allOk = runBase() && allOk;
 if (ONLY !== "base") allOk = runInject() && allOk;
 const reds = findings.filter((f) => !f.ok).length;
 console.log(`[enum-i18n] ${ONLY || "base+inject"}：${findings.length} 条判定，红 ${reds} 条`);
+if (REV_HINT && findings.some((f) => !f.ok && (f.id.startsWith("E8") || f.id.startsWith("注入后基线")))) {
+  console.log(REV_HINT);
+}
 process.exit(allOk && reds === 0 ? 0 : 1);
