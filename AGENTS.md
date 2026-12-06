@@ -369,6 +369,10 @@ MSIX/AppX 打包链保持 PowerShell（MakeAppx/signtool 母语；**含非 ASCII
 - ✓ 界面文案的声明式入口只有 `data-i18n` 四通道——文本 / `-placeholder` / `-aria-label` /
   `-tip`；✗ **禁用 `data-i18n-html`**（翻译 PR 直接把外来的 HTML 灌进 DOM 是注入口子，
   需要富文本就拆成结构 + 纯文本键）。四通道与首帧占位语义见 Wiki 17 §3。
+- ✗ **错误对象不得 `String()` 上屏**：`catch` 到的值经 `common.js` 的 `errDetail(e)` 归一
+  （字符串原样 = 后端 `Err` 载荷是已本地化的可见通道；非字符串回落 `common.unknown`，
+  原文只进 console）。`{detail}` 类模板插值一律经它（→ Wiki 17 §2；判据
+  `tools/local/verify-err-detail.mjs`）。
 - 结构、命名镜像规则、模块清单见 Wiki 04。
 
 ## 任务栏内嵌纪律（`taskbar_widget.rs`）
