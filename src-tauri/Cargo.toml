@@ -53,6 +53,12 @@ windows-sys = { version = "0.61.2", features = [
     # 与文本渲染（CreateFontW/DrawTextW/SET_TEXT_COLOR）都需要。
     "Win32_Graphics_Gdi",
     "Win32_Networking_WinHttp",
+    # 局域网控制枚举网卡（lan_control/network.rs）：GetAdaptersAddresses 与它签名引用的
+    # IP_ADAPTER_ADDRESSES_LH / SOCKET_ADDRESS 分别落在 IpHelper / Ndis / WinSock 三个模块，
+    # 少任一枚，该文件同时缺函数与类型直接编译失败（IF_OPER_STATUS 只在 Ndis 里导出）。
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
     "Win32_System_Com",
     # 原生崩溃自取证：EXCEPTION_POINTERS/CONTEXT/MiniDumpWriteDump（Debug）依赖
     # Kernel / Storage_FileSystem / Memory feature；ProcessStatus 提供出错模块定位
