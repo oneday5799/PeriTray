@@ -243,13 +243,14 @@ src-tauri/src/i18n.rs	fn lookup_in	✗	1
 src-tauri/src/i18n.rs	fn set	✓	1
 src-tauri/src/lan_control/auth.rs	<file>	✓	2
 src-tauri/src/lan_control/auth.rs	<file>	✗	3
+src-tauri/src/lan_control/auth.rs	const NEEDLE	✗	2
 src-tauri/src/lan_control/auth.rs	const ORIGIN	✓	1
 src-tauri/src/lan_control/auth.rs	const ORIGIN	✗	1
 src-tauri/src/lan_control/auth.rs	const ORIGIN impl	✓	1
 src-tauri/src/lan_control/auth.rs	const ORIGIN impl	✗	1
 src-tauri/src/lan_control/auth.rs	const SECRET_BYTES	✓	1
 src-tauri/src/lan_control/auth.rs	const SECRET_BYTES	✗	1
-src-tauri/src/lan_control/auth.rs	fn access_code	✓	2
+src-tauri/src/lan_control/auth.rs	fn access_code	✓	3
 src-tauri/src/lan_control/auth.rs	fn constant_time_eq	✗	2
 src-tauri/src/lan_control/auth.rs	fn limits	✓	1
 src-tauri/src/lan_control/auth.rs	fn limits	✗	1
@@ -261,12 +262,13 @@ src-tauri/src/lan_control/auth.rs	fn production_limits_come_from_the_single_sour
 src-tauri/src/lan_control/auth.rs	fn record	✓	1
 src-tauri/src/lan_control/auth.rs	fn record	✗	1
 src-tauri/src/lan_control/auth.rs	fn revoke_all	✓	1
-src-tauri/src/lan_control/auth.rs	fn rotate_access_code	✓	3
+src-tauri/src/lan_control/auth.rs	fn rotate_access_code	✓	4
+src-tauri/src/lan_control/auth.rs	fn session_cap_evicts_the_earliest_expiring	✗	1
 src-tauri/src/lan_control/auth.rs	fn session_secrets_are_256_bit_url_safe	✗	1
 src-tauri/src/lan_control/auth.rs	fn test_default	✓	1
 src-tauri/src/lan_control/auth.rs	fn test_default	✗	2
-src-tauri/src/lan_control/auth.rs	fn try_login	✓	2
-src-tauri/src/lan_control/auth.rs	fn try_login	✗	2
+src-tauri/src/lan_control/auth.rs	fn try_login	✓	3
+src-tauri/src/lan_control/auth.rs	fn try_login	✗	3
 src-tauri/src/lan_control/auth.rs	fn verify	✓	1
 src-tauri/src/lan_control/auth.rs	mod tests	✗	1
 src-tauri/src/lan_control/dispatch.rs	<file>	✓	2
@@ -1105,4 +1107,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2048
+# FLOOR	✗+✓ 总数下界	2055

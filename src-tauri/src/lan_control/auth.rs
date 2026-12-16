@@ -8,7 +8,7 @@
 //!   不进事件 payload、不进 `Debug`/`Display` 实现。
 //! 依据：首版是 HTTP 明文 + 同子网可读包，秘密一旦落盘就多出一条与本服务生命周期无关的
 //!   读取路径；`Debug` 一旦存在，`{x:?}` 形态的调试输出就能把它顺手带进日志——所以本文件
-//!   的 `AuthManager` / `Session` 刻意不 derive `Debug`（要调试就按字段取，取到的是掩码）。
+//!   的 `AuthManager` / `Session` 刻意不 derive `Debug`。
 //! 位置：秘密的唯一持有者在本文件，`model::LanError` 只带码与已本地化文案。
 //!
 //! ✓ 死代码豁免逐条挂（口径同 `model` 文件头）：只挂**本文件内也没有消费点**的项——它们的
@@ -57,7 +57,6 @@ pub trait Clock: Send + Sync {
 #[allow(dead_code)]
 pub struct MonotonicClock;
 
-#[allow(dead_code)]
 impl Clock for MonotonicClock {
     fn now_ms(&self) -> u64 {
         static ORIGIN: OnceLock<Instant> = OnceLock::new();
@@ -104,9 +103,11 @@ impl AuthLimits {
         }
     }
 
-    /// 测试用取值：期限与窗口都缩短到 60 秒、会话数缩到 3，配合假时钟快进。
-    /// ⚠ 它与生产档**只共享窗口数字**（60_000 是规格值），期限/会话数/账本档位是刻意改小的，
-    ///   ✗ 不得拿它当生产默认值用。
+    /// 测试用取值：TTL 从生产的 8 小时缩到 60 秒、会话数 3、全局档 20 次、账本 3 项，
+    /// 配合假时钟快进。
+    /// ⚠ 它与生产档共享的是窗口两档（60_000 = `Limits::WINDOW_MS`）与 per_ip_attempts
+    ///   （直接引用生产常量），期限/会话数/账本档位是刻意改小的。
+    /// ✗ 不得拿它当生产默认值用。
     #[cfg(test)]
     pub fn test_default() -> Self {
         Self {
@@ -121,7 +122,7 @@ impl AuthLimits {
     }
 }
 
-// ── 会话与预算的内部形态 ──────────────────────────────────
+// ── 会话与预算的内部形态 ────────────────────────────────
 
 /// 一次成功登录的结果（端点层据此设 Cookie 与回 csrf_token）。
 /// ✗ 不 derive `Debug`：本结构同时装着 token 与 csrf，`{:?}` 就是双秘密外泄通道。
@@ -285,11 +286,16 @@ impl AuthManager {
     ///   「重置访问码」这个用户意图就成了假承诺（用户重置码的原因恰恰是怀疑码泄露了）。
     /// ✓ 失败预算**不随之清零**：旋转的是口令，与「谁在爆破」无关，清账等于给攻击者
     ///   一条借用户之手重置锁定的通道。
+    /// ✓ 随机源失败时旧码与既有会话一律不动、返回空串（口径同 `access_code` 的空串信号）：
+    ///   先赋值后判失败会留下「码变空 + 全员被踢」，重启前无人能再登录。
     #[allow(dead_code)]
     pub fn rotate_access_code(&mut self) -> String {
-        self.access_code = random_url_safe(ACCESS_CODE_BYTES);
+        let Some(fresh) = random_url_safe(ACCESS_CODE_BYTES) else {
+            return String::new();
+        };
+        self.access_code = Some(fresh.clone());
         self.revoke_all();
-        self.access_code.clone().unwrap_or_default()
+        fresh
     }
 
     /// 口令校验 + 建会话。
@@ -301,6 +307,9 @@ impl AuthManager {
     /// ✓ 成功登录同样**不洗白**已记录的失败次数（见 `Budget::record` 的窗口复位口径）。
     /// 依据：能成功说明口令已知，但已知口令的人可以在锁定前反复「成功」把预算抹平，
     ///   让 5 次/60s 上限只对「猜错的人」生效——合法用户误触的解锁走窗口自然过期，代价 ≤ 60 秒。
+    /// ✓ 本函数会在调用方的持锁区执行，随机段须在取锁前预取。
+    /// 依据：纪律 1（持锁区只能做纯内存操作）按结构约束豁免与否，不按耗时。
+    /// 位置：本判据只在 dispatch / 端点接线处消费，调用点不重复。
     #[allow(dead_code)]
     pub fn try_login(&mut self, peer: &str, code: &str) -> Result<Session, LanError> {
         let now = self.clock.now_ms();
@@ -335,6 +344,13 @@ impl AuthManager {
         let Some((token, csrf)) = mint_pair() else {
             return Err(LanError::new("busy"));
         };
+        // ✓ `max_sessions` 为 0 时没有建会话额度，必须按 `busy` 拒绝：空表上淘汰无对象，
+        //   ✗ 不拦就会插出越过上限的第一条会话。
+        // 依据：字段全 pub，接线层可从配置构造出 0 档；生产常量 `Limits::MAX_SESSIONS = 16`
+        //   不可达此分支。
+        if self.opts.max_sessions == 0 {
+            return Err(LanError::new("busy"));
+        }
         if self.sessions.len() >= self.opts.max_sessions {
             self.evict_coldest();
         }
@@ -406,7 +422,7 @@ impl AuthManager {
             .count()
     }
 
-    // ── 内部动作 ────────────────────────────────────────
+    // ── 内部动作 ────────────────────────────────────────────
 
     /// 记一次失败：来源档与全局档同时进账。
     fn record_failure(&mut self, peer: &str, now: u64) {
@@ -625,7 +641,7 @@ mod tests {
 
     /// 判据：会话数不得越过 `max_sessions`，且被挤掉的必须是**最早到期**的那一档。
     /// 可证伪：删掉淘汰调用 ⇒ `alive_count` 越线、第 1 条断言转红；淘汰改成取最新 ⇒
-    ///   「s1 被挤出」断言转红。
+    ///   「s1 被挤出」断言转红；删掉 `max_sessions == 0` 守卫 ⇒ 末尾「0 档必须按无额度拒绝」转红。
     /// ⚠ 本用例**不**证明 `reap_expired` 承重：TTL 恒定且单调时钟不回退 ⇒ 过期项恒等于
     ///   「最早到期」的一档，回收与淘汰落在同一条会话上，删掉回收对外判定不变。
     ///   回收的作用是表内不长期挂死条目（见 `reap_expired` 依据）。
@@ -659,6 +675,21 @@ mod tests {
         assert_eq!(a.sessions.len(), 2, "表长始终不得越过 max_sessions");
         assert!(a.verify(&s3.token, &s3.csrf, true).is_some());
         assert!(a.verify(&s4.token, &s4.csrf, true).is_some());
+
+        // 退化档守卫：max_sessions 为 0（字段全 pub，接线层可从配置构造）时
+        // 正确码也必须被拒，✗ 不得插出越过上限的第一条会话。
+        let zero = AuthLimits {
+            max_sessions: 0,
+            ..limits
+        };
+        let mut a0 = auth_with(now.clone(), zero);
+        let code0 = a0.access_code();
+        assert_eq!(
+            a0.try_login("10.0.0.9", &code0).err().unwrap().code,
+            "busy",
+            "0 档必须按无额度拒绝"
+        );
+        assert_eq!(a0.sessions.len(), 0, "0 档不得建会话");
     }
 
     /// 判据：绝对期限不滑动 —— 成功 `verify` 不得延长 `expires_at_ms`。
@@ -792,7 +823,8 @@ mod tests {
     }
 
     /// 判据：撤销动作（单条 / 全表 / 换码）只影响会话，✗ 不得洗白失败预算与窗口。
-    /// 可证伪：在 `revoke_all` 里清 `peers`/`global` ⇒ 第 2、3 条断言转红。
+    /// 可证伪：在 `revoke_all` 里清 `peers`/`global` ⇒ 撤销后两条计数断言转红；
+    ///   在 `rotate_access_code` 里清 ⇒ 换码后两条计数断言转红（其余用例不受影响）。
     #[test]
     fn revocation_does_not_reset_failure_budgets() {
         let now = clock_at(0);
@@ -810,6 +842,19 @@ mod tests {
         );
         assert_eq!(a.peers.values().map(|b| b.count).sum::<u32>(), 5);
         assert_eq!(a.global.count, 5, "撤销会话不得动全局计数");
+        // 换码腿：撤销面覆盖 rotate_access_code，防「换码顺带清账」。
+        let fresh = a.rotate_access_code();
+        assert_eq!(
+            a.try_login("10.0.0.1", &fresh).err().unwrap().code,
+            "rate-limited",
+            "换码不得洗白已锁定的来源档"
+        );
+        assert_eq!(
+            a.peers.values().map(|b| b.count).sum::<u32>(),
+            5,
+            "换码不得清来源账本"
+        );
+        assert_eq!(a.global.count, 5, "换码不得动全局计数");
     }
 
     /// 判据：换发访问码后旧码一律失效、新码可登录，且新码与旧码不同。
@@ -821,9 +866,10 @@ mod tests {
         let old = a.access_code();
         let fresh = a.rotate_access_code();
         assert_ne!(fresh, old);
-        assert_eq!(
-            fresh,
-            a.access_code(),
+        // 断言文案不得带码值：assert_eq 失败时会把新访问码打进 panic 输出，
+        // 与本文件「秘密不进输出」的取向相悖，故用 assert! + 静态文案。
+        assert!(
+            fresh == a.access_code(),
             "换码后 `access_code()` 必须返回新码"
         );
         assert_eq!(
@@ -833,17 +879,117 @@ mod tests {
         assert!(a.try_login("10.0.0.1", &fresh).is_ok());
     }
 
-    /// 判据：本模块用到的错误码必须命中契约码表（`LanError::new` 对未知码静默归一到
-    ///   `unsupported`，写错字母不会有编译错，只能靠断言钉）。
-    /// 可证伪：把 `try_login` 里的 `"rate-limited"` 写成 `"rate_limit"` ⇒ 本条与用例内断言同时转红。
+    /// 判据：本文件**每一处** `LanError::new` 的字符串字面量都必须命中契约码表——
+    ///   `LanError::new` 对未知码静默归一到 `unsupported`（`model::canonical_code`），
+    ///   写错字母不会有编译错，只能靠扫描钉。
+    /// 依据：判定面对象是 include_str! 读回的**本文件源码**，新增调用点自动纳入覆盖；
+    ///   条数 > 0 的断言防「扫描失效」冒充「干净」。
+    /// 位置：auth 侧错误码 ↔ `model::ERROR_CODES` 的对账只有本条。
+    /// 可证伪：把 `try_login` 里任一字面量（如 `"busy"`）写错一个字母 ⇒ 仅本条用例转红。
     #[test]
     fn auth_error_codes_are_in_the_contract_table() {
-        for code in ["unauthorized", "rate-limited", "busy"] {
+        const NEEDLE: &str = "LanError::new(\"";
+        let src = include_str!("auth.rs");
+        let mut found = 0usize;
+        let mut rest: &str = src;
+        while let Some(head) = rest.find(NEEDLE) {
+            let tail = &rest[head + NEEDLE.len()..];
+            let Some(quote) = tail.find('"') else { break };
+            let code = &tail[..quote];
             assert!(
                 ERROR_CODES.contains(&code),
                 "错误码 {code} 不在 model::ERROR_CODES 里"
             );
             assert_eq!(LanError::new(code).code, code);
+            found += 1;
+            rest = tail;
         }
+        assert!(
+            found > 0,
+            "未扫到任何调用点字面量：扫描失效，不得当成干净放行"
+        );
+    }
+
+    /// 判据：生产时钟必须单调不回拨且原点是进程内起点——「✗ 不用挂钟」是本模块存在的理由，
+    ///   本条把这条纪律从注释升级成断言。
+    /// 依据：挂钟（`SystemTime::now()`）的 Unix epoch 毫秒读数在 1.7e12 量级，
+    ///   一小时的阈值即可区分两种原点；进程启动到测试执行远小于 1 小时。
+    /// 位置：饱和分支 `unwrap_or(u64::MAX)` 需约 5.8e11 年进程寿命才可达，✗ 不为它写假测试，
+    ///   其 fail-closed 语义见 `MonotonicClock::now_ms` 体内注释。
+    /// 可证伪：把实现换成 `SystemTime::now()` 基准 ⇒ 第二条断言转红且仅本条用例红。
+    #[test]
+    fn monotonic_clock_is_process_local_and_monotonic() {
+        let clock = MonotonicClock;
+        let t1 = clock.now_ms();
+        let t2 = clock.now_ms();
+        assert!(t1 <= t2, "单调时钟连取两次不得回拨");
+        assert!(
+            t2 < 60 * 60 * 1000,
+            "原点必须是进程内起点：挂钟读数以 1.7e12 毫秒计，远超该上界"
+        );
+    }
+
+    /// 判据：预算窗口复位口径与 `verify` 的到期判定同为 `>=`——elapsed 恰等于窗口即失效，
+    ///   差一毫秒不得提前复位；来源档与全局档各钉一对。
+    /// 依据：`Budget::expired` 的 `>=`（vs `>`）是锁定 60s 与 59.999s 的差，两侧必须都有断言；
+    ///   既有用例全部用 `窗口+1` 或 `61_000` 跳界，对本位差异失明。
+    /// 可证伪：把 `expired` 的 `>=` 改成 `>` ⇒ 仅本用例第一条「整点已复位」断言转红
+    ///   （用例在首个失败断言处中止，后续断言与其他用例都不受影响）。
+    #[test]
+    fn budget_windows_lift_on_the_exact_boundary() {
+        // 来源档一对：全局档留足余量（30 > 5 次失败），不让它搅局。
+        let now = clock_at(0);
+        let per_ip = AuthLimits {
+            global_attempts: 30,
+            ..AuthLimits::test_default()
+        };
+        let mut a = auth_with(now.clone(), per_ip);
+        let code = a.access_code();
+        for _ in 0..per_ip.per_ip_attempts {
+            assert_eq!(
+                a.try_login("10.0.0.1", "x").err().unwrap().code,
+                "unauthorized"
+            );
+        }
+        now.0.store(per_ip.per_ip_window_ms - 1, Ordering::Relaxed);
+        assert_eq!(
+            a.try_login("10.0.0.1", &code).err().unwrap().code,
+            "rate-limited",
+            "差一毫秒不得提前复位"
+        );
+        now.0.store(per_ip.per_ip_window_ms, Ordering::Relaxed);
+        assert!(
+            a.try_login("10.0.0.1", &code).is_ok(),
+            "elapsed 恰等于窗口必须已复位放行"
+        );
+
+        // 全局档一对：四来源各错一次（单来源 1 次 < 20 不锁来源档）。
+        let gnow = clock_at(0);
+        let global = AuthLimits {
+            per_ip_attempts: 20,
+            global_attempts: 4,
+            max_tracked_peers: 10,
+            ..AuthLimits::test_default()
+        };
+        let mut b = auth_with(gnow.clone(), global);
+        let gcode = b.access_code();
+        for p in ["10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4"] {
+            assert_eq!(
+                b.try_login(p, "x").err().unwrap().code,
+                "unauthorized",
+                "每次失败都必须计进全局档"
+            );
+        }
+        gnow.0.store(global.global_window_ms - 1, Ordering::Relaxed);
+        assert_eq!(
+            b.try_login("10.0.0.5", &gcode).err().unwrap().code,
+            "rate-limited",
+            "差一毫秒不得提前复位"
+        );
+        gnow.0.store(global.global_window_ms, Ordering::Relaxed);
+        assert!(
+            b.try_login("10.0.0.5", &gcode).is_ok(),
+            "elapsed 恰等于窗口必须已复位放行"
+        );
     }
 }
