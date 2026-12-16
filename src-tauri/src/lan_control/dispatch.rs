@@ -821,9 +821,9 @@ fn cmd_name(cmd: &RemoteCommand) -> &'static str {
 
 /// 后端执行期失败：原始串只进 `[lan]` 详细日志，远端拿到的一律契约码。
 /// 判据：✗ 原始系统错误（含路径 / HRESULT 且未翻译）不得上屏。
-/// 依据：`commands::*` 的失败串**只有 `String`** 一种形态且多数是已翻译文案，
-///   本层无从按原因细分；能在内存里判出来的拒绝（托盘名额已满、隐藏表已达上界、
-///   目标不在快照与配置里）已由 `precheck_targets` 先发专码，剩下的失败形态（拔出、进程退出、
+/// 依据：`commands::*` 的失败串**只有 `String`** 一种形态，本层无从按原因细分；
+///   能在内存里判出来的拒绝（托盘名额已满、隐藏表已达上界、目标不在快照与配置里、
+///   覆盖键不在册）已由 `precheck_targets` 先发专码，剩下的失败形态（拔出、进程退出、
 ///   预检与写入之间的竞态）统称「目标已不在」让远端刷新。
 /// 位置：契约码的取值域只在 `model::ERROR_CODES`，✗ 本函数不得再造码名。
 fn backend_error(detail: impl Into<String>) -> LanError {
@@ -843,16 +843,22 @@ fn ok<T: serde::Serialize>(v: T) -> Result<Value, LanError> {
 // ── 执行期预检（只读内存） ──────────────────────────────
 
 /// 预检要的内存数据：一次配置读锁 + 一次设备缓存读锁的产出。
-/// ✓ 只装进程内已有的名字集合，✗ 不得为预检枚举硬件（COM / WinRT / WMI / 文件）。
+/// ✓ 只装进程内已有的名字集合。
+/// ✗ 不得为预检枚举硬件（COM / WinRT / WMI / 文件）。
 struct PrecheckInput {
     /// 设备缓存快照的芯名；空 = 快照不可用（存在性判据整体放行，见 `target_known`）。
     snapshot_cores: Vec<String>,
+    /// 设备缓存快照的身份键（`Device.device_key`，缺键的设备不入集合）；
+    /// 空 = 快照不可用，判据同 `snapshot_cores`。
+    snapshot_keys: Vec<String>,
     /// 已加入托盘图标的设备名（按名精确匹配，与后端同一形态）。
     tray_devices: Vec<String>,
     /// 命名表既有键。
     name_keys: Vec<String>,
     /// 分组表既有键。
     group_keys: Vec<String>,
+    /// 两张枚举覆盖表（`device_types` / `conn_kinds`）既有键的并集。
+    kind_keys: Vec<String>,
     /// 物理设备隐藏表既有成员。
     hidden_devices: Vec<String>,
     /// 音频端点隐藏表既有成员（值域只在 COM 枚举侧，预检只判它的长度）。
@@ -863,12 +869,15 @@ struct PrecheckInput {
 /// ✓ 两把锁**顺序取、绝不嵌套**：`CONFIG → DEVICES_CACHE` 是 `state.rs` 锁序表里
 ///   明列的禁止反向边，嵌套即凑齐 AB/BA 死锁条件。
 fn read_precheck_input() -> PrecheckInput {
-    let (tray_devices, name_keys, group_keys, hidden_devices, hidden_audio_devices) =
+    let (tray_devices, name_keys, group_keys, kind_keys, hidden_devices, hidden_audio_devices) =
         crate::config::with_config(|c| {
+            let mut kinds: Vec<String> = c.device_types.keys().cloned().collect();
+            kinds.extend(c.conn_kinds.keys().cloned());
             (
                 c.tray_devices.clone(),
                 c.device_names.keys().cloned().collect::<Vec<String>>(),
                 c.device_groups.keys().cloned().collect::<Vec<String>>(),
+                kinds,
                 c.hidden_devices.clone(),
                 c.hidden_audio_devices.clone(),
             )
@@ -876,9 +885,15 @@ fn read_precheck_input() -> PrecheckInput {
     let (devices, _) = crate::state::devices_cache_snapshot();
     PrecheckInput {
         snapshot_cores: devices.iter().map(|d| core_name(&d.name)).collect(),
+        snapshot_keys: devices
+            .iter()
+            .filter_map(|d| d.device_key.clone())
+            .filter(|k| !k.trim().is_empty())
+            .collect(),
         tray_devices,
         name_keys,
         group_keys,
+        kind_keys,
         hidden_devices,
         hidden_audio_devices,
     }
@@ -932,10 +947,39 @@ fn target_known(target: &str, input: &PrecheckInput, keys: &[String]) -> Result<
     }
 }
 
+/// 枚举覆盖族（`set_device_info.deviceKey`）的在册判据：非空键必须命中「设备快照的
+/// 身份键 ∪ 两张覆盖表的既有键」，两处都不命中 ⇒ `target-gone`。
+/// 依据：`config::apply_kind_entry` 在「键非空 ∧ 值合法」时 `insert`，这两张表既无长度
+///   上界、也无按设备在场性的清理（唯一删键路径是同一枚键自己写入空值 / 非法值），
+///   `Limits::MAX_ID_BYTES`（512 字节）只限单条长度不限条数 ⇒ 不在册的键每条都是
+///   净增；并集里的表键那一半防误杀——覆盖表的键对应的设备随时可能已拔掉（不在快照），
+///   「改一台离线设备的类型」是既有语义。
+/// ✗ 空串与缺字段都是「清除覆盖」语义 ⇒ 一律放行，不得判成不在册。
+/// ✓ 快照身份键集为空时整体放行（口径同 `target_known`：默认配置下共享缓存恒空，
+///   `tray.rs` 的 watcher 在无托盘设备且未开低电量通知时 `continue`，此时「查不到」
+///   与「不存在」在内存里不可区分）。
+/// 位置：两个键集合只在 `read_precheck_input` 拼装，✗ 调用点不得各取一表。
+fn kind_key_known(key: &str, input: &PrecheckInput) -> Result<(), LanError> {
+    if key.is_empty() || input.snapshot_keys.is_empty() {
+        return Ok(());
+    }
+    let hit = input
+        .snapshot_keys
+        .iter()
+        .chain(input.kind_keys.iter())
+        .any(|k| k == key);
+    if hit {
+        Ok(())
+    } else {
+        Err(LanError::new("target-gone"))
+    }
+}
+
 /// 执行期预检的唯一入口：容量档与存在性档都只在这里判。
-/// ✓ 预检必须在 dispatch，✗ 不得下沉到 HTTP 端点层——命令语义的唯一实现点就是本文件，
-///   端点层再写一套就是第二个写命令校验口径；且「按名字写配置」一族后端**只会成功**，
-///   无人预检时认证后的远端能无限写入永不命中的幽灵键（配置只增不减）。
+/// ✓ 预检必须在 dispatch。
+/// ✗ 不得下沉到 HTTP 端点层——命令语义的唯一实现点就是本文件，端点层再写一套就是
+///   第二个写命令校验口径；且「按名字写配置」一族后端**只会成功**，无人预检时
+///   认证后的远端能无限写入永不命中的幽灵键（配置只增不减）。
 /// 依据：判定只读内存（配置表 + 设备缓存），不新增网络 / COM 调用，也不新增锁。
 /// 位置：唯一调用点在 `run_live` 开头；各臂 ✗ 不再重复判。
 /// ⚠ 输入用惰性闭包提供：读命令与不判的臂不必付两次锁读。
@@ -948,9 +992,14 @@ fn precheck_targets(
             let input = read();
             tray_capacity(&input.tray_devices, name)
         }
-        RemoteCommand::SetDeviceInfo { original, .. } => {
+        RemoteCommand::SetDeviceInfo {
+            original,
+            device_key,
+            ..
+        } => {
             let input = read();
-            target_known(original, &input, &input.name_keys)
+            target_known(original, &input, &input.name_keys)?;
+            kind_key_known(device_key, &input)
         }
         RemoteCommand::ChangeDeviceGroup { name, .. } => {
             let input = read();
@@ -1521,13 +1570,15 @@ mod tests {
     }
 
     /// 构造预检输入夹具：只有 `snapshot_cores` 与 `tray_devices` 按用例给，
-    /// 三张配置键表留空（判定域由用例显式声明，✗ 不在判据里重算生产口径）。
+    /// 其余键集合留空（用例需要时自行填，✗ 不在判据里重算生产口径）。
     fn fixture(snapshot: &[&str], tray: &[&str]) -> PrecheckInput {
         PrecheckInput {
             snapshot_cores: snapshot.iter().map(|s| s.to_string()).collect(),
+            snapshot_keys: Vec::new(),
             tray_devices: tray.iter().map(|s| s.to_string()).collect(),
             name_keys: Vec::new(),
             group_keys: Vec::new(),
+            kind_keys: Vec::new(),
             hidden_devices: Vec::new(),
             hidden_audio_devices: Vec::new(),
         }
@@ -1581,9 +1632,11 @@ mod tests {
         let one_short = seeded[..Limits::MAX_HIDDEN_ENTRIES - 1].to_vec();
         let full = |hidden: &[String], hidden_audio: &[String]| PrecheckInput {
             snapshot_cores: Vec::new(),
+            snapshot_keys: Vec::new(),
             tray_devices: Vec::new(),
             name_keys: Vec::new(),
             group_keys: Vec::new(),
+            kind_keys: Vec::new(),
             hidden_devices: hidden.to_vec(),
             hidden_audio_devices: hidden_audio.to_vec(),
         };
@@ -1716,6 +1769,54 @@ mod tests {
                 "该支的判定域不在内存里，预检不得插手"
             );
         }
+    }
+
+    /// 判据：`set_device_info.deviceKey` 非空时必须在册（设备快照的身份键 ∪ 两张覆盖表
+    /// 的既有键），不在册 ⇒ `target-gone`；空串（清除覆盖）与身份键集为空的快照一律放行。
+    /// 依据：幽灵键是**净增**——`config::apply_kind_entry` 在「键非空 ∧ 值合法」时 insert，
+    ///   这两张表既无长度上界、也无按设备在场性的清理（唯一删键路径是同一枚键自己写入
+    ///   空值 / 非法值），`Limits::MAX_ID_BYTES`（512 字节）只限单条长度不限条数。
+    /// 可证伪：让 `kind_key_known` 恒回 `Ok` ⇒ 只有幽灵键断言转红；把空串一并判掉 ⇒
+    ///   只有清除腿断言转红；删掉空快照放行 ⇒ 只有冷启动断言转红；
+    ///   去掉覆盖表键那一半 ⇒ 只有离线设备断言转红。
+    #[test]
+    fn unregistered_device_key_cannot_grow_the_kind_tables() {
+        let keyed = || {
+            let mut input = fixture(&["在场设备"], &[]);
+            input.snapshot_keys.push("k-in-snapshot".to_string());
+            input.kind_keys.push("k-in-tables".to_string());
+            input
+        };
+        let cmd = |key: &str| RemoteCommand::SetDeviceInfo {
+            original: "在场设备".to_string(),
+            device_key: key.to_string(),
+            new_name: String::new(),
+            device_type: "headphones".to_string(),
+            conn_kind: String::new(),
+        };
+        assert!(
+            precheck_targets(&cmd("k-in-snapshot"), keyed).is_ok(),
+            "在册（命中快照身份键）必须放行"
+        );
+        assert!(
+            precheck_targets(&cmd("k-in-tables"), keyed).is_ok(),
+            "设备已拔掉但覆盖表里还有它的键 ⇒ 改离线设备的类型是既有语义，不得误杀"
+        );
+        assert_eq!(
+            precheck_targets(&cmd("k-ghost"), keyed)
+                .err()
+                .map(|e| e.code),
+            Some("target-gone".to_string()),
+            "幽灵 deviceKey 必须落到后端之前被拒"
+        );
+        assert!(
+            precheck_targets(&cmd(""), keyed).is_ok(),
+            "空 deviceKey = 清除覆盖，不得被在册判据误伤"
+        );
+        assert!(
+            precheck_targets(&cmd("k-ghost"), || fixture(&["在场设备"], &[])).is_ok(),
+            "快照没有身份键（默认配置下缓存恒空）时无从判定 ⇒ 放行，口径同 target_known"
+        );
     }
 
     /// 判据：`formatGuid` 是**必填**字段——「关闭」用显式 `null`，缺失属参数不完整。
