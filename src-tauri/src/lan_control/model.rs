@@ -2,7 +2,8 @@
 //!
 //! 依赖：`config::Config`（本机意图）、`serde`（HTTP 载荷）、`i18n`（错误文案）
 //! 提供：`LanControlOptions` / `LanPhase` / `LanError` / `LanStatus` / `LanInterface` /
-//!       `error_key` / `ERROR_CODES` / `Limits` / 端口三常量 / `REMOTE_PROTOCOL_VERSION`
+//!       `error_key` / `ERROR_CODES` / `Limits` / 端口三常量 / `REMOTE_PROTOCOL_VERSION` /
+//!       `RemoteConfig` / `project_remote_config`
 //!
 //! ✗ 本文件只做纯数据与纯判定：跨线程动作、网络收发、系统调用一律不得落在这里。
 
@@ -213,9 +214,65 @@ impl LanControlOptions {
     }
 }
 
+/// popup 运行所需的配置子集。
+/// ✓ **正向清单**：只序列化这里声明的字段，字段集合 = popup 脚本实测消费的并集。
+/// ✗ 不得改成「整份 Config 序列化后删几个键」的负向投影：负向投影在新增本机字段时会
+///   默认放行它（最常见的泄露形态）。
+/// 位置：本结构体 + `project_remote_config` 是唯一实现点。
+/// ✓ `config-changed` 的远程分支必须用 `from_value::<RemoteConfig>(payload)` 反序列化，
+///   复用**同一份字段清单**。
+/// ✗ 不得在消费点另写第二份字段清单。
+#[allow(dead_code)]
+#[derive(Clone, Debug, Serialize)]
+pub struct RemoteConfig {
+    pub hidden_devices: Vec<String>,
+    pub hidden_groups: Vec<String>,
+    pub hidden_audio_devices: Vec<String>,
+    pub device_names: std::collections::HashMap<String, String>,
+    pub device_types: std::collections::HashMap<String, String>,
+    pub conn_kinds: std::collections::HashMap<String, String>,
+    pub device_groups: std::collections::HashMap<String, String>,
+    pub use_system_bt: bool,
+    pub tray_devices: Vec<String>,
+    pub taskbar_widget_enabled: bool,
+    pub mute_lock: bool,
+    pub volume_fine_adjust: bool,
+    pub force_mute_devices: Vec<String>,
+    pub enable_spatial_sound: bool,
+    pub simplify_device_names: bool,
+    pub theme_mode: String,
+}
+
+/// 本机配置 → 远端可见配置：按 [`RemoteConfig`] 的字段清单逐字段克隆，其余字段一律不进载荷。
+/// ✓ 纯函数：投影数据只来自入参 `&Config`。
+/// ✗ 不得在本函数内取 `CONFIG` 锁：调用方可能在持锁区内（`config-changed` 的远程分支），
+///   该 std Mutex 不可重入，同线程再取即自死锁。
+#[allow(dead_code)]
+pub fn project_remote_config(c: &crate::config::Config) -> RemoteConfig {
+    RemoteConfig {
+        hidden_devices: c.hidden_devices.clone(),
+        hidden_groups: c.hidden_groups.clone(),
+        hidden_audio_devices: c.hidden_audio_devices.clone(),
+        device_names: c.device_names.clone(),
+        device_types: c.device_types.clone(),
+        conn_kinds: c.conn_kinds.clone(),
+        device_groups: c.device_groups.clone(),
+        use_system_bt: c.use_system_bt,
+        tray_devices: c.tray_devices.clone(),
+        taskbar_widget_enabled: c.taskbar_widget_enabled,
+        mute_lock: c.mute_lock,
+        volume_fine_adjust: c.volume_fine_adjust,
+        force_mute_devices: c.force_mute_devices.clone(),
+        enable_spatial_sound: c.enable_spatial_sound,
+        simplify_device_names: c.simplify_device_names,
+        theme_mode: c.theme_mode.clone(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{error_key, ERROR_CODES};
+    use super::{error_key, project_remote_config, ERROR_CODES};
+    use crate::config::Config;
 
     /// 判据：`ERROR_CODES` 每枚码的键必须**与码名同源**、**互不相同**，且在**两枚**
     ///   语言包里存在且非空。
@@ -268,5 +325,87 @@ mod tests {
         let known = super::LanError::new("busy");
         assert_eq!(known.code, "busy", "已知码必须保持原码");
         assert_ne!(known.message, unknown.message, "code 与 message 必须同源");
+    }
+
+    /// 判据：投影是**正向字段清单**——键集合必须恰为 16 项、字段值必须真从入参搬过来，
+    ///   新增本机字段默认不外泄。
+    /// 可证伪：多带 / 漏带字段 ⇒ 集合等值断言转红；同型字段接错源 ⇒ 真值断言转红；
+    ///   把 `shutdown_volume_devices` 一类的本机字段误加进 `RemoteConfig` ⇒ 禁含断言转红。
+    #[test]
+    fn remote_config_exposes_only_popup_needed_fields() {
+        let mut cfg = Config::default();
+        cfg.device_names.insert("K1".into(), "别名".into());
+        cfg.shutdown_volume_devices.insert("危险键".into(), 0.5);
+        let json = serde_json::to_value(project_remote_config(&cfg)).expect("投影必须可序列化");
+        assert_eq!(
+            json["device_names"]["K1"], "别名",
+            "字段值必须真从入参搬过来：接错源或写成 Default 都会在这里转红"
+        );
+        let keys: Vec<&str> = json
+            .as_object()
+            .expect("投影是对象")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        // 集合等值而非裸基数：「删一个 + 加一个」的漂移基数不变，只有整表比对挡得住。
+        let mut got = keys.clone();
+        got.sort();
+        assert_eq!(
+            got,
+            [
+                "conn_kinds",
+                "device_groups",
+                "device_names",
+                "device_types",
+                "enable_spatial_sound",
+                "force_mute_devices",
+                "hidden_audio_devices",
+                "hidden_devices",
+                "hidden_groups",
+                "mute_lock",
+                "simplify_device_names",
+                "taskbar_widget_enabled",
+                "theme_mode",
+                "tray_devices",
+                "use_system_bt",
+                "volume_fine_adjust",
+            ],
+            "投影键集合必须恰为 RemoteConfig 的 16 项清单"
+        );
+        // 只列「popup 不读、且外泄有代价」的：本机管理、日志、关机音量、过滤正则、材质、
+        // 快捷键、更新与硬件加速、以及 `language`/`default_popup_tab`（前端另有 get_locale_pack，
+        // 初始 tab 由 Rust 侧 popup.rs 决定，网页用不到）。
+        for forbidden in [
+            "lan_control_enabled",
+            "lan_control_port",
+            "lan_control_interface",
+            "log_level",
+            "log_retention",
+            "shutdown_volume_devices",
+            "shutdown_volume_enabled",
+            "a2dp_last_device",
+            "filter_regex",
+            "filter_enabled",
+            "dedup_devices",
+            "show_unnamed_bt",
+            "wireless_only",
+            "hardware_acceleration",
+            "window_material",
+            "popup_size",
+            "language",
+            "default_popup_tab",
+            "device_shortcuts",
+            "enable_device_shortcut_cycle",
+            "shortcut_switch_notify",
+            "pinned_taskbar_devices",
+            "check_updates",
+            "include_prerelease",
+        ] {
+            assert!(
+                !keys.contains(&forbidden),
+                "本机字段不得出现在远程投影: {}",
+                forbidden
+            );
+        }
     }
 }
