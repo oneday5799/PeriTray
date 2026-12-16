@@ -56,7 +56,7 @@ const SYMBOL_FILES = ["tools/pre-commit"];
 
 const MOD_RE = /^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z0-9_]+)/;
 const FN_RE = /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+|static\s+)?fn\s+([A-Za-z0-9_]+)/;
-const CONST_RE = /^\s*(?:pub\s+)?(?:const|static)\s+([A-Z][A-Z0-9_]*)\s*:/;
+const CONST_RE = /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const|static)\s+([A-Z][A-Z0-9_]*)\s*:/;
 const IMPL_RE = /^\s*impl\s/;
 // ── 注释识别：块注释状态机（✗ 不是行首正则）──────────────────────
 // ✓ 每行的注释文本必须由**逐字符状态机**给出：行首近似（`/^\s*(\/\/|\/\*|\*|<!--)/`）

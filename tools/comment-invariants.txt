@@ -72,6 +72,7 @@ src-tauri/src/battery_notify.rs	fn select_pending_notices	✗	1
 src-tauri/src/battery_notify.rs	mod tests	✗	1
 src-tauri/src/bluetooth.rs	fn find_paired_bluetooth_devices	✗	1
 src-tauri/src/bluetooth.rs	fn read_btc_battery_from_device_id	✗	1
+src-tauri/src/commands.rs	const TRAY_DEVICE_LIMIT	✗	1
 src-tauri/src/commands.rs	fn devices_for_taskbar	✗	1
 src-tauri/src/commands.rs	fn devices_for_taskbar_within	✓	1
 src-tauri/src/commands.rs	fn devices_for_taskbar_within	✗	3
@@ -84,7 +85,6 @@ src-tauri/src/commands.rs	fn get_pinned_taskbar_list	✗	1
 src-tauri/src/commands.rs	fn get_taskbar_devices	✓	1
 src-tauri/src/commands.rs	fn get_taskbar_devices	✗	2
 src-tauri/src/commands.rs	fn non_empty_device_cache_does_not_requery	✓	1
-src-tauri/src/commands.rs	fn open_24g_device_file	✗	1
 src-tauri/src/commands.rs	fn open_url	✓	2
 src-tauri/src/commands.rs	fn pin_name_resolution_is_none_when_the_device_is_absent_everywhere	✓	1
 src-tauri/src/commands.rs	fn pin_name_resolution_is_none_when_the_device_is_absent_everywhere	✗	1
