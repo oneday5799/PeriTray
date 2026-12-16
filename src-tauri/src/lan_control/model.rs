@@ -1,0 +1,272 @@
+//! 局域网控制的对外契约：选项、状态、错误码表、端口与限额常量。
+//!
+//! 依赖：`config::Config`（本机意图）、`serde`（HTTP 载荷）、`i18n`（错误文案）
+//! 提供：`LanControlOptions` / `LanPhase` / `LanError` / `LanStatus` / `LanInterface` /
+//!       `error_key` / `ERROR_CODES` / `Limits` / 端口三常量 / `REMOTE_PROTOCOL_VERSION`
+//!
+//! ✗ 本文件只做纯数据与纯判定：跨线程动作、网络收发、系统调用一律不得落在这里。
+
+// ✓ 死代码豁免只能逐条挂在条目上（见下文各处 `#[allow(dead_code)]`）。
+// ✗ 不得整文件豁免：文件级 `allow(dead_code)` 把今后新增的死条目与错名条目一并静音，
+//   而「消费点补齐后回收豁免」没有任何机械闸门兜（登记表只保证注释还在）。
+// 依据：这些项的消费者是浏览器侧 JS（序列化成 JSON 后按名取值），跨进程引用编译期看不到
+//   ⇒ crate 内确实无人调用；逐条豁免让每条都在 diff 里可见、可单独回收。
+use serde::{Deserialize, Serialize};
+
+/// 首版默认端口。⚠ 与 `tauri.conf.json` 无关，仅本服务使用；改值须同步 Wiki 与 README 的端口说法。
+pub const DEFAULT_LAN_PORT: u16 = 17890;
+/// 用户可配端口下界。依据：1024 以下是系统保留段（绑定需管理员），越界值由
+/// `config::normalize_config` 兜回 `DEFAULT_LAN_PORT`。
+pub const MIN_LAN_PORT: u16 = 1024;
+/// 用户可配端口上界 = `u16` 能取到的最大值，无更高可选。
+pub const MAX_LAN_PORT: u16 = 65535;
+/// HTTP 协议版本：前端 `bootstrap` 比对，不匹配即拒绝继续（防新旧页面混用）。
+#[allow(dead_code)]
+pub const REMOTE_PROTOCOL_VERSION: u32 = 1;
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LanControlOptions {
+    pub enabled: bool,
+    pub port: u16,
+    pub interface_id: String,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LanPhase {
+    Stopped,
+    Starting,
+    Running,
+    Stopping,
+    Failed,
+}
+
+/// 错误 = 机器可读码 + 已本地化文本。
+/// ✓ `message` 一律由 `i18n::t("error.lan.<code>")` 现取。
+/// ✗ 原始系统错误不得上屏（会泄露路径）。
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LanError {
+    pub code: String,
+    pub message: String,
+}
+
+#[allow(dead_code)]
+impl LanError {
+    /// ✓ `code` 与 `message` 必须同源：未知码连同 `code` 一起归一到 `unsupported`。
+    /// ✗ 不得把调用方原样传入的串发往远端——本结构要序列化给浏览器，远端会拿到
+    ///   一个界面无文案可对、却配着 `unsupported` 文案的码。
+    /// 位置：成员关系判定在 `canonical_code`，此处不写第二份。
+    pub fn new(code: &str) -> Self {
+        let code = canonical_code(code);
+        Self {
+            code: code.to_string(),
+            message: crate::i18n::t(error_key(code)),
+        }
+    }
+}
+
+/// 远程侧可见的**全部**错误码（唯一码表，`error_key` 的分支清单与本表同源）。
+/// ✓ 增删码只改这一处；`error_key` 的字面量清单必须与本表**同项同序**，
+///   对账由 `every_lan_error_key_exists_in_both_packs` 的同源 + distinct 断言钉住。
+#[allow(dead_code)]
+pub const ERROR_CODES: &[&str] = &[
+    "unauthorized",
+    "forbidden",
+    "command-blocked",
+    "bad-argument",
+    "target-gone",
+    "not-found",
+    "port-in-use",
+    "interface-gone",
+    "interface-enum-failed",
+    "rate-limited",
+    "busy",
+    "queue-full",
+    "timeout",
+    "shutting-down",
+    "unsupported",
+];
+
+/// 任意入参码 → 契约码：不在 `ERROR_CODES` 里的归一到 `unsupported`。
+/// ✗ 调用点不得各写一份成员判断（两处清单必然改一半）。
+/// 位置：本函数是 `ERROR_CODES` 成员关系的唯一判定点。
+#[allow(dead_code)]
+fn canonical_code(code: &str) -> &'static str {
+    ERROR_CODES
+        .iter()
+        .copied()
+        .find(|known| *known == code)
+        .unwrap_or("unsupported")
+}
+
+/// 错误码 → 语言包键。
+/// ✓ 必须逐条写**字面量**：`check-i18n.mjs` 判据 5 只认 `t("…")` 相邻的字面量，
+///   `t(error_key(…))` 调用点对它隐形 ⇒ 键名不再能逐键与双语言包对账，写错码
+///   的形态是回落链把裸键名渲染到界面上（对账单测见
+///   `every_lan_error_key_exists_in_both_packs`）。
+/// 位置：本函数是错误码到键的唯一映射点，`error.lan.*` 全部键在此出现一次。
+#[allow(dead_code)]
+pub fn error_key(code: &str) -> &'static str {
+    match canonical_code(code) {
+        "unauthorized" => "error.lan.unauthorized",
+        "forbidden" => "error.lan.forbidden",
+        "command-blocked" => "error.lan.command-blocked",
+        "bad-argument" => "error.lan.bad-argument",
+        "target-gone" => "error.lan.target-gone",
+        "not-found" => "error.lan.not-found",
+        "port-in-use" => "error.lan.port-in-use",
+        "interface-gone" => "error.lan.interface-gone",
+        "interface-enum-failed" => "error.lan.interface-enum-failed",
+        "rate-limited" => "error.lan.rate-limited",
+        "busy" => "error.lan.busy",
+        "queue-full" => "error.lan.queue-full",
+        "timeout" => "error.lan.timeout",
+        "shutting-down" => "error.lan.shutting-down",
+        _ => "error.lan.unsupported",
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Serialize)]
+pub struct LanStatus {
+    pub desired: LanControlOptions,
+    pub phase: LanPhase,
+    /// 服务代际：每次成功启停自增，事件与页面据此丢弃跨代残留。
+    pub generation: u64,
+    pub address: Option<String>,
+    pub error: Option<LanError>,
+    pub client_count: usize,
+}
+
+#[allow(dead_code)]
+impl LanStatus {
+    /// 未启动时的初值：`desired` 直接取当前配置，phase = Stopped。
+    pub fn stopped(desired: LanControlOptions) -> Self {
+        Self {
+            desired,
+            phase: LanPhase::Stopped,
+            generation: 0,
+            address: None,
+            error: None,
+            client_count: 0,
+        }
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct LanInterface {
+    /// `IP_ADAPTER_ADDRESSES_LH.AdapterName`（持久化用的稳定 id）。
+    pub id: String,
+    /// 界面显示的网卡友好名。
+    pub name: String,
+    pub address: String,
+    pub prefix_len: u8,
+    pub metric: u32,
+}
+
+/// 网络侧全部限额的唯一来源：新增限额只能加在这里。
+/// ✗ 路由 / 队列 / 认证代码里不得再写裸数字。
+/// 依据：两处同一数字必然改一半，实际生效值就会与文档与界面说法不一致。
+#[allow(dead_code)]
+pub enum Limits {}
+
+#[allow(dead_code)]
+impl Limits {
+    pub const SESSION_TTL_MS: u64 = 8 * 3600 * 1000;
+    pub const MAX_SESSIONS: usize = 16;
+    pub const MAX_SSE_PER_SESSION: usize = 1;
+    pub const MAX_SSE_TOTAL: usize = 16;
+    pub const PER_IP_ATTEMPTS: u32 = 5;
+    pub const WINDOW_MS: u64 = 60_000;
+    pub const GLOBAL_ATTEMPTS: u32 = 30;
+    pub const MAX_TRACKED_PEERS: usize = 256;
+    pub const EVENT_QUEUE: usize = 128;
+    pub const SSE_KEEPALIVE_MS: u64 = 15_000;
+    pub const MAX_EVENT_BYTES: usize = 256 * 1024;
+    pub const MAX_BODY: usize = 16 * 1024;
+    pub const MAX_INFLIGHT_READS: usize = 8;
+    pub const MAX_WRITE_QUEUE: usize = 64;
+    pub const COMMAND_TIMEOUT_MS: u64 = 30_000;
+    pub const GRACEFUL_SHUTDOWN_MS: u64 = 2_000;
+    pub const INTERFACE_RECHECK_MS: u64 = 5_000;
+    pub const MAIN_THREAD_DISPATCH_TIMEOUT_MS: u64 = 2_000;
+    pub const MAX_ID_BYTES: usize = 512;
+    pub const MAX_NAME_CHARS: usize = 256;
+    pub const MAX_PIDS: usize = 64;
+    pub const MAX_REQUEST_ID: usize = 64;
+}
+
+#[allow(dead_code)]
+impl LanControlOptions {
+    /// 从本机配置取意图（唯一构造点，避免各处手抄字段）。
+    pub fn from_config(c: &crate::config::Config) -> Self {
+        Self {
+            enabled: c.lan_control_enabled,
+            port: c.lan_control_port,
+            interface_id: c.lan_control_interface.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{error_key, ERROR_CODES};
+
+    /// 判据：`ERROR_CODES` 每枚码的键必须**与码名同源**、**互不相同**，且在**两枚**
+    ///   语言包里存在且非空。
+    /// 可证伪：删掉 `error_key` 任意一条 `=> "error.lan.xxx"` 分支，或把某枚码字面量
+    ///   写错一个字母 ⇒ 同源断言与 distinct 断言转红（兜底分支返回的 `unsupported`
+    ///   键在两枚包里都存在，只靠「键存在」这一半封不住分支清单）。
+    #[test]
+    fn every_lan_error_key_exists_in_both_packs() {
+        let keys: Vec<&'static str> = ERROR_CODES.iter().map(|code| error_key(code)).collect();
+        for (code, key) in ERROR_CODES.iter().zip(&keys) {
+            assert_eq!(
+                key,
+                &format!("error.lan.{code}"),
+                "码 {code} 的键与码名不同源"
+            );
+        }
+        let unique: std::collections::HashSet<&'static str> = keys.iter().copied().collect();
+        assert_eq!(
+            unique.len(),
+            ERROR_CODES.len(),
+            "error_key 的分支被删或写重：返回值只剩 {} 种，码表有 {} 枚",
+            unique.len(),
+            ERROR_CODES.len()
+        );
+        for locale in [crate::i18n::Locale::ZhCn, crate::i18n::Locale::EnUs] {
+            let pack: serde_json::Value =
+                serde_json::from_str(crate::i18n::raw_pack(locale)).expect("内嵌包必须可解析");
+            for key in &keys {
+                let hit = pack.get(*key).and_then(|v| v.as_str()).unwrap_or("");
+                assert!(
+                    !hit.trim().is_empty(),
+                    "{} 在 {:?} 包缺席或为空",
+                    key,
+                    locale
+                );
+            }
+        }
+    }
+
+    /// 判据：未知码进 `LanError::new` 必须连 `code` 一起归一到 `unsupported`，
+    ///   `code` 与 `message` 同源于 `ERROR_CODES`。
+    /// 可证伪：把 `new` 里的 `canonical_code(code)` 换回裸 `code` ⇒ 第一条断言转红。
+    #[test]
+    fn lan_error_new_normalizes_unknown_code() {
+        let unknown = super::LanError::new("no-such-code");
+        assert_eq!(
+            unknown.code, "unsupported",
+            "未知码不得原样带进远端可见载荷"
+        );
+        let known = super::LanError::new("busy");
+        assert_eq!(known.code, "busy", "已知码必须保持原码");
+        assert_ne!(known.message, unknown.message, "code 与 message 必须同源");
+    }
+}

@@ -18,6 +18,7 @@ mod device;
 mod device_data;
 mod device_identity;
 mod i18n;
+mod lan_control;
 #[cfg(target_os = "windows")]
 mod media_activate;
 mod popup;
