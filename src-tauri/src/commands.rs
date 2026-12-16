@@ -735,7 +735,8 @@ pub async fn toggle_device_tray(app: tauri::AppHandle, name: String) -> Result<(
 /// 为什么必须有上限：`device_identity::group_taskbar_devices` 末尾会对每条固定项
 /// **反向补建**一个占位条目（设备不在场也要占位显示），故固定项数量**直接**等于
 /// 界面行数；没有上限的话，一份被改坏的 `config.toml` 就能让窗口长出几十行。
-const PINNED_TASKBAR_LIMIT: usize = 8;
+/// `lan_control::dispatch` 的执行期预检复用同一枚取值。
+pub(crate) const PINNED_TASKBAR_LIMIT: usize = 8;
 
 /// 把前端传来的可空字符串归一化：去空白后为空 ⇒ `None`。
 ///

@@ -1,8 +1,10 @@
 //! 局域网控制的远程命令分发：白名单、参数校验、读写分类与执行器抽象。
 //!
 //! 依赖：`model::{LanError, Limits, project_remote_config}`、`config::{DEVICE_TYPES,
-//!       CONN_KINDS, MAX_DISPLAY_NAME_CHARS, clamp_display_name}`、`dedup::core_name`、
-//!       `state::devices_cache_snapshot`、`commands::*` 既有实现与 `TRAY_DEVICE_LIMIT`
+//!       CONN_KINDS, MAX_DISPLAY_NAME_CHARS, clamp_display_name, matches_pinned_taskbar}`、
+//!       `dedup::core_name`、`device_identity::DeviceKey`、
+//!       `state::devices_cache_snapshot`、`commands::*` 既有实现与
+//!       `TRAY_DEVICE_LIMIT` / `PINNED_TASKBAR_LIMIT`
 //! 提供：`RemoteCommand` / `Direction` / `parse_command` / `is_mutation` /
 //!       `ALLOWED_COMMANDS` / `Executor` / `execute`
 //! ⚠ `ALLOWED_COMMANDS` 的形态是定长数组 `[&str; 32]`（不是 `&[&str]`）：定长让「清单条目数」
@@ -26,9 +28,10 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 
-use crate::commands::TRAY_DEVICE_LIMIT;
+use crate::commands::{PINNED_TASKBAR_LIMIT, TRAY_DEVICE_LIMIT};
 use crate::config::{clamp_display_name, CONN_KINDS, DEVICE_TYPES, MAX_DISPLAY_NAME_CHARS};
 use crate::dedup::core_name;
+use crate::device_identity::DeviceKey;
 use crate::lan_control::model::{project_remote_config, LanError, Limits};
 use crate::process::append_verbose_log;
 
@@ -822,9 +825,9 @@ fn cmd_name(cmd: &RemoteCommand) -> &'static str {
 /// 后端执行期失败：原始串只进 `[lan]` 详细日志，远端拿到的一律契约码。
 /// 判据：✗ 原始系统错误（含路径 / HRESULT 且未翻译）不得上屏。
 /// 依据：`commands::*` 的失败串**只有 `String`** 一种形态，本层无从按原因细分；
-///   能在内存里判出来的拒绝（托盘名额已满、隐藏表已达上界、目标不在快照与配置里、
-///   覆盖键不在册）已由 `precheck_targets` 先发专码，剩下的失败形态（拔出、进程退出、
-///   预检与写入之间的竞态）统称「目标已不在」让远端刷新。
+///   能在内存里判出来的拒绝（托盘名额已满、钉位表已满、隐藏表已达上界、目标不在
+///   快照与配置里、覆盖键不在册）已由 `precheck_targets` 先发专码，剩下的失败形态
+///   （拔出、进程退出、预检与写入之间的竞态）统称「目标已不在」让远端刷新。
 /// 位置：契约码的取值域只在 `model::ERROR_CODES`，✗ 本函数不得再造码名。
 fn backend_error(detail: impl Into<String>) -> LanError {
     append_verbose_log(&format!("[lan] 执行失败: {}", detail.into()));
@@ -848,9 +851,11 @@ fn ok<T: serde::Serialize>(v: T) -> Result<Value, LanError> {
 struct PrecheckInput {
     /// 设备缓存快照的芯名；空 = 快照不可用（存在性判据整体放行，见 `target_known`）。
     snapshot_cores: Vec<String>,
-    /// 设备缓存快照的身份键（`Device.device_key`，缺键的设备不入集合）；
-    /// 空 = 快照不可用，判据同 `snapshot_cores`。
-    snapshot_keys: Vec<String>,
+    /// 设备缓存快照的身份键，连同它所属设备的芯名 `(core, key)`（缺键 / 空键的设备
+    /// 不入集合）；空 = 快照不可用，判据同 `snapshot_cores`。
+    /// 依据：芯名那一半是「这枚键属于哪台设备」的唯一内存侧口径，
+    ///   `pin_capacity` 要靠它区分「同一台设备的另一枚在册键」。
+    snapshot_keys: Vec<(String, String)>,
     /// 已加入托盘图标的设备名（按名精确匹配，与后端同一形态）。
     tray_devices: Vec<String>,
     /// 命名表既有键。
@@ -859,6 +864,8 @@ struct PrecheckInput {
     group_keys: Vec<String>,
     /// 两张枚举覆盖表（`device_types` / `conn_kinds`）既有键的并集。
     kind_keys: Vec<String>,
+    /// 任务栏钉位表原样克隆（长度 = 名额，匹配判据复用 `config::matches_pinned_taskbar`）。
+    pinned_taskbar: Vec<crate::config::PinnedDevice>,
     /// 物理设备隐藏表既有成员。
     hidden_devices: Vec<String>,
     /// 音频端点隐藏表既有成员（值域只在 COM 枚举侧，预检只判它的长度）。
@@ -869,31 +876,45 @@ struct PrecheckInput {
 /// ✓ 两把锁**顺序取、绝不嵌套**：`CONFIG → DEVICES_CACHE` 是 `state.rs` 锁序表里
 ///   明列的禁止反向边，嵌套即凑齐 AB/BA 死锁条件。
 fn read_precheck_input() -> PrecheckInput {
-    let (tray_devices, name_keys, group_keys, kind_keys, hidden_devices, hidden_audio_devices) =
-        crate::config::with_config(|c| {
-            let mut kinds: Vec<String> = c.device_types.keys().cloned().collect();
-            kinds.extend(c.conn_kinds.keys().cloned());
-            (
-                c.tray_devices.clone(),
-                c.device_names.keys().cloned().collect::<Vec<String>>(),
-                c.device_groups.keys().cloned().collect::<Vec<String>>(),
-                kinds,
-                c.hidden_devices.clone(),
-                c.hidden_audio_devices.clone(),
-            )
-        });
+    let (
+        tray_devices,
+        name_keys,
+        group_keys,
+        kind_keys,
+        pinned_taskbar,
+        hidden_devices,
+        hidden_audio_devices,
+    ) = crate::config::with_config(|c| {
+        let mut kinds: Vec<String> = c.device_types.keys().cloned().collect();
+        kinds.extend(c.conn_kinds.keys().cloned());
+        (
+            c.tray_devices.clone(),
+            c.device_names.keys().cloned().collect::<Vec<String>>(),
+            c.device_groups.keys().cloned().collect::<Vec<String>>(),
+            kinds,
+            c.pinned_taskbar_devices.clone(),
+            c.hidden_devices.clone(),
+            c.hidden_audio_devices.clone(),
+        )
+    });
     let (devices, _) = crate::state::devices_cache_snapshot();
     PrecheckInput {
         snapshot_cores: devices.iter().map(|d| core_name(&d.name)).collect(),
         snapshot_keys: devices
             .iter()
-            .filter_map(|d| d.device_key.clone())
-            .filter(|k| !k.trim().is_empty())
+            .filter_map(|d| {
+                let key = d.device_key.as_deref().map(str::trim)?;
+                if key.is_empty() {
+                    return None;
+                }
+                Some((core_name(&d.name), key.to_string()))
+            })
             .collect(),
         tray_devices,
         name_keys,
         group_keys,
         kind_keys,
+        pinned_taskbar,
         hidden_devices,
         hidden_audio_devices,
     }
@@ -927,6 +948,47 @@ fn hidden_capacity(list: &[String], name: &str) -> Result<(), LanError> {
     Ok(())
 }
 
+/// 任务栏钉位容量档判据（**保守兜底，不是完备判定**）：钉位表已满且内存侧能排除
+/// 「本次是移出」⇒ `busy`，排除不了的一档交给后端判定。
+/// ✗ 不得把「内存侧排除不了」当成新增——猜错方向时满位再也退不掉。
+/// 依据：后端 `toggle_taskbar_device_pin` 走新增还是移出，取决于**强制现查**的硬件
+///   枚举算出的身份键（`commands::devices_for_taskbar()` 传 `max_age_ms = None`），
+///   内存侧没有这枚键 ⇒ 只能按名称兜底键 `n:<core_name(name)>` 反推，误判方向是把
+///   移出当成新增（满位时再也退不掉），故下面的排除腿缺一不可。
+/// ✓ 只在 `device_id` 缺省时判：`Some` 那支的键由音频端点 id 经 COM 枚举换算，
+///   内存侧永不相等 ⇒ 必误杀移出。
+/// ✓ 快照身份键集不可用（空）时不判，口径同 `target_known` / `kind_key_known`。
+/// ✓ 在册判定复用后端与显示侧共享的 `config::matches_pinned_taskbar`。
+/// ✗ 本层不得另立第二套钉位匹配规则（两侧分叉是 `commands.rs` 钉位分区点名的坑）。
+/// 依据（已知误杀面，本判据未消除它）：`PinnedDevice.alias` 自 `normalize_config` 起
+///   恒为空（旧别名折进 `device_names`），命中只剩 `key` / `fallback` 两级 ⇒ 用别名
+///   显示、且身份键在快照里不可见的设备，移出仍会判成新增。
+/// ✗ 不得宣称本判据消除了「满位说成设备已不在」的整类问题，它只覆盖能排除的那一档。
+/// 位置：名额数值只在 `commands::PINNED_TASKBAR_LIMIT`，本判据只在
+///   `precheck_targets` 的钉位臂消费。
+fn pin_capacity(name: &str, has_endpoint_id: bool, input: &PrecheckInput) -> Result<(), LanError> {
+    if has_endpoint_id || input.snapshot_keys.is_empty() {
+        return Ok(());
+    }
+    if input.pinned_taskbar.len() < PINNED_TASKBAR_LIMIT {
+        return Ok(());
+    }
+    let core = core_name(name);
+    let name_key = DeviceKey::Name(core.clone()).encode();
+    if crate::config::matches_pinned_taskbar(&input.pinned_taskbar, &name_key, Some(&name_key)) {
+        return Ok(());
+    }
+    // 同一台设备另有命中钉位表的身份键（换过容器 ⇒ 两枚键形态）⇒ 名称键漏判不代表新增。
+    let other_key_registered = input.snapshot_keys.iter().any(|(snapshot_core, key)| {
+        snapshot_core == &core
+            && crate::config::matches_pinned_taskbar(&input.pinned_taskbar, key, None)
+    });
+    if other_key_registered {
+        return Ok(());
+    }
+    Err(LanError::new("busy"))
+}
+
 /// 存在性档判据：目标芯名必须命中设备快照或**该命令自己的**配置键集合。
 /// 依据：空快照是默认配置的**确定**成因（未选托盘设备且未开低电量通知时，
 ///   后台循环不刷新缓存），此时「查不到」与「不存在」不可区分 ⇒ 放行；
@@ -958,7 +1020,8 @@ fn target_known(target: &str, input: &PrecheckInput, keys: &[String]) -> Result<
 /// ✓ 快照身份键集为空时整体放行（口径同 `target_known`：默认配置下共享缓存恒空，
 ///   `tray.rs` 的 watcher 在无托盘设备且未开低电量通知时 `continue`，此时「查不到」
 ///   与「不存在」在内存里不可区分）。
-/// 位置：两个键集合只在 `read_precheck_input` 拼装，✗ 调用点不得各取一表。
+/// 位置：两个键集合只在 `read_precheck_input` 拼装。
+/// ✗ 调用点不得各取一表再自行并一遍。
 fn kind_key_known(key: &str, input: &PrecheckInput) -> Result<(), LanError> {
     if key.is_empty() || input.snapshot_keys.is_empty() {
         return Ok(());
@@ -966,6 +1029,7 @@ fn kind_key_known(key: &str, input: &PrecheckInput) -> Result<(), LanError> {
     let hit = input
         .snapshot_keys
         .iter()
+        .map(|(_core, key)| key)
         .chain(input.kind_keys.iter())
         .any(|k| k == key);
     if hit {
@@ -1014,15 +1078,18 @@ fn precheck_targets(
             let input = read();
             hidden_capacity(&input.hidden_audio_devices, name)
         }
+        RemoteCommand::ToggleTaskbarDevicePin { name, device_id } => {
+            let input = read();
+            pin_capacity(name, device_id.is_some(), &input)
+        }
         // ⚠ `toggle_audio_device_hidden` 只判容量档、不判存在档：目标是音频端点名，
         //   该值域只由 COM 枚举产出，内存侧（设备缓存是物理设备）无从判定——强行
         //   预检会把「新隐藏一台」全判成幽灵键 ⇒ 改为长度上界兜底（判据见
         //   `hidden_capacity`）。
-        // ⚠ `toggle_taskbar_device_pin` 两档都不判：「本次是不是取消固定」取决于
-        //   硬件解析出的身份键，内存侧只能算名称兜底键 ⇒ 改名过的设备会被误判成
-        //   新增并撞 `PINNED_TASKBAR_LIMIT`，把「满位」变成「永远退不掉」。
-        //   ✗ 不得用名称兜底键代替身份键去判该支的容量或存在性；其满位拒绝由
-        //   后端写锁内的原子判定兜住，压码口径见 `backend_error`。
+        // ⚠ `toggle_taskbar_device_pin` 只判容量档、不判存在档：该支「本次是新增还是
+        //   移出」取决于后端强制现查的硬件枚举，内存侧的排除腿只能覆盖一部分（见
+        //   `pin_capacity`）；排除不了的一档仍由后端拒绝，压码口径见 `backend_error`。
+        // ✗ 不得拿名称兜底键去判该支的存在档——名称键漏判不代表设备不存在。
         _ => Ok(()),
     }
 }
@@ -1569,8 +1636,8 @@ mod tests {
         assert_eq!(err.code, "unsupported", "序列化失败必须归 unsupported");
     }
 
-    /// 构造预检输入夹具：只有 `snapshot_cores` 与 `tray_devices` 按用例给，
-    /// 其余键集合留空（用例需要时自行填，✗ 不在判据里重算生产口径）。
+    /// 构造预检输入夹具：在册槽位核心名与托盘名单按用例给，其余键集合留空。
+    /// ✗ 用例判据里不得重算生产口径（需要更多键集合时自行填字段）。
     fn fixture(snapshot: &[&str], tray: &[&str]) -> PrecheckInput {
         PrecheckInput {
             snapshot_cores: snapshot.iter().map(|s| s.to_string()).collect(),
@@ -1581,11 +1648,13 @@ mod tests {
             kind_keys: Vec::new(),
             hidden_devices: Vec::new(),
             hidden_audio_devices: Vec::new(),
+            pinned_taskbar: Vec::new(),
         }
     }
 
-    /// 判据：托盘名额已满时本次若是「新增」⇒ `busy`，✗ 不得说成「设备已不在」；
-    /// 已满但目标在册（本次是移出）与未满的新增都放行。
+    /// 判据：托盘名额已满时本次若是「新增」⇒ `busy`；已满但目标在册（本次是移出）
+    /// 与未满的新增都放行。
+    /// ✗ 满位不得压成 `target-gone`——那会把「已达上限」说成「设备已不在」。
     /// 可证伪：删 `tray_capacity` 的 `busy` 分支 ⇒ 第一条断言转红。
     #[test]
     fn full_tray_capacity_maps_to_busy() {
@@ -1639,6 +1708,7 @@ mod tests {
             kind_keys: Vec::new(),
             hidden_devices: hidden.to_vec(),
             hidden_audio_devices: hidden_audio.to_vec(),
+            pinned_taskbar: Vec::new(),
         };
         assert!(
             precheck_targets(
@@ -1676,6 +1746,82 @@ mod tests {
                 "已满时移出在册项不得被上界拦住"
             );
         }
+    }
+
+    /// 判据：钉位表满时，**只有内存侧能排除「本次是移出」**才拒 `busy`；
+    /// 排除不了的（带端点 id / 快照键不可用 / 名称键在册 / 同芯名另有键在册）一律
+    /// 放行给后端。
+    /// ✗ 不得拿名称兜底键去判该支的存在档——保守兜底只覆盖能排除的那一档。
+    /// 可证伪：删 `pin_capacity` 的 `busy` 分支 ⇒ 第一条断言转红；
+    /// 把四条排除腿任意一条改成「一律拒」⇒ 对应断言转红。
+    #[test]
+    fn full_taskbar_pins_reject_only_provable_new_entries() {
+        let name = "幽灵设备";
+        let name_key = DeviceKey::Name(core_name(name)).encode();
+        let pins = |keys: &[&str]| {
+            (0..PINNED_TASKBAR_LIMIT)
+                .map(|i| crate::config::PinnedDevice {
+                    key: keys.get(i).copied().unwrap_or("c-无关键").to_string(),
+                    fallback: None,
+                    alias: None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let case = |pinned: &[&str], keys: &[(&str, &str)]| {
+            let mut input = fixture(&[], &[]);
+            input.pinned_taskbar = pins(pinned);
+            input.snapshot_keys = keys
+                .iter()
+                .map(|(c, k)| (c.to_string(), k.to_string()))
+                .collect();
+            input
+        };
+        let pin_cmd = |device_id: Option<String>| RemoteCommand::ToggleTaskbarDevicePin {
+            name: name.to_string(),
+            device_id,
+        };
+        let code = |input: PrecheckInput, device_id: Option<String>| {
+            precheck_targets(&pin_cmd(device_id), || input)
+                .err()
+                .map(|e| e.code)
+        };
+        assert_eq!(
+            code(case(&[], &[("别的设备", "c-别的")]), None),
+            Some("busy".to_string()),
+            "满位且内存侧能排除移出时，要说成忙，✗ 不得说成设备已不在"
+        );
+        assert_eq!(
+            code(case(&[&name_key], &[("别的设备", "c-别的")]), None),
+            None,
+            "名称兜底键已在钉位表 = 本次是移出，满位照样放行"
+        );
+        assert_eq!(
+            code(case(&["c-容器键"], &[("幽灵设备", "c-容器键")]), None),
+            None,
+            "同一台设备的另一枚身份键在册 ⇒ 名称键漏判不代表新增"
+        );
+        assert_eq!(
+            code(case(&[], &[]), None),
+            None,
+            "快照身份键不可用时不判，口径同 target_known"
+        );
+        assert_eq!(
+            code(case(&[], &[("别的设备", "c-别的")]), Some("端点id".into())),
+            None,
+            "带端点 id 那支的键要经 COM 枚举换算，内存侧无从排除移出"
+        );
+        assert_eq!(
+            code(
+                {
+                    let mut short = case(&[], &[("别的设备", "c-别的")]);
+                    short.pinned_taskbar.pop();
+                    short
+                },
+                None
+            ),
+            None,
+            "未满一格时新增放行"
+        );
     }
 
     /// 判据：写配置的四支「按名字」命令里，凡内存侧**能判定**的三支，幽灵目标必须在
@@ -1783,7 +1929,9 @@ mod tests {
     fn unregistered_device_key_cannot_grow_the_kind_tables() {
         let keyed = || {
             let mut input = fixture(&["在场设备"], &[]);
-            input.snapshot_keys.push("k-in-snapshot".to_string());
+            input
+                .snapshot_keys
+                .push(("在场设备".to_string(), "k-in-snapshot".to_string()));
             input.kind_keys.push("k-in-tables".to_string());
             input
         };

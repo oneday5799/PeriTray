@@ -210,7 +210,8 @@ impl Limits {
     ///   不再随远端写入无界增长——入库的是 `check_name` 末尾 `clamp_display_name`
     ///   截过的串（`config::MAX_DISPLAY_NAME_CHARS` = 32），不是 `MAX_NAME_CHARS`
     ///   （256 只是入口拒收线，过线即拒、不落库）。
-    /// 位置：执行判据的唯一实现点在 `dispatch::hidden_capacity`，✗ 调用点不得再抄这枚数值。
+    /// 位置：执行判据的唯一实现点在 `dispatch::hidden_capacity`。
+    /// ✗ 调用点不得再抄这枚数值。
     pub const MAX_HIDDEN_ENTRIES: usize = 128;
 }
 
