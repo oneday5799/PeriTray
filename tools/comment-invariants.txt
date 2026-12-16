@@ -264,14 +264,16 @@ src-tauri/src/lan_control/dispatch.rs	fn enums_and_limits_are_enforced	✗	1
 src-tauri/src/lan_control/dispatch.rs	fn execution_time_codes_are_pinned	✗	1
 src-tauri/src/lan_control/dispatch.rs	fn fixture	✗	1
 src-tauri/src/lan_control/dispatch.rs	fn has_control	✗	1
-src-tauri/src/lan_control/dispatch.rs	fn hidden_capacity	✓	3
+src-tauri/src/lan_control/dispatch.rs	fn hidden_capacity	✓	2
 src-tauri/src/lan_control/dispatch.rs	fn hidden_capacity	✗	3
 src-tauri/src/lan_control/dispatch.rs	fn hidden_lists_are_capped_on_new_entries	✗	1
 src-tauri/src/lan_control/dispatch.rs	fn is_mutation	✗	1
 src-tauri/src/lan_control/dispatch.rs	fn kind_key_known	✓	1
 src-tauri/src/lan_control/dispatch.rs	fn kind_key_known	✗	2
 src-tauri/src/lan_control/dispatch.rs	fn ok	✓	2
-src-tauri/src/lan_control/dispatch.rs	fn ok	✗	1
+src-tauri/src/lan_control/dispatch.rs	fn ok	✗	2
+src-tauri/src/lan_control/dispatch.rs	fn override_capacity	✓	3
+src-tauri/src/lan_control/dispatch.rs	fn override_capacity	✗	3
 src-tauri/src/lan_control/dispatch.rs	fn parse_command	✗	3
 src-tauri/src/lan_control/dispatch.rs	fn pin_capacity	✗	2
 src-tauri/src/lan_control/dispatch.rs	fn precheck_targets	✗	2
@@ -287,6 +289,7 @@ src-tauri/src/lan_control/mod.rs	<file>	✗	1
 src-tauri/src/lan_control/model.rs	<file>	✓	1
 src-tauri/src/lan_control/model.rs	<file>	✗	2
 src-tauri/src/lan_control/model.rs	const ERROR_CODES	✗	1
+src-tauri/src/lan_control/model.rs	const MAX_HIDDEN_ENTRIES	✗	1
 src-tauri/src/lan_control/model.rs	const MAX_REQUEST_ID	✗	1
 src-tauri/src/lan_control/model.rs	const REMOTE_PROTOCOL_VERSION	✓	1
 src-tauri/src/lan_control/model.rs	const REMOTE_PROTOCOL_VERSION	✗	1
@@ -1074,4 +1077,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2003
+# FLOOR	✗+✓ 总数下界	2010

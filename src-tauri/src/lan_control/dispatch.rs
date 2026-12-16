@@ -825,8 +825,8 @@ fn cmd_name(cmd: &RemoteCommand) -> &'static str {
 /// 后端执行期失败：原始串只进 `[lan]` 详细日志，远端拿到的一律契约码。
 /// 判据：✗ 原始系统错误（含路径 / HRESULT 且未翻译）不得上屏。
 /// 依据：`commands::*` 的失败串**只有 `String`** 一种形态，本层无从按原因细分；
-///   能在内存里判出来的拒绝（托盘名额已满、钉位表已满、隐藏表已达上界、目标不在
-///   快照与配置里、覆盖键不在册）已由 `precheck_targets` 先发专码，剩下的失败形态
+///   能在内存里判出来的拒绝（托盘名额已满、钉位表已满、隐藏表已达上界、覆盖表已达
+///   上界、目标不在快照与配置里、覆盖键不在册）已由 `precheck_targets` 先发专码，剩下的失败形态
 ///   （拔出、进程退出、预检与写入之间的竞态）统称「目标已不在」让远端刷新。
 /// 位置：契约码的取值域只在 `model::ERROR_CODES`，✗ 本函数不得再造码名。
 fn backend_error(detail: impl Into<String>) -> LanError {
@@ -858,12 +858,15 @@ struct PrecheckInput {
     snapshot_keys: Vec<(String, String)>,
     /// 已加入托盘图标的设备名（按名精确匹配，与后端同一形态）。
     tray_devices: Vec<String>,
-    /// 命名表既有键。
+    /// 命名表既有键（在册判定与容量档共用）。
     name_keys: Vec<String>,
-    /// 分组表既有键。
+    /// 分组表既有键（在册判定与容量档共用）。
     group_keys: Vec<String>,
-    /// 两张枚举覆盖表（`device_types` / `conn_kinds`）既有键的并集。
-    kind_keys: Vec<String>,
+    /// `device_types` 覆盖表既有键（在册判据与容量档共用；容量档**按表各自**计数，
+    /// ✗ 不用两表并集——并集长度 ≥ 任一单表只说明上界不外溢，按表判更严且免推导）。
+    type_keys: Vec<String>,
+    /// `conn_kinds` 覆盖表既有键（口径同 `type_keys`）。
+    conn_kind_keys: Vec<String>,
     /// 任务栏钉位表原样克隆（长度 = 名额，匹配判据复用 `config::matches_pinned_taskbar`）。
     pinned_taskbar: Vec<crate::config::PinnedDevice>,
     /// 物理设备隐藏表既有成员。
@@ -880,18 +883,18 @@ fn read_precheck_input() -> PrecheckInput {
         tray_devices,
         name_keys,
         group_keys,
-        kind_keys,
+        type_keys,
+        conn_kind_keys,
         pinned_taskbar,
         hidden_devices,
         hidden_audio_devices,
     ) = crate::config::with_config(|c| {
-        let mut kinds: Vec<String> = c.device_types.keys().cloned().collect();
-        kinds.extend(c.conn_kinds.keys().cloned());
         (
             c.tray_devices.clone(),
             c.device_names.keys().cloned().collect::<Vec<String>>(),
             c.device_groups.keys().cloned().collect::<Vec<String>>(),
-            kinds,
+            c.device_types.keys().cloned().collect::<Vec<String>>(),
+            c.conn_kinds.keys().cloned().collect::<Vec<String>>(),
             c.pinned_taskbar_devices.clone(),
             c.hidden_devices.clone(),
             c.hidden_audio_devices.clone(),
@@ -913,7 +916,8 @@ fn read_precheck_input() -> PrecheckInput {
         tray_devices,
         name_keys,
         group_keys,
-        kind_keys,
+        type_keys,
+        conn_kind_keys,
         pinned_taskbar,
         hidden_devices,
         hidden_audio_devices,
@@ -943,6 +947,34 @@ fn tray_capacity(tray: &[String], name: &str) -> Result<(), LanError> {
 /// 位置：限额数值只在 `Limits`，本判据只在 `precheck_targets` 的隐藏族臂消费。
 fn hidden_capacity(list: &[String], name: &str) -> Result<(), LanError> {
     if !list.iter().any(|v| v == name) && list.len() >= Limits::MAX_HIDDEN_ENTRIES {
+        return Err(LanError::new("busy"));
+    }
+    Ok(())
+}
+
+/// 覆盖族（`device_names` / `device_types` / `conn_kinds` / `device_groups`）容量档
+/// 判据：键**不在该表**（本次写入给该表新增成员）且该表已达
+/// `Limits::MAX_OVERRIDE_ENTRIES` ⇒ `busy`；键已在表内（覆盖既有值）一律放行。
+/// 依据：存在性档（`target_known` / `kind_key_known`）在空快照下整体放行是对的
+///   （默认配置缓存恒空，硬判会把远程改名 / 改类型打死），但正因如此「无界增写
+///   幽灵键」这条影响在默认配置机器上仍成立——四张表的后端写入点
+///   （`config::apply_device_rename` / `apply_kind_entry` / `commands::change_device_group`
+///   的 `insert`）都不做长度清理 ⇒ 判据强度不该依赖缓存新鲜度，长度上界是冷热两种
+///   状态下都生效的那一档（与 `hidden_capacity` 同一手段、同一语义）。
+/// ✓ 计数按表各自取：键集与长度同源于 `read_precheck_input` 的**同一次** `with_config`。
+/// ✗ 不得用并集长度冒充单表长度——并集只保证上界不外溢，按表判才与「每张表都有
+///   上限」的陈述严格等价，且免去「并集口径为何不放松保护」的二次论证。
+/// ✓ 满位只拒新增：清除语义（空键 / 空值 ⇒ 后端走 `remove`）与移出分组（`group`
+///   空串 = 后端 `remove`）由调用点的空值守卫腿放行。
+/// ✗ 满位不得把清除与移出一起锁死（`hidden_capacity` 同款判据）。
+/// ⚠ 后端对这四张表没有第二道按表上限，本判据是**唯一**执行点：预检与写入非原子，
+///   最坏单次越界 = 只剩一格时一次改名归并插 2 枚键（入口键 + 短名键）⇒ 表长至多
+///   上限 + 1，仍是常数、不随远端写入增长。
+/// 位置：限额数值只在 `Limits::MAX_OVERRIDE_ENTRIES`（推导见其依据段），本判据只在
+///   `precheck_targets` 的 `set_device_info` / `change_device_group` 两臂消费。
+/// ✗ 调用点不得再抄这枚数值，也不得把「已在表内的覆盖」一并判掉。
+fn override_capacity(keys: &[String], key: &str) -> Result<(), LanError> {
+    if !keys.iter().any(|v| v == key) && keys.len() >= Limits::MAX_OVERRIDE_ENTRIES {
         return Err(LanError::new("busy"));
     }
     Ok(())
@@ -1011,11 +1043,13 @@ fn target_known(target: &str, input: &PrecheckInput, keys: &[String]) -> Result<
 
 /// 枚举覆盖族（`set_device_info.deviceKey`）的在册判据：非空键必须命中「设备快照的
 /// 身份键 ∪ 两张覆盖表的既有键」，两处都不命中 ⇒ `target-gone`。
-/// 依据：`config::apply_kind_entry` 在「键非空 ∧ 值合法」时 `insert`，这两张表既无长度
-///   上界、也无按设备在场性的清理（唯一删键路径是同一枚键自己写入空值 / 非法值），
+/// 依据：`config::apply_kind_entry` 在「键非空 ∧ 值合法」时 `insert`，这两张表的后端
+///   写入不做长度与在场性清理（唯一删键路径是同一枚键自己写入空值 / 非法值），
 ///   `Limits::MAX_ID_BYTES`（512 字节）只限单条长度不限条数 ⇒ 不在册的键每条都是
-///   净增；并集里的表键那一半防误杀——覆盖表的键对应的设备随时可能已拔掉（不在快照），
-///   「改一台离线设备的类型」是既有语义。
+///   净增；快照可用时在册判定即止住新增，快照恒空的机器由 `override_capacity`
+///   的容量档兜底（两档互补，判据各自独立成立）。并集里的表键那一半防误杀——
+///   覆盖表的键对应的设备随时可能已拔掉（不在快照），「改一台离线设备的类型」是
+///   既有语义。
 /// ✗ 空串与缺字段都是「清除覆盖」语义 ⇒ 一律放行，不得判成不在册。
 /// ✓ 快照身份键集为空时整体放行（口径同 `target_known`：默认配置下共享缓存恒空，
 ///   `tray.rs` 的 watcher 在无托盘设备且未开低电量通知时 `continue`，此时「查不到」
@@ -1030,7 +1064,8 @@ fn kind_key_known(key: &str, input: &PrecheckInput) -> Result<(), LanError> {
         .snapshot_keys
         .iter()
         .map(|(_core, key)| key)
-        .chain(input.kind_keys.iter())
+        .chain(input.type_keys.iter())
+        .chain(input.conn_kind_keys.iter())
         .any(|k| k == key);
     if hit {
         Ok(())
@@ -1059,15 +1094,42 @@ fn precheck_targets(
         RemoteCommand::SetDeviceInfo {
             original,
             device_key,
-            ..
+            new_name,
+            device_type,
+            conn_kind,
         } => {
             let input = read();
             target_known(original, &input, &input.name_keys)?;
-            kind_key_known(device_key, &input)
+            kind_key_known(device_key, &input)?;
+            // 覆盖族容量档（判据见 `override_capacity`）。别名空、或等于原名 =
+            // 恢复默认（`apply_device_rename` 删净同芯名各形态键）⇒ 不占新增，不判。
+            if !new_name.is_empty() && new_name != original {
+                // 归并写入的键集 = {入口键, 短名键}（同 `apply_device_rename`）⇒
+                // 两枚都要在场才算「本次不新增」，任一缺席即按新增计。
+                override_capacity(&input.name_keys, original)?;
+                override_capacity(&input.name_keys, &core_name(original))?;
+            }
+            // 空身份键后端只做 `remove("")`（两张覆盖表都不增长）⇒ 不判；
+            // 空枚举值 = 清除覆盖（后端判空删键）⇒ 对应表不判。
+            if !device_key.is_empty() {
+                if !device_type.is_empty() {
+                    override_capacity(&input.type_keys, device_key)?;
+                }
+                if !conn_kind.is_empty() {
+                    override_capacity(&input.conn_kind_keys, device_key)?;
+                }
+            }
+            Ok(())
         }
-        RemoteCommand::ChangeDeviceGroup { name, .. } => {
+        RemoteCommand::ChangeDeviceGroup { name, group } => {
             let input = read();
-            target_known(name, &input, &input.group_keys)
+            target_known(name, &input, &input.group_keys)?;
+            // `group` 空串 = 移出分组（后端 `remove`）⇒ 永不判容量档；非空且键不在
+            // 表内才是新增（判据见 `override_capacity`）。
+            if !group.is_empty() {
+                override_capacity(&input.group_keys, name)?;
+            }
+            Ok(())
         }
         RemoteCommand::ToggleDeviceHidden { name } => {
             let input = read();
@@ -1645,7 +1707,8 @@ mod tests {
             tray_devices: tray.iter().map(|s| s.to_string()).collect(),
             name_keys: Vec::new(),
             group_keys: Vec::new(),
-            kind_keys: Vec::new(),
+            type_keys: Vec::new(),
+            conn_kind_keys: Vec::new(),
             hidden_devices: Vec::new(),
             hidden_audio_devices: Vec::new(),
             pinned_taskbar: Vec::new(),
@@ -1705,7 +1768,8 @@ mod tests {
             tray_devices: Vec::new(),
             name_keys: Vec::new(),
             group_keys: Vec::new(),
-            kind_keys: Vec::new(),
+            type_keys: Vec::new(),
+            conn_kind_keys: Vec::new(),
             hidden_devices: hidden.to_vec(),
             hidden_audio_devices: hidden_audio.to_vec(),
             pinned_taskbar: Vec::new(),
@@ -1932,7 +1996,7 @@ mod tests {
             input
                 .snapshot_keys
                 .push(("在场设备".to_string(), "k-in-snapshot".to_string()));
-            input.kind_keys.push("k-in-tables".to_string());
+            input.type_keys.push("k-in-tables".to_string());
             input
         };
         let cmd = |key: &str| RemoteCommand::SetDeviceInfo {
@@ -1965,6 +2029,118 @@ mod tests {
             precheck_targets(&cmd("k-ghost"), || fixture(&["在场设备"], &[])).is_ok(),
             "快照没有身份键（默认配置下缓存恒空）时无从判定 ⇒ 放行，口径同 target_known"
         );
+    }
+
+    /// 判据：四张覆盖表（命名 / 类型 / 连接 / 分组）满位时**新增键**拒 `busy`；满位时
+    ///   覆盖既有键、清除（空别名 / 空身份键 / 空枚举值）与移出分组仍必须成功，
+    ///   未达上界的新增放行。
+    /// 依据：夹具的快照字段全空 = 默认配置机器，两档存在性判据都 fail-open
+    ///   ⇒ 容量档是对该类机器无界增长唯一生效的一腿（判据见 `override_capacity`）。
+    /// 可证伪（每条放行腿各注入一次，各红**恰好一条**断言）：
+    ///   删整段容量档判定（还原到本轮之前）⇒ 只有「满位新增拒」断言红；
+    ///   删「键已在表内」腿（helper 只判长度）⇒ 只有「满位覆盖」断言红；
+    ///   删「空别名 = 清除」守卫（别名腿无条件判）⇒ 只有「满位清除」断言红；
+    ///   把 `group` 非空判定改成一律判 ⇒ 只有「满位移出分组」断言红；
+    ///   把上界判定提前一格（只剩一格也拒）⇒ 只有「未满新增放行」断言红。
+    #[test]
+    fn override_tables_are_capped_only_on_new_keys() {
+        let seeded: Vec<String> = (0..Limits::MAX_OVERRIDE_ENTRIES)
+            .map(|i| format!("在册{i}"))
+            .collect();
+        // 快照字段全空 = 默认配置机器：存在性两档整体放行，只剩容量档生效。
+        let full = || PrecheckInput {
+            snapshot_cores: Vec::new(),
+            snapshot_keys: Vec::new(),
+            tray_devices: Vec::new(),
+            name_keys: seeded.clone(),
+            group_keys: seeded.clone(),
+            type_keys: seeded.clone(),
+            conn_kind_keys: seeded.clone(),
+            hidden_devices: Vec::new(),
+            hidden_audio_devices: Vec::new(),
+            pinned_taskbar: Vec::new(),
+        };
+        let one_short = || {
+            let mut input = full();
+            input.name_keys.pop();
+            input.group_keys.pop();
+            input.type_keys.pop();
+            input.conn_kind_keys.pop();
+            input
+        };
+        let info = |original: &str, key: &str, alias: &str, kind: &str, conn: &str| {
+            RemoteCommand::SetDeviceInfo {
+                original: original.to_string(),
+                device_key: key.to_string(),
+                new_name: alias.to_string(),
+                device_type: kind.to_string(),
+                conn_kind: conn.to_string(),
+            }
+        };
+        // 满位 + 新增：命名 / 类型 / 连接 / 分组各一条（枚举值取合法域内，与写入
+        // 侧同形态；分组值取 GROUP_CATEGORIES）。
+        for ghost in [
+            info("幽灵设备", "在册0", "别名", "", ""),
+            info("在册0", "k-幽灵", "", "headphones", ""),
+            info("在册0", "k-幽灵", "", "", "bluetooth"),
+            RemoteCommand::ChangeDeviceGroup {
+                name: "幽灵设备".to_string(),
+                group: "Audio".to_string(),
+            },
+        ] {
+            let err = precheck_targets(&ghost, full).expect_err("满位的新增键必须拒");
+            assert_eq!(err.code, "busy", "达上界要说成忙，✗ 不得说成设备已不在");
+        }
+        // 腿①：已满但键都在表内 ⇒ 本次是覆盖不是新增，必须放行。
+        for overwrite in [
+            info("在册0", "在册1", "新别名", "speaker", "wired"),
+            RemoteCommand::ChangeDeviceGroup {
+                name: "在册2".to_string(),
+                group: "Audio".to_string(),
+            },
+        ] {
+            assert!(
+                precheck_targets(&overwrite, full).is_ok(),
+                "已满时覆盖既有键不得被上界误杀"
+            );
+        }
+        // 腿②：满位时清除语义（空别名 / 空身份键 / 空枚举值）仍放行——否则满位
+        // 把退表锁死，远端再也清不掉任何一条覆盖。
+        for clear in [
+            info("幽灵设备", "在册0", "", "", ""),
+            info("幽灵设备", "", "", "speaker", "wired"),
+            info("幽灵设备", "k-幽灵", "", "", ""),
+        ] {
+            assert!(
+                precheck_targets(&clear, full).is_ok(),
+                "满位时清除语义不得被一并锁死"
+            );
+        }
+        // 腿③：满位时移出分组（`group` 空串 = 后端 remove）必须放行。
+        assert!(
+            precheck_targets(
+                &RemoteCommand::ChangeDeviceGroup {
+                    name: "幽灵设备".to_string(),
+                    group: String::new(),
+                },
+                full
+            )
+            .is_ok(),
+            "满位时移出分组不得被上界拦住"
+        );
+        // 腿④：四张表都还剩一格时，新键放行（上界只拦「越界的那一次」）。
+        for fresh in [
+            info("幽灵设备", "k-幽灵", "别名", "headphones", "bluetooth"),
+            RemoteCommand::ChangeDeviceGroup {
+                name: "幽灵设备".to_string(),
+                group: "Audio".to_string(),
+            },
+        ] {
+            assert!(
+                precheck_targets(&fresh, one_short).is_ok(),
+                "覆盖表未满时新键必须放行"
+            );
+        }
     }
 
     /// 判据：`formatGuid` 是**必填**字段——「关闭」用显式 `null`，缺失属参数不完整。
