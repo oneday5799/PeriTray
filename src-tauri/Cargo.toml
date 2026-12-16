@@ -19,6 +19,11 @@ wmi = "0.18"
 image = "0.25"
 lru = "0.18"
 base64 = "0.23"
+# 认证秘密（访问码 / 会话 token / CSRF）的唯一随机源：Windows 上走 ProcessPrng（系统 CSPRNG，
+# 调用即返回，不需要后台线程喂熵）。✗ 不得改用 `rand` 的默认链或 `SystemTime` 派生值。
+# 版本与锁内既有的 0.3.4 对齐（`cargo tree -e normal` 实测该版本已由 tauri 侧在图里，
+# 直接引用不新增构建产物）。
+getrandom = "0.3"
 ntapi = "0.4"
 hidapi = "2"
 windows-core = "0.62"
