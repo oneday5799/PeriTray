@@ -200,6 +200,15 @@ impl Limits {
     pub const MAX_NAME_CHARS: usize = 256;
     pub const MAX_PIDS: usize = 64;
     pub const MAX_REQUEST_ID: usize = 64;
+    /// 「隐藏本机」一族每张隐藏表（`hidden_devices` / `hidden_audio_devices` /
+    /// `hidden_groups`）的成员数上限：远端新增到顶即拒，移出永不判上限。
+    /// 依据：USB 协议单控制器设备地址域 1..=127（平台事实），本机 UI 能产生的隐藏
+    ///   条目 ≤ 已枚举设备/端点数，多控制器与蓝牙的历史累计也远在该量级之下；取
+    ///   127 之上最小的 2 的幂 = 128，相对仓内既有限额（托盘 4 / 钉选 8）留 ≥16 倍
+    ///   余量。最坏单表增量 = 128 条 × `MAX_NAME_CHARS` 256 字符 × 3 字节 ≈ 96KB，
+    ///   有界、不再随远端写入无界增长。
+    /// 位置：执行判据的唯一实现点在 `dispatch::hidden_capacity`，✗ 调用点不得再抄这枚数值。
+    pub const MAX_HIDDEN_ENTRIES: usize = 128;
 }
 
 #[allow(dead_code)]

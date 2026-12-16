@@ -822,8 +822,8 @@ fn cmd_name(cmd: &RemoteCommand) -> &'static str {
 /// 后端执行期失败：原始串只进 `[lan]` 详细日志，远端拿到的一律契约码。
 /// 判据：✗ 原始系统错误（含路径 / HRESULT 且未翻译）不得上屏。
 /// 依据：`commands::*` 的失败串**只有 `String`** 一种形态且多数是已翻译文案，
-///   本层无从按原因细分；能在内存里判出来的拒绝（托盘名额已满、目标不在快照与
-///   配置里）已由 `precheck_targets` 先发专码，剩下的失败形态（拔出、进程退出、
+///   本层无从按原因细分；能在内存里判出来的拒绝（托盘名额已满、隐藏表已达上界、
+///   目标不在快照与配置里）已由 `precheck_targets` 先发专码，剩下的失败形态（拔出、进程退出、
 ///   预检与写入之间的竞态）统称「目标已不在」让远端刷新。
 /// 位置：契约码的取值域只在 `model::ERROR_CODES`，✗ 本函数不得再造码名。
 fn backend_error(detail: impl Into<String>) -> LanError {
@@ -855,20 +855,24 @@ struct PrecheckInput {
     group_keys: Vec<String>,
     /// 物理设备隐藏表既有成员。
     hidden_devices: Vec<String>,
+    /// 音频端点隐藏表既有成员（值域只在 COM 枚举侧，预检只判它的长度）。
+    hidden_audio_devices: Vec<String>,
 }
 
 /// 取预检输入。
 /// ✓ 两把锁**顺序取、绝不嵌套**：`CONFIG → DEVICES_CACHE` 是 `state.rs` 锁序表里
 ///   明列的禁止反向边，嵌套即凑齐 AB/BA 死锁条件。
 fn read_precheck_input() -> PrecheckInput {
-    let (tray_devices, name_keys, group_keys, hidden_devices) = crate::config::with_config(|c| {
-        (
-            c.tray_devices.clone(),
-            c.device_names.keys().cloned().collect::<Vec<String>>(),
-            c.device_groups.keys().cloned().collect::<Vec<String>>(),
-            c.hidden_devices.clone(),
-        )
-    });
+    let (tray_devices, name_keys, group_keys, hidden_devices, hidden_audio_devices) =
+        crate::config::with_config(|c| {
+            (
+                c.tray_devices.clone(),
+                c.device_names.keys().cloned().collect::<Vec<String>>(),
+                c.device_groups.keys().cloned().collect::<Vec<String>>(),
+                c.hidden_devices.clone(),
+                c.hidden_audio_devices.clone(),
+            )
+        });
     let (devices, _) = crate::state::devices_cache_snapshot();
     PrecheckInput {
         snapshot_cores: devices.iter().map(|d| core_name(&d.name)).collect(),
@@ -876,6 +880,7 @@ fn read_precheck_input() -> PrecheckInput {
         name_keys,
         group_keys,
         hidden_devices,
+        hidden_audio_devices,
     }
 }
 
@@ -887,6 +892,21 @@ fn read_precheck_input() -> PrecheckInput {
 ///   预检与写入之间的竞态最多让一次拒绝延后到后端，✗ 不会击穿上限。
 fn tray_capacity(tray: &[String], name: &str) -> Result<(), LanError> {
     if !tray.iter().any(|v| v == name) && tray.len() >= TRAY_DEVICE_LIMIT {
+        return Err(LanError::new("busy"));
+    }
+    Ok(())
+}
+
+/// 隐藏族容量档判据：目标**不在列表**（本次是新增）且列表已达
+/// `Limits::MAX_HIDDEN_ENTRIES` ⇒ `busy`；目标在册（本次是移出）一律放行。
+/// 依据：这一族的值域只由 COM / 设备枚举产出，内存侧无从判存在性 ⇒ 改以长度
+///   上界兜底，否则认证后的远端能往隐藏表无界 push 幽灵串、配置只增不减；
+///   移出路径若也判上界，用户远端关掉的隐藏项就再也退不掉（取值推导见
+///   `model::Limits::MAX_HIDDEN_ENTRIES`）。「在册」按全串相等，与后端
+///   `commands::toggle_vec_item` 的增删口径一致。
+/// 位置：限额数值只在 `Limits`，本判据只在 `precheck_targets` 的隐藏族臂消费。
+fn hidden_capacity(list: &[String], name: &str) -> Result<(), LanError> {
+    if !list.iter().any(|v| v == name) && list.len() >= Limits::MAX_HIDDEN_ENTRIES {
         return Err(LanError::new("busy"));
     }
     Ok(())
@@ -938,14 +958,22 @@ fn precheck_targets(
         }
         RemoteCommand::ToggleDeviceHidden { name } => {
             let input = read();
-            target_known(name, &input, &input.hidden_devices)
+            target_known(name, &input, &input.hidden_devices)?;
+            hidden_capacity(&input.hidden_devices, name)
         }
-        // ⚠ 另两支「按名字写配置」不预检，原因不同且都不能勉强：
-        //   · `toggle_audio_device_hidden` 的目标是音频端点名，该值域只由 COM 枚举产出，
-        //     内存侧（设备缓存是物理设备）无从判定 ⇒ 预检会把「新隐藏一台」全判成幽灵键。
-        //   · `toggle_taskbar_device_pin` 的「本次是不是取消固定」取决于硬件解析出的
-        //     身份键，内存侧只能算出名称兜底键 ⇒ 改名过的设备会被误判成新增并撞上限。
-        //   ✗ 不得用名称兜底键代替身份键去判这两支的容量或存在性。
+        RemoteCommand::ToggleAudioDeviceHidden { name } => {
+            let input = read();
+            hidden_capacity(&input.hidden_audio_devices, name)
+        }
+        // ⚠ `toggle_audio_device_hidden` 只判容量档、不判存在档：目标是音频端点名，
+        //   该值域只由 COM 枚举产出，内存侧（设备缓存是物理设备）无从判定——强行
+        //   预检会把「新隐藏一台」全判成幽灵键 ⇒ 改为长度上界兜底（判据见
+        //   `hidden_capacity`）。
+        // ⚠ `toggle_taskbar_device_pin` 两档都不判：「本次是不是取消固定」取决于
+        //   硬件解析出的身份键，内存侧只能算名称兜底键 ⇒ 改名过的设备会被误判成
+        //   新增并撞 `PINNED_TASKBAR_LIMIT`，把「满位」变成「永远退不掉」。
+        //   ✗ 不得用名称兜底键代替身份键去判该支的容量或存在性；其满位拒绝由
+        //   后端写锁内的原子判定兜住，压码口径见 `backend_error`。
         _ => Ok(()),
     }
 }
@@ -1501,6 +1529,7 @@ mod tests {
             name_keys: Vec::new(),
             group_keys: Vec::new(),
             hidden_devices: Vec::new(),
+            hidden_audio_devices: Vec::new(),
         }
     }
 
@@ -1538,6 +1567,62 @@ mod tests {
             .is_ok(),
             "未满时的新增放行"
         );
+    }
+
+    /// 判据：隐藏表已满时「新增」拒为 `busy`，上界内新增放行；**移出既有成员
+    /// 在已满时仍必须成功**（否则远端关掉的隐藏项再也退不掉）。
+    /// 可证伪：删 `hidden_capacity` 的上界分支 ⇒ 满位断言转红；
+    /// 把「目标在册」也一并拒掉 ⇒ 移出断言转红。
+    #[test]
+    fn hidden_lists_are_capped_on_new_entries() {
+        let seeded: Vec<String> = (0..Limits::MAX_HIDDEN_ENTRIES)
+            .map(|i| format!("在册{i}"))
+            .collect();
+        let one_short = seeded[..Limits::MAX_HIDDEN_ENTRIES - 1].to_vec();
+        let full = |hidden: &[String], hidden_audio: &[String]| PrecheckInput {
+            snapshot_cores: Vec::new(),
+            tray_devices: Vec::new(),
+            name_keys: Vec::new(),
+            group_keys: Vec::new(),
+            hidden_devices: hidden.to_vec(),
+            hidden_audio_devices: hidden_audio.to_vec(),
+        };
+        assert!(
+            precheck_targets(
+                &RemoteCommand::ToggleAudioDeviceHidden {
+                    name: "新端点".to_string()
+                },
+                || full(&[], &one_short)
+            )
+            .is_ok(),
+            "上界内还有一格时新增必须放行"
+        );
+        // 空快照下物理隐藏的存在档 fail-open，由容量档兜住无界新增。
+        for ghost in [
+            RemoteCommand::ToggleAudioDeviceHidden {
+                name: "幽灵端点".to_string(),
+            },
+            RemoteCommand::ToggleDeviceHidden {
+                name: "幽灵设备".to_string(),
+            },
+        ] {
+            let err = precheck_targets(&ghost, || full(&seeded, &seeded))
+                .expect_err("达上界的新增必须拒");
+            assert_eq!(err.code, "busy", "达上界要说成忙，✗ 不得说成设备已不在");
+        }
+        for removal in [
+            RemoteCommand::ToggleAudioDeviceHidden {
+                name: "在册0".to_string(),
+            },
+            RemoteCommand::ToggleDeviceHidden {
+                name: "在册0".to_string(),
+            },
+        ] {
+            assert!(
+                precheck_targets(&removal, || full(&seeded, &seeded)).is_ok(),
+                "已满时移出在册项不得被上界拦住"
+            );
+        }
     }
 
     /// 判据：写配置的四支「按名字」命令里，凡内存侧**能判定**的三支，幽灵目标必须在
@@ -1615,7 +1700,8 @@ mod tests {
             .is_ok(),
             "命中既有配置键即视为存在"
         );
-        // 不预检的两支（音频隐藏 / 任务栏钉选）：幽灵值到得了后端，判据见函数注释。
+        // 音频隐藏未达上界时只过容量档、不判存在档；任务栏钉选两档都不判——
+        // 合法新增必须到得了后端，判据见 `precheck_targets` 的注释。
         for passthrough in [
             RemoteCommand::ToggleAudioDeviceHidden {
                 name: "幽灵端点".to_string(),
