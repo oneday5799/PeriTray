@@ -1,0 +1,1733 @@
+//! 局域网控制的远程命令分发：白名单、参数校验、读写分类与执行器抽象。
+//!
+//! 依赖：`model::{LanError, Limits, project_remote_config}`、`config::{DEVICE_TYPES,
+//!       CONN_KINDS, MAX_DISPLAY_NAME_CHARS, clamp_display_name}`、`dedup::core_name`、
+//!       `state::devices_cache_snapshot`、`commands::*` 既有实现与 `TRAY_DEVICE_LIMIT`
+//! 提供：`RemoteCommand` / `Direction` / `parse_command` / `is_mutation` /
+//!       `ALLOWED_COMMANDS` / `Executor` / `execute`
+//! ⚠ `ALLOWED_COMMANDS` 的形态是定长数组 `[&str; 32]`（不是 `&[&str]`）：定长让「清单条目数」
+//!   在编译期可见，接 `contains` / 迭代器时按 `&ALLOWED_COMMANDS[..]` 取切片视图。
+//!
+//! ✗ 本文件不落业务逻辑，也不定义或转发第二份错误码表：码表与文案口径的唯一实现点
+//!   在 `model`（`ERROR_CODES` / `error_key`），系统调用实现留在 `commands` 层。
+//! ✓ 白名单制：不在册命令一律 `command-blocked`；整份覆盖类（`update_config`）、
+//!   LAN 管理命令与快捷键全族 ✗ 不得进白名单——前者能抹掉本机专用字段，后两者要求
+//!   主机键盘与主线程事件循环，远程化的风险换不来收益。
+//!
+//! ✓ 死代码豁免逐条挂（口径同 `model` 文件头）：只挂**本文件内也没有消费点**的项
+//!   ——`READ_COMMANDS` / `ALLOWED_COMMANDS` / `is_mutation` / `Executor` 及其构造器 /
+//!   `execute`，它们的真实消费者是尚未接线的 HTTP 端点层。
+//!   位置：回收条件 = 端点接线后逐条摘除豁免，✗ 不得改成整文件豁免。
+//! ⚠ 被已豁免项引用到的条目（`parse_command` / `RemoteCommand` / `GROUP_CATEGORIES` 等）
+//!   不会再单独报 never used，多挂一层只是给将来留账（逐条试摘后 check 与 clippy 零警告）。
+
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
+use serde_json::Value;
+use std::sync::{Arc, Mutex};
+
+use crate::commands::TRAY_DEVICE_LIMIT;
+use crate::config::{clamp_display_name, CONN_KINDS, DEVICE_TYPES, MAX_DISPLAY_NAME_CHARS};
+use crate::dedup::core_name;
+use crate::lan_control::model::{project_remote_config, LanError, Limits};
+use crate::process::append_verbose_log;
+
+// ── 白名单与读写分类 ────────────────────────────────────
+
+/// 读命令清单（13 条）的唯一口径。
+#[allow(dead_code)]
+const READ_COMMANDS: [&str; 13] = [
+    "get_devices",
+    "get_devices_fresh",
+    "get_audio_devices",
+    "get_audio_sessions",
+    "get_input_devices",
+    "get_session_device",
+    "get_sessions_device_names",
+    "get_spatial_sound",
+    "a2dp_get_status",
+    "a2dp_get_devices",
+    "get_pinned_taskbar_list",
+    "get_locale_pack",
+    "get_config",
+];
+
+/// 写命令清单（19 条）的唯一口径；`check_bt_connection` 按规格归蓝牙族、按语义是
+/// 只读核验，执行分类由 `is_mutation` 排除（见其依据）。
+const WRITE_COMMANDS: [&str; 19] = [
+    "connect_bluetooth_device",
+    "disconnect_bluetooth_device",
+    "check_bt_connection",
+    "a2dp_connect_from_device",
+    "a2dp_disconnect",
+    "set_device_info",
+    "change_device_group",
+    "toggle_device_hidden",
+    "toggle_audio_device_hidden",
+    "toggle_device_tray",
+    "toggle_taskbar_device_pin",
+    "set_device_volume",
+    "toggle_device_mute",
+    "set_device_mute",
+    "set_session_volume",
+    "set_session_mute",
+    "set_session_device",
+    "set_default_device",
+    "set_spatial_sound",
+];
+
+/// 远程可执行的全部命令名（读 ∪ 写 = 32 条）。
+/// ✓ 与上面两表的并集必须逐项一致（测试 `whitelist_equals_read_plus_write_lists` 钉住），
+///   ✗ 不得再抄第三份（手抄两份必然漂移）。
+#[allow(dead_code)]
+pub const ALLOWED_COMMANDS: [&str; 32] = [
+    "get_devices",
+    "get_devices_fresh",
+    "get_audio_devices",
+    "get_audio_sessions",
+    "get_input_devices",
+    "get_session_device",
+    "get_sessions_device_names",
+    "get_spatial_sound",
+    "a2dp_get_status",
+    "a2dp_get_devices",
+    "get_pinned_taskbar_list",
+    "get_locale_pack",
+    "get_config",
+    "connect_bluetooth_device",
+    "disconnect_bluetooth_device",
+    "check_bt_connection",
+    "a2dp_connect_from_device",
+    "a2dp_disconnect",
+    "set_device_info",
+    "change_device_group",
+    "toggle_device_hidden",
+    "toggle_audio_device_hidden",
+    "toggle_device_tray",
+    "toggle_taskbar_device_pin",
+    "set_device_volume",
+    "toggle_device_mute",
+    "set_device_mute",
+    "set_session_volume",
+    "set_session_mute",
+    "set_session_device",
+    "set_default_device",
+    "set_spatial_sound",
+];
+
+/// `change_device_group.group` 的取值表：前端 `window.CATEGORIES` 各行的 `key`。
+/// 依据：`device_groups` 存的就是这套 PascalCase 标识；写进表外的值前端渲染不出标签
+///   （分组卡与标题都按 `key` 查词条）。跨语言漂移由测试
+///   `group_categories_stay_in_sync_with_popup_table` 逐字对账 `common.js` 钉住。
+const GROUP_CATEGORIES: [&str; 5] = ["Audio", "Usb", "Battery", "Monitor", "Other"];
+
+/// 写/读分类的唯一函数：HTTP 端点据此决定走串行写通道还是并发读通道。
+/// 判据：`WRITE_COMMANDS` 去掉 `check_bt_connection`。
+/// 依据：一次蓝牙链路查询若进串行写队列，能阻塞全部音量/静音操作数十到数百毫秒，
+///   而它不改变任何状态（测试 `read_commands_stay_out_of_the_mutation_queue`）。
+/// 位置：读写分类只在此判定，✗ 调用点不得自带清单。
+#[allow(dead_code)]
+pub fn is_mutation(name: &str) -> bool {
+    name != "check_bt_connection" && WRITE_COMMANDS.contains(&name)
+}
+
+// ── 已校验的参数类型 ────────────────────────────────────
+
+/// 会话方向：值域只有这两个（规格 §8 表：✗ 空串与其他别名一律 `bad-argument`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    Input,
+    Output,
+}
+
+impl Direction {
+    /// 交给音频层的参数串口径（与前端既有 `invoke` 传的 `"input"/"output"` 同一份）。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Direction::Input => "input",
+            Direction::Output => "output",
+        }
+    }
+}
+
+/// ✓ 变体只携带已校验的强类型参数（trim、上限、枚举域、音量夹逼、GUID 形状
+///   都已在 `parse_command` 完成）。
+/// ✗ 变体里不得出现 `serde_json::Value` 原样参数——「已校验」不能指望执行器复查。
+#[derive(Debug)]
+pub enum RemoteCommand {
+    GetDevices,
+    GetDevicesFresh,
+    GetAudioDevices,
+    GetAudioSessions {
+        device_id: String,
+    },
+    GetInputDevices,
+    GetSessionDevice {
+        pid: u32,
+        direction: Direction,
+    },
+    GetSessionsDeviceNames {
+        pids: Vec<u32>,
+    },
+    GetSpatialSound {
+        device_id: String,
+    },
+    A2dpGetStatus,
+    A2dpGetDevices,
+    GetPinnedTaskbarList,
+    GetLocalePack,
+    GetConfig,
+    ConnectBluetoothDevice {
+        device_id: String,
+        is_ble: bool,
+    },
+    DisconnectBluetoothDevice {
+        device_id: String,
+    },
+    CheckBtConnection {
+        device_id: String,
+    },
+    A2dpConnectFromDevice {
+        device_id: String,
+        device_name: String,
+    },
+    A2dpDisconnect,
+    SetDeviceInfo {
+        original: String,
+        device_key: String,
+        new_name: String,
+        device_type: String,
+        conn_kind: String,
+    },
+    ChangeDeviceGroup {
+        name: String,
+        group: String,
+    },
+    ToggleDeviceHidden {
+        name: String,
+    },
+    ToggleAudioDeviceHidden {
+        name: String,
+    },
+    ToggleDeviceTray {
+        name: String,
+    },
+    ToggleTaskbarDevicePin {
+        name: String,
+        device_id: Option<String>,
+    },
+    SetDeviceVolume {
+        device_id: String,
+        volume: f32,
+    },
+    ToggleDeviceMute {
+        device_id: String,
+    },
+    SetDeviceMute {
+        device_id: String,
+        muted: bool,
+    },
+    SetSessionVolume {
+        session_id: String,
+        device_id: String,
+        volume: f32,
+    },
+    SetSessionMute {
+        session_id: String,
+        device_id: String,
+        muted: bool,
+    },
+    SetSessionDevice {
+        pid: u32,
+        direction: Direction,
+        device_id: String,
+    },
+    SetDefaultDevice {
+        device_id: String,
+    },
+    SetSpatialSound {
+        device_id: String,
+        format_guid: Option<String>,
+    },
+}
+
+// ── 参数承接与校验 ──────────────────────────────────────
+
+/// 参数结构体的统一形态：`deny_unknown_fields` + camelCase 字段名。
+/// ✓ 参数承接只走 `args_typed` 这一个入口。
+/// ✗ 不得手写 `get("volume").as_f64()` 逐字段取值——手取能拿到类型错，
+///   却对未知字段完全失明（防线只剩一半）。
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmptyArgs {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct DeviceIdArgs {
+    device_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct GetSessionDeviceArgs {
+    pid: u32,
+    direction: Direction,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct SetSessionDeviceArgs {
+    pid: u32,
+    direction: Direction,
+    device_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct PidsArgs {
+    pids: Vec<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct SpatialSetArgs {
+    device_id: String,
+    /// ✓ 字段必须**在场**：「关闭」用显式 `null` 表达，缺失属参数不完整。
+    /// 依据：缺字段与 `null` 同义时，远端漏发一次就是把用户的空间音效**关掉**而不是报错，
+    ///   两件事代价不对等（值域判定交给 `check_guid`）。
+    format_guid: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct BtConnectArgs {
+    device_id: String,
+    is_ble: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct A2dpConnectArgs {
+    device_id: String,
+    device_name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct SetDeviceInfoArgs {
+    original: String,
+    device_key: String,
+    new_name: String,
+    device_type: String,
+    conn_kind: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ChangeGroupArgs {
+    name: String,
+    group: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct NameArgs {
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct TaskbarPinArgs {
+    name: String,
+    device_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct DeviceVolumeArgs {
+    device_id: String,
+    volume: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct DeviceMuteArgs {
+    device_id: String,
+    muted: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct SessionVolumeArgs {
+    session_id: String,
+    device_id: String,
+    volume: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct SessionMuteArgs {
+    session_id: String,
+    device_id: String,
+    muted: bool,
+}
+
+fn bad_argument() -> LanError {
+    LanError::new("bad-argument")
+}
+
+/// ✓ 自由文本参数一律不得含控制字符（trim 后仍残留的那些）。
+/// 依据：`char::is_control()` = Unicode 类别 Cc，即 U+0000–U+001F 与 U+007F–U+009F
+///   共 65 个码位，`\r` / `\n` / `\t` 都在其中；这些串随后原样进
+///   `standard_log!("[cmd] …: {}", …)`（如 `commands.rs` 的 `toggle_device_tray` 臂），
+///   带换行的入参能在日志里伪造一整行 `[模块]` 前缀，破坏「前缀可解析」的日志纪律。
+/// 位置：控制字符判定只有本函数一份，四个自由文本族（id / 显示名 / 别名 / 可选文本）
+///   共用；枚举域族与 GUID 形状族的取值域本身已封闭，不另判。✗ 调用点不再各写一套。
+fn has_control(s: &str) -> bool {
+    s.chars().any(|c| c.is_control())
+}
+
+/// 参数载荷 → 强类型结构体的唯一承接点：任何失败（非对象、缺字段、类型不符、
+/// 未知字段）都归 `bad-argument`，✗ 不得把 serde 原文带进响应。
+fn args_typed<A: DeserializeOwned>(args: &Value) -> Result<A, LanError> {
+    serde_json::from_value(args.clone()).map_err(|_| bad_argument())
+}
+
+/// id 族（设备端点 / 会话 / 身份键）判据：trim → 上限 `Limits::MAX_ID_BYTES` 字节；
+/// 空值是否合法按规格 §8 空值表**逐个参数**指定，✗ 不得一刀切。
+fn check_id(raw: &str, allow_empty: bool) -> Result<String, LanError> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return if allow_empty {
+            Ok(String::new())
+        } else {
+            Err(bad_argument())
+        };
+    }
+    if s.len() > Limits::MAX_ID_BYTES {
+        return Err(bad_argument());
+    }
+    if has_control(s) {
+        return Err(bad_argument());
+    }
+    Ok(s.to_string())
+}
+
+/// 显示名族（`name` / `original`）判据：trim → 空白拒绝 → 上限 `Limits::MAX_NAME_CHARS`
+/// 字符 → `clamp_display_name` 归一。
+/// 依据：显示侧产出的键已过同一 clamp（`device_identity::resolved_display_name`），
+///   远程传入不过同一函数，>32 字符的名字就会配出一个永不命中的键。
+fn check_name(raw: &str) -> Result<String, LanError> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Err(bad_argument());
+    }
+    if s.chars().count() > Limits::MAX_NAME_CHARS {
+        return Err(bad_argument());
+    }
+    if has_control(s) {
+        return Err(bad_argument());
+    }
+    Ok(clamp_display_name(s))
+}
+
+/// 别名族（`newName`）判据：空 = 清除别名恢复物理名；非空上限
+/// `config::MAX_DISPLAY_NAME_CHARS`（32 字符），✗ 不得写 256。
+/// 依据：>32 字符直接**拒**、不调 `clamp_display_name` 归一——与显示侧截断等价，
+///   但远端拿到的是明确错误而不是「你以为存了 40 字、实际存了 32 字」的静默截断。
+/// 位置：截断归一在 `check_name`（键形态必须与显示侧逐字一致），本族只判上限。
+fn check_alias(raw: &str) -> Result<String, LanError> {
+    let s = raw.trim();
+    if s.chars().count() > MAX_DISPLAY_NAME_CHARS {
+        return Err(bad_argument());
+    }
+    if has_control(s) {
+        return Err(bad_argument());
+    }
+    Ok(s.to_string())
+}
+
+/// 可选文本族（`a2dp_connect_from_device.deviceName`）：可空（前端传
+/// `dev.name || ""`），上限 `Limits::MAX_NAME_CHARS` 字符。
+/// 依据：该值只做展示与回退匹配、不进配置键 ⇒ ✗ 不过 `clamp_display_name`。
+fn check_optional_text(raw: &str) -> Result<String, LanError> {
+    let s = raw.trim();
+    if s.chars().count() > Limits::MAX_NAME_CHARS {
+        return Err(bad_argument());
+    }
+    if has_control(s) {
+        return Err(bad_argument());
+    }
+    Ok(s.to_string())
+}
+
+/// 枚举覆盖族（`deviceType` / `connKind`）：空 = 清除覆盖恢复自动探测
+/// （`config::apply_kind_entry` 判空删键的既有语义）；非空必须 ∈ 对应枚举表。
+fn check_kind<'a>(raw: &'a str, table: &[&str]) -> Result<&'a str, LanError> {
+    let s = raw.trim();
+    if s.is_empty() || table.contains(&s) {
+        Ok(s)
+    } else {
+        Err(bad_argument())
+    }
+}
+
+/// 分组族（`change_device_group.group`）：空 = 移出分组；非空必须 ∈ `GROUP_CATEGORIES`。
+fn check_group(raw: &str) -> Result<String, LanError> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Ok(String::new());
+    }
+    if GROUP_CATEGORIES.contains(&s) {
+        return Ok(s.to_string());
+    }
+    Err(bad_argument())
+}
+
+/// 音量族：量纲 0..=1 的有限数（前端滑块除过 100，后端同量纲）。
+/// ✗ 越界与非有限一律拒绝，不得「让后端自己兜」（那是第二套判据）。
+fn check_volume(v: f64) -> Result<f32, LanError> {
+    if v.is_finite() && (0.0..=1.0).contains(&v) {
+        Ok(v as f32)
+    } else {
+        Err(bad_argument())
+    }
+}
+
+/// `formatGuid` 形状判据：8-4-4-4-12 十六进制，可带花括号。
+/// 依据：值只应来自本机枚举出的空间音效格式 id；该串直通 WinRT 激活参数，
+///   ✗ 任意字符串不得进入系统调用。
+/// 位置：「关闭」= 显式 `null`，判点在 `SpatialSetArgs::format_guid` 的字段层；
+///   ✗ 空串不得被当成「关闭」（它没有该语义，落本函数即拒）。
+fn check_guid(raw: &str) -> Result<String, LanError> {
+    let s = raw.trim();
+    let core = s
+        .strip_prefix('{')
+        .and_then(|c| c.strip_suffix('}'))
+        .unwrap_or(s);
+    let groups = [8usize, 4, 4, 4, 12];
+    let mut rest = core;
+    for (i, w) in groups.iter().enumerate() {
+        let Some((head, tail)) = rest.split_at_checked(*w) else {
+            return Err(bad_argument());
+        };
+        if !head.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(bad_argument());
+        }
+        rest = if i + 1 < groups.len() {
+            match tail.strip_prefix('-') {
+                Some(t) => t,
+                None => return Err(bad_argument()),
+            }
+        } else {
+            tail
+        };
+    }
+    if !rest.is_empty() {
+        return Err(bad_argument());
+    }
+    Ok(s.to_string())
+}
+
+/// 命令名 + 原始参数 → 强类型 `RemoteCommand` 的唯一解析入口。
+/// ✓ 未登记名 → `command-blocked`；参数不合规格 → `bad-argument`；
+///   ✗ 任何命令都不得带着未过本函数的参数到达执行器（唯一调用点是 `execute`）。
+/// 位置：参数上限与空值语义的判据在上面的校验函数族，✗ 执行器与 HTTP 端点不再复查。
+pub fn parse_command(name: &str, args: &Value) -> Result<RemoteCommand, LanError> {
+    match name {
+        "get_devices" => {
+            args_typed::<EmptyArgs>(args)?;
+            Ok(RemoteCommand::GetDevices)
+        }
+        "get_devices_fresh" => {
+            args_typed::<EmptyArgs>(args)?;
+            Ok(RemoteCommand::GetDevicesFresh)
+        }
+        "get_audio_devices" => {
+            args_typed::<EmptyArgs>(args)?;
+            Ok(RemoteCommand::GetAudioDevices)
+        }
+        "get_audio_sessions" => {
+            let a = args_typed::<DeviceIdArgs>(args)?;
+            Ok(RemoteCommand::GetAudioSessions {
+                device_id: check_id(&a.device_id, false)?,
+            })
+        }
+        "get_input_devices" => {
+            args_typed::<EmptyArgs>(args)?;
+            Ok(RemoteCommand::GetInputDevices)
+        }
+        "get_session_device" => {
+            let a = args_typed::<GetSessionDeviceArgs>(args)?;
+            Ok(RemoteCommand::GetSessionDevice {
+                pid: a.pid,
+                direction: a.direction,
+            })
+        }
+        "get_sessions_device_names" => {
+            let a = args_typed::<PidsArgs>(args)?;
+            if a.pids.len() > Limits::MAX_PIDS {
+                return Err(bad_argument());
+            }
+            Ok(RemoteCommand::GetSessionsDeviceNames { pids: a.pids })
+        }
+        "get_spatial_sound" => {
+            let a = args_typed::<DeviceIdArgs>(args)?;
+            Ok(RemoteCommand::GetSpatialSound {
+                device_id: check_id(&a.device_id, false)?,
+            })
+        }
+        "a2dp_get_status" => {
+            args_typed::<EmptyArgs>(args)?;
+            Ok(RemoteCommand::A2dpGetStatus)
+        }
+        "a2dp_get_devices" => {
+            args_typed::<EmptyArgs>(args)?;
+            Ok(RemoteCommand::A2dpGetDevices)
+        }
+        "get_pinned_taskbar_list" => {
+            args_typed::<EmptyArgs>(args)?;
+            Ok(RemoteCommand::GetPinnedTaskbarList)
+        }
+        "get_locale_pack" => {
+            args_typed::<EmptyArgs>(args)?;
+            Ok(RemoteCommand::GetLocalePack)
+        }
+        "get_config" => {
+            args_typed::<EmptyArgs>(args)?;
+            Ok(RemoteCommand::GetConfig)
+        }
+        "connect_bluetooth_device" => {
+            let a = args_typed::<BtConnectArgs>(args)?;
+            Ok(RemoteCommand::ConnectBluetoothDevice {
+                device_id: check_id(&a.device_id, false)?,
+                is_ble: a.is_ble,
+            })
+        }
+        "disconnect_bluetooth_device" => {
+            let a = args_typed::<DeviceIdArgs>(args)?;
+            Ok(RemoteCommand::DisconnectBluetoothDevice {
+                device_id: check_id(&a.device_id, false)?,
+            })
+        }
+        "check_bt_connection" => {
+            let a = args_typed::<DeviceIdArgs>(args)?;
+            Ok(RemoteCommand::CheckBtConnection {
+                device_id: check_id(&a.device_id, false)?,
+            })
+        }
+        "a2dp_connect_from_device" => {
+            let a = args_typed::<A2dpConnectArgs>(args)?;
+            Ok(RemoteCommand::A2dpConnectFromDevice {
+                device_id: check_id(&a.device_id, false)?,
+                device_name: check_optional_text(&a.device_name)?,
+            })
+        }
+        "a2dp_disconnect" => {
+            args_typed::<EmptyArgs>(args)?;
+            Ok(RemoteCommand::A2dpDisconnect)
+        }
+        "set_device_info" => {
+            let a = args_typed::<SetDeviceInfoArgs>(args)?;
+            Ok(RemoteCommand::SetDeviceInfo {
+                original: check_name(&a.original)?,
+                device_key: check_id(&a.device_key, true)?,
+                new_name: check_alias(&a.new_name)?,
+                device_type: check_kind(&a.device_type, &DEVICE_TYPES)?.to_string(),
+                conn_kind: check_kind(&a.conn_kind, &CONN_KINDS)?.to_string(),
+            })
+        }
+        "change_device_group" => {
+            let a = args_typed::<ChangeGroupArgs>(args)?;
+            Ok(RemoteCommand::ChangeDeviceGroup {
+                name: check_name(&a.name)?,
+                group: check_group(&a.group)?,
+            })
+        }
+        "toggle_device_hidden" => {
+            let a = args_typed::<NameArgs>(args)?;
+            Ok(RemoteCommand::ToggleDeviceHidden {
+                name: check_name(&a.name)?,
+            })
+        }
+        "toggle_audio_device_hidden" => {
+            let a = args_typed::<NameArgs>(args)?;
+            Ok(RemoteCommand::ToggleAudioDeviceHidden {
+                name: check_name(&a.name)?,
+            })
+        }
+        "toggle_device_tray" => {
+            let a = args_typed::<NameArgs>(args)?;
+            Ok(RemoteCommand::ToggleDeviceTray {
+                name: check_name(&a.name)?,
+            })
+        }
+        "toggle_taskbar_device_pin" => {
+            let a = args_typed::<TaskbarPinArgs>(args)?;
+            Ok(RemoteCommand::ToggleTaskbarDevicePin {
+                name: check_name(&a.name)?,
+                // 空串与缺省同一含义（`commands.rs` 的 `normalized_opt` 把 `Some("")`
+                // 归一成 `None` = 按 name 定位）⇒ 远程 ✗ 不得在此分叉成「拒绝空串」。
+                device_id: match a.device_id.as_deref().map(str::trim) {
+                    Some(s) if !s.is_empty() => Some(check_id(s, false)?),
+                    _ => None,
+                },
+            })
+        }
+        "set_device_volume" => {
+            let a = args_typed::<DeviceVolumeArgs>(args)?;
+            Ok(RemoteCommand::SetDeviceVolume {
+                device_id: check_id(&a.device_id, false)?,
+                volume: check_volume(a.volume)?,
+            })
+        }
+        "toggle_device_mute" => {
+            let a = args_typed::<DeviceIdArgs>(args)?;
+            Ok(RemoteCommand::ToggleDeviceMute {
+                device_id: check_id(&a.device_id, false)?,
+            })
+        }
+        "set_device_mute" => {
+            let a = args_typed::<DeviceMuteArgs>(args)?;
+            Ok(RemoteCommand::SetDeviceMute {
+                device_id: check_id(&a.device_id, false)?,
+                muted: a.muted,
+            })
+        }
+        "set_session_volume" => {
+            let a = args_typed::<SessionVolumeArgs>(args)?;
+            Ok(RemoteCommand::SetSessionVolume {
+                session_id: check_id(&a.session_id, false)?,
+                device_id: check_id(&a.device_id, false)?,
+                volume: check_volume(a.volume)?,
+            })
+        }
+        "set_session_mute" => {
+            let a = args_typed::<SessionMuteArgs>(args)?;
+            Ok(RemoteCommand::SetSessionMute {
+                session_id: check_id(&a.session_id, false)?,
+                device_id: check_id(&a.device_id, false)?,
+                muted: a.muted,
+            })
+        }
+        "set_session_device" => {
+            let a = args_typed::<SetSessionDeviceArgs>(args)?;
+            Ok(RemoteCommand::SetSessionDevice {
+                pid: a.pid,
+                direction: a.direction,
+                // 空 = 跟随系统默认（规格 §8 空值表），✗ 不得按空白拒绝。
+                device_id: check_id(&a.device_id, true)?,
+            })
+        }
+        "set_default_device" => {
+            let a = args_typed::<DeviceIdArgs>(args)?;
+            Ok(RemoteCommand::SetDefaultDevice {
+                device_id: check_id(&a.device_id, false)?,
+            })
+        }
+        "set_spatial_sound" => {
+            let a = args_typed::<SpatialSetArgs>(args)?;
+            let format_guid = match &a.format_guid {
+                Value::Null => None,
+                Value::String(s) => Some(check_guid(s)?),
+                _ => return Err(bad_argument()),
+            };
+            Ok(RemoteCommand::SetSpatialSound {
+                device_id: check_id(&a.device_id, false)?,
+                format_guid,
+            })
+        }
+        _ => Err(LanError::new("command-blocked")),
+    }
+}
+
+// ── 执行器 ──────────────────────────────────────────────
+
+/// 执行器用 enum 而不是 trait + dyn：实现只有两种且都要 `Send`，
+/// `async fn` 进 trait 要引 `async-trait` 或手写 `Pin<Box<dyn Future>>`，两者都不值得。
+#[allow(dead_code)]
+pub enum Executor {
+    /// 生产路径：按变体调用 crate 既有实现（线程口径见 `run_live`）。
+    Live { app: tauri::AppHandle },
+    /// 测试路径：只记录变体名并回 `Null`，✗ 不触碰任何本机状态。
+    Recording(Arc<Mutex<Vec<String>>>),
+}
+
+#[allow(dead_code)]
+impl Executor {
+    /// 测试构造点：返回（记录执行器, 调用记录句柄）成对，断言直接读后者。
+    pub fn recording() -> (Self, Arc<Mutex<Vec<String>>>) {
+        let calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        (Self::Recording(Arc::clone(&calls)), calls)
+    }
+
+    /// ✓ `run` 必须是 `async fn`：`Live` 分支触达的底层实现走 COM / WinRT / WMI /
+    ///   设备枚举（平均数十到数百毫秒、最差秒级），同步 `fn` 在 HTTP handler 里直呼
+    ///   会把 tokio worker 按死在 COM 上，同一 worker 上其它连接与命令一起停摆。
+    ///   阻塞部分的下放已落在 `commands::*` 层的 `spawn_blocking`
+    ///   （口径同 `commands.rs` 的 `run_blocking`），本层直接 `await`；
+    ///   不下放的纯内存分支逐条写明理由（见 `run_live` 各臂注释）。
+    pub async fn run(&self, cmd: RemoteCommand) -> Result<Value, LanError> {
+        match self {
+            Self::Recording(calls) => {
+                calls.lock().unwrap().push(cmd_name(&cmd).to_string());
+                Ok(Value::Null)
+            }
+            Self::Live { app } => run_live(app, cmd).await,
+        }
+    }
+}
+
+/// 变体 → 命令名（记录执行器登记的串与白名单字面量逐字相同）。
+/// ✓ match 穷尽在编译期强制：加变体漏改名 = 编译错误；加白名单名漏样例 =
+///   `every_allowed_command_has_a_parser_and_sample_arguments` 转红。
+fn cmd_name(cmd: &RemoteCommand) -> &'static str {
+    match cmd {
+        RemoteCommand::GetDevices => "get_devices",
+        RemoteCommand::GetDevicesFresh => "get_devices_fresh",
+        RemoteCommand::GetAudioDevices => "get_audio_devices",
+        RemoteCommand::GetAudioSessions { .. } => "get_audio_sessions",
+        RemoteCommand::GetInputDevices => "get_input_devices",
+        RemoteCommand::GetSessionDevice { .. } => "get_session_device",
+        RemoteCommand::GetSessionsDeviceNames { .. } => "get_sessions_device_names",
+        RemoteCommand::GetSpatialSound { .. } => "get_spatial_sound",
+        RemoteCommand::A2dpGetStatus => "a2dp_get_status",
+        RemoteCommand::A2dpGetDevices => "a2dp_get_devices",
+        RemoteCommand::GetPinnedTaskbarList => "get_pinned_taskbar_list",
+        RemoteCommand::GetLocalePack => "get_locale_pack",
+        RemoteCommand::GetConfig => "get_config",
+        RemoteCommand::ConnectBluetoothDevice { .. } => "connect_bluetooth_device",
+        RemoteCommand::DisconnectBluetoothDevice { .. } => "disconnect_bluetooth_device",
+        RemoteCommand::CheckBtConnection { .. } => "check_bt_connection",
+        RemoteCommand::A2dpConnectFromDevice { .. } => "a2dp_connect_from_device",
+        RemoteCommand::A2dpDisconnect => "a2dp_disconnect",
+        RemoteCommand::SetDeviceInfo { .. } => "set_device_info",
+        RemoteCommand::ChangeDeviceGroup { .. } => "change_device_group",
+        RemoteCommand::ToggleDeviceHidden { .. } => "toggle_device_hidden",
+        RemoteCommand::ToggleAudioDeviceHidden { .. } => "toggle_audio_device_hidden",
+        RemoteCommand::ToggleDeviceTray { .. } => "toggle_device_tray",
+        RemoteCommand::ToggleTaskbarDevicePin { .. } => "toggle_taskbar_device_pin",
+        RemoteCommand::SetDeviceVolume { .. } => "set_device_volume",
+        RemoteCommand::ToggleDeviceMute { .. } => "toggle_device_mute",
+        RemoteCommand::SetDeviceMute { .. } => "set_device_mute",
+        RemoteCommand::SetSessionVolume { .. } => "set_session_volume",
+        RemoteCommand::SetSessionMute { .. } => "set_session_mute",
+        RemoteCommand::SetSessionDevice { .. } => "set_session_device",
+        RemoteCommand::SetDefaultDevice { .. } => "set_default_device",
+        RemoteCommand::SetSpatialSound { .. } => "set_spatial_sound",
+    }
+}
+
+/// 后端执行期失败：原始串只进 `[lan]` 详细日志，远端拿到的一律契约码。
+/// 判据：✗ 原始系统错误（含路径 / HRESULT 且未翻译）不得上屏。
+/// 依据：`commands::*` 的失败串**只有 `String`** 一种形态且多数是已翻译文案，
+///   本层无从按原因细分；能在内存里判出来的拒绝（托盘名额已满、目标不在快照与
+///   配置里）已由 `precheck_targets` 先发专码，剩下的失败形态（拔出、进程退出、
+///   预检与写入之间的竞态）统称「目标已不在」让远端刷新。
+/// 位置：契约码的取值域只在 `model::ERROR_CODES`，✗ 本函数不得再造码名。
+fn backend_error(detail: impl Into<String>) -> LanError {
+    append_verbose_log(&format!("[lan] 执行失败: {}", detail.into()));
+    LanError::new("target-gone")
+}
+
+/// 成功载荷 → JSON：序列化失败视为契约不符 ⇒ `unsupported` 并落日志，
+/// ✗ 不得退 `Null` 冒充成功（失败路径不得留下成功状态）。
+fn ok<T: serde::Serialize>(v: T) -> Result<Value, LanError> {
+    serde_json::to_value(v).map_err(|e| {
+        append_verbose_log(&format!("[lan] 应答序列化失败: {e}"));
+        LanError::new("unsupported")
+    })
+}
+
+// ── 执行期预检（只读内存） ──────────────────────────────
+
+/// 预检要的内存数据：一次配置读锁 + 一次设备缓存读锁的产出。
+/// ✓ 只装进程内已有的名字集合，✗ 不得为预检枚举硬件（COM / WinRT / WMI / 文件）。
+struct PrecheckInput {
+    /// 设备缓存快照的芯名；空 = 快照不可用（存在性判据整体放行，见 `target_known`）。
+    snapshot_cores: Vec<String>,
+    /// 已加入托盘图标的设备名（按名精确匹配，与后端同一形态）。
+    tray_devices: Vec<String>,
+    /// 命名表既有键。
+    name_keys: Vec<String>,
+    /// 分组表既有键。
+    group_keys: Vec<String>,
+    /// 物理设备隐藏表既有成员。
+    hidden_devices: Vec<String>,
+}
+
+/// 取预检输入。
+/// ✓ 两把锁**顺序取、绝不嵌套**：`CONFIG → DEVICES_CACHE` 是 `state.rs` 锁序表里
+///   明列的禁止反向边，嵌套即凑齐 AB/BA 死锁条件。
+fn read_precheck_input() -> PrecheckInput {
+    let (tray_devices, name_keys, group_keys, hidden_devices) = crate::config::with_config(|c| {
+        (
+            c.tray_devices.clone(),
+            c.device_names.keys().cloned().collect::<Vec<String>>(),
+            c.device_groups.keys().cloned().collect::<Vec<String>>(),
+            c.hidden_devices.clone(),
+        )
+    });
+    let (devices, _) = crate::state::devices_cache_snapshot();
+    PrecheckInput {
+        snapshot_cores: devices.iter().map(|d| core_name(&d.name)).collect(),
+        tray_devices,
+        name_keys,
+        group_keys,
+        hidden_devices,
+    }
+}
+
+/// 容量档判据：托盘在册表已满且本次是「新增」⇒ `busy`。
+/// 依据：后端 `try_toggle_tray_device` 的拒绝串是带具体数字的**已翻译**文案，
+///   压成 `target-gone` 会把「已达上限」说成「设备已不在」，并抹掉该码在 HTTP 侧
+///   应有的 429 归属；本判据与后端的判据逐项同形（在册 && 未满才可新增）。
+/// ✓ 本判据只选错误码：真写入仍在后端那一次配置写锁内原子判上限，
+///   预检与写入之间的竞态最多让一次拒绝延后到后端，✗ 不会击穿上限。
+fn tray_capacity(tray: &[String], name: &str) -> Result<(), LanError> {
+    if !tray.iter().any(|v| v == name) && tray.len() >= TRAY_DEVICE_LIMIT {
+        return Err(LanError::new("busy"));
+    }
+    Ok(())
+}
+
+/// 存在性档判据：目标芯名必须命中设备快照或**该命令自己的**配置键集合。
+/// 依据：空快照是默认配置的**确定**成因（未选托盘设备且未开低电量通知时，
+///   后台循环不刷新缓存），此时「查不到」与「不存在」不可区分 ⇒ 放行；
+///   ✗ 不得把空快照当拒绝（否则远程改名/隐藏在默认配置下全被误杀）。
+/// 位置：芯名口径与写入侧同源（`config::apply_device_rename` 也用 `dedup::core_name`），
+///   ✗ 不得另立一套归一。
+fn target_known(target: &str, input: &PrecheckInput, keys: &[String]) -> Result<(), LanError> {
+    if input.snapshot_cores.is_empty() {
+        return Ok(());
+    }
+    let core = core_name(target);
+    let hit = input.snapshot_cores.iter().any(|k| k == &core)
+        || keys.iter().any(|k| core_name(k) == core);
+    if hit {
+        Ok(())
+    } else {
+        Err(LanError::new("target-gone"))
+    }
+}
+
+/// 执行期预检的唯一入口：容量档与存在性档都只在这里判。
+/// ✓ 预检必须在 dispatch，✗ 不得下沉到 HTTP 端点层——命令语义的唯一实现点就是本文件，
+///   端点层再写一套就是第二个写命令校验口径；且「按名字写配置」一族后端**只会成功**，
+///   无人预检时认证后的远端能无限写入永不命中的幽灵键（配置只增不减）。
+/// 依据：判定只读内存（配置表 + 设备缓存），不新增网络 / COM 调用，也不新增锁。
+/// 位置：唯一调用点在 `run_live` 开头；各臂 ✗ 不再重复判。
+/// ⚠ 输入用惰性闭包提供：读命令与不判的臂不必付两次锁读。
+fn precheck_targets(
+    cmd: &RemoteCommand,
+    read: impl FnOnce() -> PrecheckInput,
+) -> Result<(), LanError> {
+    match cmd {
+        RemoteCommand::ToggleDeviceTray { name } => {
+            let input = read();
+            tray_capacity(&input.tray_devices, name)
+        }
+        RemoteCommand::SetDeviceInfo { original, .. } => {
+            let input = read();
+            target_known(original, &input, &input.name_keys)
+        }
+        RemoteCommand::ChangeDeviceGroup { name, .. } => {
+            let input = read();
+            target_known(name, &input, &input.group_keys)
+        }
+        RemoteCommand::ToggleDeviceHidden { name } => {
+            let input = read();
+            target_known(name, &input, &input.hidden_devices)
+        }
+        // ⚠ 另两支「按名字写配置」不预检，原因不同且都不能勉强：
+        //   · `toggle_audio_device_hidden` 的目标是音频端点名，该值域只由 COM 枚举产出，
+        //     内存侧（设备缓存是物理设备）无从判定 ⇒ 预检会把「新隐藏一台」全判成幽灵键。
+        //   · `toggle_taskbar_device_pin` 的「本次是不是取消固定」取决于硬件解析出的
+        //     身份键，内存侧只能算出名称兜底键 ⇒ 改名过的设备会被误判成新增并撞上限。
+        //   ✗ 不得用名称兜底键代替身份键去判这两支的容量或存在性。
+        _ => Ok(()),
+    }
+}
+
+/// `Live` 分支表：只做「按变体调用既有实现」，✗ 不得在这里重新实现任何业务逻辑
+/// （与本机命令分叉 = 两套判据）。
+/// ⚠ 线程口径：本函数跑在 tokio 工作线程，与既有 `#[tauri::command(async)]` 命令同类
+///   线程——`toggle_device_tray` 本就在此类线程上调托盘刷新并 `emit` ⇒ 复用这些底层
+///   函数不新增「子线程无超时等主线程」的边。
+async fn run_live(app: &tauri::AppHandle, cmd: RemoteCommand) -> Result<Value, LanError> {
+    use crate::commands as host;
+    use RemoteCommand::*;
+    // 执行期预检（容量 / 存在性）：判据与「为什么不在端点层」见 `precheck_targets`。
+    precheck_targets(&cmd, read_precheck_input)?;
+    match cmd {
+        // 以下异步臂的阻塞段已在 commands 层 `spawn_blocking` 下放（WMI / COM / WinRT
+        // / 端点枚举 / 同步等 STA 回话），本层直接 await，✗ 不得再套一层。
+        GetDevices => ok(host::get_devices().await.map_err(backend_error)?),
+        GetDevicesFresh => ok(host::get_devices_fresh().await.map_err(backend_error)?),
+        GetAudioDevices => ok(host::get_audio_devices().await.map_err(backend_error)?),
+        GetAudioSessions { device_id } => ok(host::get_audio_sessions(device_id)
+            .await
+            .map_err(backend_error)?),
+        GetInputDevices => ok(host::get_input_devices().await.map_err(backend_error)?),
+        GetSessionDevice { pid, direction } => ok(host::get_session_device(
+            pid,
+            direction.as_str().to_string(),
+        )
+        .await
+        .map_err(backend_error)?),
+        GetSessionsDeviceNames { pids } => ok(host::get_sessions_device_names(pids)
+            .await
+            .map_err(backend_error)?),
+        GetSpatialSound { device_id } => ok(host::get_spatial_sound(device_id)
+            .await
+            .map_err(backend_error)?),
+        // 纯内存不下放：状态读 SNAPSHOT 全局表（`commands.rs` A2DP 分区注释），无系统调用。
+        A2dpGetStatus => ok(host::a2dp_get_status()),
+        A2dpGetDevices => ok(host::a2dp_get_devices().await.map_err(backend_error)?),
+        GetPinnedTaskbarList => ok(host::get_pinned_taskbar_list()
+            .await
+            .map_err(backend_error)?),
+        // 纯内存不下放：包是编译期内嵌静态串，只做一次解析（同 `get_locale_pack` 的
+        // 同步命令口径）。
+        GetLocalePack => ok(host::get_locale_pack()),
+        // 纯内存不下放：正向投影只克隆字段；CONFIG 锁在 `with_config` 内取，持锁区
+        // 只做纯内存操作（架构纪律 1）。本调用点不在任何 `listen` 回调里。
+        // ✗ 不得调 `host::get_config`：那是本机整份载荷，远程只允许 `RemoteConfig` 投影。
+        GetConfig => ok(crate::config::with_config(project_remote_config)),
+        ConnectBluetoothDevice { device_id, is_ble } => {
+            ok(host::connect_bluetooth_device(device_id, is_ble)
+                .await
+                .map_err(backend_error)?)
+        }
+        DisconnectBluetoothDevice { device_id } => ok(host::disconnect_bluetooth_device(device_id)
+            .await
+            .map_err(backend_error)?),
+        CheckBtConnection { device_id } => ok(host::check_bt_connection(device_id)
+            .await
+            .map_err(backend_error)?),
+        A2dpConnectFromDevice {
+            device_id,
+            device_name,
+        } => ok(host::a2dp_connect_from_device(device_id, device_name)
+            .await
+            .map_err(backend_error)?),
+        // 纯内存不下放：只向控制器通道投递请求（`commands.rs` A2DP 分区注释），无等待。
+        A2dpDisconnect => ok(host::a2dp_disconnect().map_err(backend_error)?),
+        // 以下同步臂与本机 popup 调用同形态：配置锁 + `emit` + 日志追加，无 COM / WMI /
+        // 成段文件 IO；`emit` 回调仍在调用线程执行（架构纪律 5），下游监听器自带
+        // 「查退出标志 + 非阻塞入队」约束。
+        SetDeviceInfo {
+            original,
+            device_key,
+            new_name,
+            device_type,
+            conn_kind,
+        } => {
+            host::set_device_info(
+                app.clone(),
+                original,
+                device_key,
+                new_name,
+                device_type,
+                conn_kind,
+            );
+            Ok(Value::Null)
+        }
+        ChangeDeviceGroup { name, group } => {
+            host::change_device_group(app.clone(), name, group);
+            Ok(Value::Null)
+        }
+        ToggleDeviceHidden { name } => {
+            host::toggle_device_hidden(app.clone(), name);
+            Ok(Value::Null)
+        }
+        ToggleAudioDeviceHidden { name } => {
+            host::toggle_audio_device_hidden(app.clone(), name);
+            Ok(Value::Null)
+        }
+        ToggleDeviceTray { name } => ok(host::toggle_device_tray(app.clone(), name)
+            .await
+            .map_err(backend_error)?),
+        ToggleTaskbarDevicePin { name, device_id } => {
+            ok(
+                host::toggle_taskbar_device_pin(app.clone(), name, device_id)
+                    .await
+                    .map_err(backend_error)?,
+            )
+        }
+        SetDeviceVolume { device_id, volume } => ok(host::set_device_volume(device_id, volume)
+            .await
+            .map_err(backend_error)?),
+        ToggleDeviceMute { device_id } => ok(host::toggle_device_mute(device_id)
+            .await
+            .map_err(backend_error)?),
+        SetDeviceMute { device_id, muted } => ok(host::set_device_mute(device_id, muted)
+            .await
+            .map_err(backend_error)?),
+        SetSessionVolume {
+            session_id,
+            device_id,
+            volume,
+        } => ok(host::set_session_volume(session_id, device_id, volume)
+            .await
+            .map_err(backend_error)?),
+        SetSessionMute {
+            session_id,
+            device_id,
+            muted,
+        } => ok(host::set_session_mute(session_id, device_id, muted)
+            .await
+            .map_err(backend_error)?),
+        // `device_id` 空串合法（跟随系统默认），commands 层直传既有分支处理。
+        SetSessionDevice {
+            pid,
+            direction,
+            device_id,
+        } => ok(
+            host::set_session_device(pid, direction.as_str().to_string(), device_id)
+                .await
+                .map_err(backend_error)?,
+        ),
+        SetDefaultDevice { device_id } => ok(host::set_default_device(app.clone(), device_id)
+            .await
+            .map_err(backend_error)?),
+        SetSpatialSound {
+            device_id,
+            format_guid,
+        } => ok(host::set_spatial_sound(device_id, format_guid)
+            .await
+            .map_err(backend_error)?),
+    }
+}
+
+/// 校验 + 执行的**唯一**入口（先 parse 再 run）。
+/// ✓ HTTP 端点只准调本函数：`parse_command` 与 `Executor::run` 拆开只为可测；
+///   绕开解析直呼 `run` = 未校验命令进入本机副作用。
+#[allow(dead_code)]
+pub async fn execute(exec: &Executor, name: &str, args: &Value) -> Result<Value, LanError> {
+    exec.run(parse_command(name, args)?).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 每条白名单命令的最小合法参数（测试样例的唯一来源）。
+    fn sample(name: &str) -> serde_json::Value {
+        match name {
+            "get_devices"
+            | "get_devices_fresh"
+            | "get_audio_devices"
+            | "get_input_devices"
+            | "a2dp_get_status"
+            | "a2dp_get_devices"
+            | "get_pinned_taskbar_list"
+            | "get_locale_pack"
+            | "get_config"
+            | "a2dp_disconnect" => {
+                serde_json::json!({})
+            }
+            "get_audio_sessions" => serde_json::json!({"deviceId": "d1"}),
+            "get_session_device" => serde_json::json!({"pid": 7, "direction": "output"}),
+            "get_sessions_device_names" => serde_json::json!({"pids": [7, 8]}),
+            "get_spatial_sound" => serde_json::json!({"deviceId": "d1"}),
+            "connect_bluetooth_device" => serde_json::json!({"deviceId": "d1", "isBle": false}),
+            "disconnect_bluetooth_device" => serde_json::json!({"deviceId": "d1"}),
+            "check_bt_connection" => serde_json::json!({"deviceId": "d1"}),
+            "a2dp_connect_from_device" => {
+                serde_json::json!({"deviceId": "d1", "deviceName": "耳机"})
+            }
+            "set_device_info" => serde_json::json!({
+                "original": "设备", "deviceKey": "k1", "newName": "别名",
+                "deviceType": "headphones", "connKind": "bluetooth"
+            }),
+            "change_device_group" => serde_json::json!({"name": "设备", "group": "Audio"}),
+            "toggle_device_hidden" => serde_json::json!({"name": "设备"}),
+            "toggle_audio_device_hidden" => serde_json::json!({"name": "设备"}),
+            "toggle_device_tray" => serde_json::json!({"name": "设备"}),
+            "toggle_taskbar_device_pin" => serde_json::json!({"name": "设备"}),
+            "set_device_volume" => serde_json::json!({"deviceId": "d1", "volume": 0.5}),
+            "toggle_device_mute" => serde_json::json!({"deviceId": "d1"}),
+            "set_device_mute" => serde_json::json!({"deviceId": "d1", "muted": true}),
+            "set_session_volume" => {
+                serde_json::json!({"sessionId": "s1", "deviceId": "d1", "volume": 0.5})
+            }
+            "set_session_mute" => {
+                serde_json::json!({"sessionId": "s1", "deviceId": "d1", "muted": true})
+            }
+            "set_session_device" => {
+                serde_json::json!({"pid": 7, "direction": "input", "deviceId": "d1"})
+            }
+            "set_default_device" => serde_json::json!({"deviceId": "d1"}),
+            "set_spatial_sound" => serde_json::json!({
+                "deviceId": "d1", "formatGuid": "2fd3b0a6-9e97-4d0a-9046-2a8fbb89dc62"
+            }),
+            _ => serde_json::Value::Null,
+        }
+    }
+
+    /// 判据：命令名不在白名单时**必须一次都不落到执行器**（走 execute 这个唯一入口，
+    /// 只测 parse_command 抓不住「路由绕过分发直接执行」的接线错误）。
+    /// 可证伪：删掉 `parse_command` 的 `_ => Err` 分支 ⇒ 记录条数从 0 变 1，转红。
+    #[tokio::test]
+    async fn blocked_command_never_reaches_executor() {
+        for name in [
+            "update_config",
+            "open_url",
+            "open_log_dir",
+            "set_shortcut_recording",
+            "set_device_shortcut",
+            "remove_device_shortcut",
+            "set_hotkey_config",
+            "get_lan_control_access_code",
+            "get_lan_control_status",
+            "get_lan_control_interfaces",
+            "open_24g_device_file",
+            "frontend_log",
+            "set_window_theme",
+        ] {
+            let (exec, calls) = Executor::recording();
+            let err = execute(&exec, name, &serde_json::json!({}))
+                .await
+                .expect_err("必须被拒");
+            assert_eq!(err.code, "command-blocked", "{} 的拒绝理由不对", name);
+            assert!(calls.lock().unwrap().is_empty(), "{} 却已调用执行器", name);
+        }
+    }
+
+    /// 判据：空串在 popup 的既有调用里**有语义**，一律拒空会把真实路径判成 400。
+    /// 逐条对应 popup-audio.js:964→1002（"" = 跟随系统默认）、common.js:952-968（"" = 恢复默认）、
+    /// popup-devices.js:745（"" = 移出分组）、popup-devices.js:375（deviceName 允许空）。
+    #[test]
+    fn empty_values_with_defined_meaning_are_accepted() {
+        assert!(parse_command(
+            "set_session_device",
+            &serde_json::json!({"pid":1,"direction":"output","deviceId":""})
+        )
+        .is_ok());
+        assert!(parse_command(
+            "set_device_info",
+            &serde_json::json!({"original":"原始名","deviceKey":"","newName":"","deviceType":"","connKind":""})
+        )
+        .is_ok());
+        assert!(parse_command(
+            "change_device_group",
+            &serde_json::json!({"name":"A","group":""})
+        )
+        .is_ok());
+        assert!(parse_command(
+            "a2dp_connect_from_device",
+            &serde_json::json!({"deviceId":"xx","deviceName":""})
+        )
+        .is_ok());
+        assert!(parse_command(
+            "set_spatial_sound",
+            &serde_json::json!({"deviceId":"xx","formatGuid":null})
+        )
+        .is_ok());
+    }
+
+    /// 判据：上限取现仓真值——别名 32 字符（`config::MAX_DISPLAY_NAME_CHARS`），
+    /// ✗ 不是 256；设备 id 才允许到 `Limits::MAX_ID_BYTES`（512 字节）。
+    /// 可证伪：删 `check_id` 的 512 字节臂 / 删 `check_group` 的枚举域臂 ⇒ 对应断言转红。
+    #[test]
+    fn limits_use_the_repository_values() {
+        let ok = "名".repeat(32);
+        assert!(parse_command(
+            "set_device_info",
+            &serde_json::json!({"original":"o","deviceKey":"k","newName":ok,"deviceType":"","connKind":""})
+        )
+        .is_ok());
+        let over = "名".repeat(33);
+        assert_eq!(
+            parse_command(
+                "set_device_info",
+                &serde_json::json!({"original":"o","deviceKey":"k","newName":over,"deviceType":"","connKind":""})
+            )
+            .err()
+            .map(|e| e.code),
+            Some("bad-argument".to_string())
+        );
+        assert!(
+            parse_command(
+                "set_device_info",
+                &serde_json::json!({"original":"o","deviceKey":"k","newName":"","deviceType":"headphone","connKind":"wired"})
+            )
+            .is_err(),
+            "deviceType 必须 ∈ config::DEVICE_TYPES"
+        );
+        // 512 字节是 id 族的上限：正好到线要收、越线一字节要拒。
+        assert!(parse_command(
+            "set_default_device",
+            &serde_json::json!({"deviceId": "x".repeat(Limits::MAX_ID_BYTES)})
+        )
+        .is_ok());
+        assert_eq!(
+            parse_command(
+                "set_default_device",
+                &serde_json::json!({"deviceId": "x".repeat(Limits::MAX_ID_BYTES + 1)})
+            )
+            .err()
+            .map(|e| e.code),
+            Some("bad-argument".to_string()),
+            "设备 id 超过 512 字节必须拒"
+        );
+        // 显示名族的上限是 256 **字符**（别名另有 32 字符上限，见上面）。
+        assert_eq!(
+            parse_command(
+                "toggle_device_hidden",
+                &serde_json::json!({"name": "名".repeat(Limits::MAX_NAME_CHARS + 1)})
+            )
+            .err()
+            .map(|e| e.code),
+            Some("bad-argument".to_string()),
+            "显示名超过 256 字符必须拒"
+        );
+        // 分组族的枚举域：表外的值写了前端渲染不出标签。
+        assert_eq!(
+            parse_command(
+                "change_device_group",
+                &serde_json::json!({"name": "设备", "group": "Nope"})
+            )
+            .err()
+            .map(|e| e.code),
+            Some("bad-argument".to_string()),
+            "group 必须 ∈ GROUP_CATEGORIES"
+        );
+    }
+
+    /// 判据：未知字段与越界音量都要拒（防「参数靠后端自己兜」的两套判据）。
+    #[test]
+    fn arguments_are_validated_before_dispatch() {
+        assert_eq!(
+            parse_command(
+                "set_default_device",
+                &serde_json::json!({"deviceId": "x", "extra": 1})
+            )
+            .err()
+            .map(|e| e.code),
+            Some("bad-argument".to_string())
+        );
+        for volume in [
+            serde_json::json!(-0.1),
+            serde_json::json!(1.1),
+            serde_json::json!("0.5"),
+            serde_json::json!(null),
+            serde_json::json!(f64::NAN),
+        ] {
+            let args = serde_json::json!({"deviceId": "x", "volume": volume});
+            assert_eq!(
+                parse_command("set_device_volume", &args)
+                    .err()
+                    .map(|e| e.code),
+                Some("bad-argument".to_string()),
+                "音量必须为 0..=1 的有限数: {}",
+                volume
+            );
+        }
+        assert!(parse_command(
+            "set_device_volume",
+            &serde_json::json!({"deviceId": "x", "volume": 0.35})
+        )
+        .is_ok());
+    }
+
+    /// 判据：`direction` 只能 input/output；批量 pids 最多 64；空 deviceId 拒绝。
+    /// 可证伪：删 `check_guid` 的整段形状校验（改成直接回原串）⇒ GUID 两条断言转红；
+    /// 删 `check_name` 的空白臂 ⇒ 空白名断言转红。
+    #[test]
+    fn enums_and_limits_are_enforced() {
+        assert!(parse_command(
+            "set_session_device",
+            &serde_json::json!({"pid": 1, "direction": "render", "deviceId": "x"})
+        )
+        .is_err());
+        let mut pids = Vec::new();
+        for i in 0..65 {
+            pids.push(serde_json::json!(i));
+        }
+        assert!(parse_command(
+            "get_sessions_device_names",
+            &serde_json::json!({"pids": pids})
+        )
+        .is_err());
+        assert!(parse_command(
+            "set_device_volume",
+            &serde_json::json!({"deviceId": "  ", "volume": 0.5})
+        )
+        .is_err());
+        // 纯空白同样算空白：trim 后为空即拒，✗ 不得写出一条空白显示名键。
+        assert_eq!(
+            parse_command("toggle_device_hidden", &serde_json::json!({"name": "   "}))
+                .err()
+                .map(|e| e.code),
+            Some("bad-argument".to_string()),
+            "纯空白 name 必须拒"
+        );
+        // GUID 形状：该串直通 WinRT 激活参数，非 8-4-4-4-12 一律不得进入系统调用。
+        for bad in [
+            "not-a-guid",
+            "2fd3b0a6-9e97-4d0a-9046-2a8fbb89dc6",
+            "2fd3b0a6-9e97-4d0a-9046-2a8fbb89dc6z",
+            "2fd3b0a69e974d0a90462a8fbb89dc62",
+            "",
+        ] {
+            assert_eq!(
+                parse_command(
+                    "set_spatial_sound",
+                    &serde_json::json!({"deviceId": "d1", "formatGuid": bad})
+                )
+                .err()
+                .map(|e| e.code),
+                Some("bad-argument".to_string()),
+                "非法 GUID 形状必须拒: {bad}"
+            );
+        }
+        assert!(parse_command(
+            "set_spatial_sound",
+            &serde_json::json!({"deviceId": "d1", "formatGuid": "{2FD3B0A6-9E97-4D0A-9046-2A8FBB89DC62}"})
+        )
+        .is_ok());
+    }
+
+    /// 判据：写/读分类只有 `is_mutation` 一个来源（`check_bt_connection` 属**只读**，
+    /// 不得进串行写队列——否则一次链路查询能阻塞全部音量操作）。
+    #[test]
+    fn read_commands_stay_out_of_the_mutation_queue() {
+        assert!(!is_mutation("check_bt_connection"));
+        assert!(!is_mutation("get_devices"));
+        assert!(is_mutation("set_device_volume"));
+        assert!(is_mutation("toggle_device_tray"));
+    }
+
+    /// 判据：白名单集合与「清单里每个名字都能解析」成对——手抄两份必然漂移。
+    /// 可证伪：往 `ALLOWED_COMMANDS` 加一个名字而不给 `sample()` 分支 ⇒ 该用例转红
+    /// （样例落成 `Null`，非对象参数解析必失败）。
+    #[test]
+    fn every_allowed_command_has_a_parser_and_sample_arguments() {
+        for name in ALLOWED_COMMANDS {
+            assert!(
+                parse_command(name, &sample(name)).is_ok(),
+                "{} 样例解析失败",
+                name
+            );
+        }
+    }
+
+    /// 判据：`ALLOWED_COMMANDS` 必须恰为读写两表的并集（32 条、无重复）——
+    /// 三份手抄清单里任何一份漂移都在这里转红。
+    /// 可证伪：往白名单挪进 `update_config` ⇒ 并集等值断言转红。
+    #[test]
+    fn whitelist_equals_read_plus_write_lists() {
+        let mut union: Vec<&str> = READ_COMMANDS
+            .iter()
+            .chain(WRITE_COMMANDS.iter())
+            .copied()
+            .collect();
+        union.sort_unstable();
+        let mut deduped: Vec<&str> = union.clone();
+        deduped.dedup();
+        assert_eq!(deduped.len(), union.len(), "读写两表存在重名命令");
+        let mut allowed: Vec<&str> = ALLOWED_COMMANDS.to_vec();
+        allowed.sort_unstable();
+        assert_eq!(allowed, union, "白名单必须等于读写两表的并集");
+    }
+
+    /// 判据：白名单名 → 变体 → 命令名必须逐字往返相等——钉住「解析 match、
+    /// `RemoteCommand` 变体集、`cmd_name` 表、白名单清单」四者同源。
+    /// 可证伪：`cmd_name` 里把某臂改成 `toggle_device_tray1`（与白名单漂移）⇒ 转红。
+    #[test]
+    fn whitelist_roundtrips_through_variants() {
+        for name in ALLOWED_COMMANDS {
+            let cmd = parse_command(name, &sample(name)).expect("白名单样例必须可解析");
+            assert_eq!(cmd_name(&cmd), name, "变体名与白名单字面量漂移");
+        }
+    }
+
+    /// 判据：`GROUP_CATEGORIES` 必须与前端 `window.CATEGORIES` 的 `key` 逐字同步——
+    /// 手抄跨语言两份清单必然漂移，写进前端不认识的分组 = 设备卡分组标签渲染成空。
+    /// 可证伪：往 common.js 的表里加一行 key 而不同步 Rust 常量 ⇒ 本用例转红。
+    #[test]
+    fn group_categories_stay_in_sync_with_popup_table() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("dist")
+            .join("scripts")
+            .join("common.js");
+        let src = std::fs::read_to_string(&path).expect("common.js 必须随仓库可读");
+        let marker = "window.CATEGORIES = [";
+        let start = src.find(marker).expect("CATEGORIES 定义必须存在");
+        let block = &src[start
+            ..src[start..]
+                .find("];")
+                .map(|e| start + e)
+                .expect("CATEGORIES 定义必须闭合")];
+        let mut keys: Vec<&str> = Vec::new();
+        let mut rest = block;
+        while let Some(pos) = rest.find("key: \"") {
+            rest = &rest[pos + "key: \"".len()..];
+            let end = rest.find('"').expect("key 字面量必须闭合");
+            keys.push(&rest[..end]);
+            rest = &rest[end..];
+        }
+        assert_eq!(keys, GROUP_CATEGORIES.to_vec(), "前后端分组键清单已漂移");
+    }
+
+    /// 判据：两枚**执行期**契约码必须逐字钉住——写错字母不会有任何东西转红
+    /// （`LanError::new` 对未知码静默归一到 `unsupported`，见 `model::canonical_code`）。
+    /// 可证伪：把 `backend_error` 的码改成 `"busy"` ⇒ 第一条转红；
+    /// 把 `ok` 的失败码改成 `"target-gone"` ⇒ 第二条转红。
+    #[test]
+    fn execution_time_codes_are_pinned() {
+        assert_eq!(
+            backend_error("拔掉的端点").code,
+            "target-gone",
+            "执行期失败必须是 target-gone"
+        );
+        // 键不是字符串的映射表：`serde_json::to_value` 造不出合法 JSON，必失败。
+        // ⚠ NaN 不算——`to_value` 把 NaN/INF 静默转成 `null`，用它当夹具测不到这条臂。
+        let mut bad = std::collections::HashMap::new();
+        bad.insert(vec![1u8], 1u8);
+        let err = ok(bad).expect_err("非字符串键的映射必须序列化失败");
+        assert_eq!(err.code, "unsupported", "序列化失败必须归 unsupported");
+    }
+
+    /// 构造预检输入夹具：只有 `snapshot_cores` 与 `tray_devices` 按用例给，
+    /// 三张配置键表留空（判定域由用例显式声明，✗ 不在判据里重算生产口径）。
+    fn fixture(snapshot: &[&str], tray: &[&str]) -> PrecheckInput {
+        PrecheckInput {
+            snapshot_cores: snapshot.iter().map(|s| s.to_string()).collect(),
+            tray_devices: tray.iter().map(|s| s.to_string()).collect(),
+            name_keys: Vec::new(),
+            group_keys: Vec::new(),
+            hidden_devices: Vec::new(),
+        }
+    }
+
+    /// 判据：托盘名额已满时本次若是「新增」⇒ `busy`，✗ 不得说成「设备已不在」；
+    /// 已满但目标在册（本次是移出）与未满的新增都放行。
+    /// 可证伪：删 `tray_capacity` 的 `busy` 分支 ⇒ 第一条断言转红。
+    #[test]
+    fn full_tray_capacity_maps_to_busy() {
+        let seeded: Vec<&str> = (0..TRAY_DEVICE_LIMIT).map(|_| "在册").collect();
+        let busy = precheck_targets(
+            &RemoteCommand::ToggleDeviceTray {
+                name: "第 N+1 台".to_string(),
+            },
+            || fixture(&[], &seeded),
+        )
+        .expect_err("名额已满的新增必须拒");
+        assert_eq!(busy.code, "busy", "达上限要说成忙，不能说成设备已不在");
+        assert!(
+            precheck_targets(
+                &RemoteCommand::ToggleDeviceTray {
+                    name: "在册".to_string()
+                },
+                || fixture(&[], &seeded)
+            )
+            .is_ok(),
+            "已满时的**移出**语义不得被容量档误伤"
+        );
+        assert!(
+            precheck_targets(
+                &RemoteCommand::ToggleDeviceTray {
+                    name: "第 N 台".to_string()
+                },
+                || fixture(&[], &["在册"])
+            )
+            .is_ok(),
+            "未满时的新增放行"
+        );
+    }
+
+    /// 判据：写配置的四支「按名字」命令里，凡内存侧**能判定**的三支，幽灵目标必须在
+    /// 落到后端之前被拒（`target-gone`），真实目标照常成功；空快照无从判定 ⇒ 放行。
+    /// 可证伪：删 `precheck_targets` 里对应臂（或让 `target_known` 直接回 Ok）
+    /// ⇒ 幽灵断言整批转红；把空快照也判成拒 ⇒ 放行断言转红。
+    #[test]
+    fn ghost_targets_are_rejected_before_the_write() {
+        let snapshot = ["在场设备"];
+        let ghost = RemoteCommand::SetDeviceInfo {
+            original: "幽灵设备".to_string(),
+            device_key: "k".to_string(),
+            new_name: String::new(),
+            device_type: String::new(),
+            conn_kind: String::new(),
+        };
+        assert_eq!(
+            precheck_targets(&ghost, || fixture(&snapshot, &[]))
+                .err()
+                .map(|e| e.code),
+            Some("target-gone".to_string()),
+            "幽灵 original 必须被拒"
+        );
+        assert!(
+            precheck_targets(&ghost, || fixture(&[], &[])).is_ok(),
+            "空快照不得判成「不存在」"
+        );
+        let real = RemoteCommand::SetDeviceInfo {
+            original: "在场设备".to_string(),
+            device_key: "k".to_string(),
+            new_name: String::new(),
+            device_type: String::new(),
+            conn_kind: String::new(),
+        };
+        assert!(
+            precheck_targets(&real, || fixture(&snapshot, &[])).is_ok(),
+            "真实目标必须照常放行（清除覆盖语义不受预检影响）"
+        );
+        // 长形态入口：芯名与快照一致即命中（`apply_device_rename` 的归并口径）。
+        let long_form = RemoteCommand::ChangeDeviceGroup {
+            name: "扬声器 (在场设备)".to_string(),
+            group: String::new(),
+        };
+        assert!(
+            precheck_targets(&long_form, || fixture(&snapshot, &[])).is_ok(),
+            "带括号原串要按芯名命中快照"
+        );
+        for ghost in [
+            RemoteCommand::ChangeDeviceGroup {
+                name: "幽灵设备".to_string(),
+                group: "Audio".to_string(),
+            },
+            RemoteCommand::ToggleDeviceHidden {
+                name: "幽灵设备".to_string(),
+            },
+        ] {
+            assert_eq!(
+                precheck_targets(&ghost, || fixture(&snapshot, &[]))
+                    .err()
+                    .map(|e| e.code),
+                Some("target-gone".to_string()),
+                "幽灵目标必须被拒"
+            );
+        }
+        // 既有配置键也算「存在」：设备已不在快照但表里还有它的键 ⇒ 可清理。
+        let mut with_key = fixture(&snapshot, &[]);
+        with_key.hidden_devices.push("已拔出设备".to_string());
+        assert!(
+            precheck_targets(
+                &RemoteCommand::ToggleDeviceHidden {
+                    name: "已拔出设备".to_string()
+                },
+                || with_key
+            )
+            .is_ok(),
+            "命中既有配置键即视为存在"
+        );
+        // 不预检的两支（音频隐藏 / 任务栏钉选）：幽灵值到得了后端，判据见函数注释。
+        for passthrough in [
+            RemoteCommand::ToggleAudioDeviceHidden {
+                name: "幽灵端点".to_string(),
+            },
+            RemoteCommand::ToggleTaskbarDevicePin {
+                name: "幽灵设备".to_string(),
+                device_id: None,
+            },
+        ] {
+            assert!(
+                precheck_targets(&passthrough, || fixture(&snapshot, &[])).is_ok(),
+                "该支的判定域不在内存里，预检不得插手"
+            );
+        }
+    }
+
+    /// 判据：`formatGuid` 是**必填**字段——「关闭」用显式 `null`，缺失属参数不完整。
+    /// 可证伪：把 `SpatialSetArgs::format_guid` 改回 `Option<String>` ⇒ 第一条转红。
+    #[test]
+    fn missing_format_guid_is_rejected() {
+        assert_eq!(
+            parse_command("set_spatial_sound", &serde_json::json!({"deviceId": "d1"}))
+                .err()
+                .map(|e| e.code),
+            Some("bad-argument".to_string()),
+            "缺 formatGuid 不得被当成「关闭」"
+        );
+        assert_eq!(
+            parse_command(
+                "set_spatial_sound",
+                &serde_json::json!({"deviceId": "d1", "formatGuid": 7})
+            )
+            .err()
+            .map(|e| e.code),
+            Some("bad-argument".to_string()),
+            "非串非 null 的 formatGuid 必须拒"
+        );
+        let cmd = parse_command(
+            "set_spatial_sound",
+            &serde_json::json!({"deviceId": "d1", "formatGuid": null}),
+        )
+        .expect("显式 null = 关闭，必须收");
+        match cmd {
+            RemoteCommand::SetSpatialSound { format_guid, .. } => {
+                assert!(format_guid.is_none(), "显式 null 才映射成关闭")
+            }
+            other => panic!("变体不符: {other:?}"),
+        }
+    }
+
+    /// 判据：`toggle_taskbar_device_pin.deviceId` 的空串与缺省同一含义（本机侧
+    /// `commands.rs` 的 `normalized_opt` 把 `Some("")` 归一成 `None` = 按 name 定位）。
+    /// 可证伪：把空串分支改回 `check_id(v, false)`（拒空）⇒ 第一条转红。
+    #[test]
+    fn empty_pin_device_id_matches_the_local_convention() {
+        for args in [
+            serde_json::json!({"name": "设备"}),
+            serde_json::json!({"name": "设备", "deviceId": ""}),
+            serde_json::json!({"name": "设备", "deviceId": "   "}),
+        ] {
+            let cmd = parse_command("toggle_taskbar_device_pin", &args)
+                .unwrap_or_else(|_| panic!("{args} 应与本机口径同样放行"));
+            match cmd {
+                RemoteCommand::ToggleTaskbarDevicePin { device_id, .. } => {
+                    assert!(device_id.is_none(), "{args} 应归一成 None")
+                }
+                other => panic!("变体不符: {other:?}"),
+            }
+        }
+        let cmd = parse_command(
+            "toggle_taskbar_device_pin",
+            &serde_json::json!({"name": "设备", "deviceId": "d1"}),
+        )
+        .expect("非空端点 id 必须收下");
+        match cmd {
+            RemoteCommand::ToggleTaskbarDevicePin { device_id, .. } => {
+                assert_eq!(device_id.as_deref(), Some("d1"))
+            }
+            other => panic!("变体不符: {other:?}"),
+        }
+    }
+
+    /// 判据：控制字符一律不进参数——这些串会原样进 `[cmd]` 日志，带换行即可伪造
+    /// 一整行 `[模块]` 前缀（本仓日志纪律要求前缀可解析）。
+    /// 可证伪：删 `has_control` 的判定（恒回 false）⇒ 四条断言全部转红。
+    #[test]
+    fn control_characters_are_rejected() {
+        let cases = [
+            (
+                "set_default_device",
+                serde_json::json!({"deviceId": "d1\n[lan] 伪造行"}),
+            ),
+            (
+                "toggle_device_hidden",
+                serde_json::json!({"name": "设\t备"}),
+            ),
+            (
+                "set_device_info",
+                serde_json::json!({"original": "o", "deviceKey": "k", "newName": "别\r名",
+                                   "deviceType": "", "connKind": ""}),
+            ),
+            (
+                "a2dp_connect_from_device",
+                serde_json::json!({"deviceId": "d1", "deviceName": "耳机\u{1}"}),
+            ),
+        ];
+        for (name, args) in cases {
+            assert_eq!(
+                parse_command(name, &args).err().map(|e| e.code),
+                Some("bad-argument".to_string()),
+                "{name} 的控制字符入参必须拒: {args}"
+            );
+        }
+    }
+}

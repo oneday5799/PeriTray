@@ -114,6 +114,11 @@ features = [
     "Win32_UI_WindowsAndMessaging",
 ]
 
+[dev-dependencies]
+# tokio 的 macros feature 只服务 #[tokio::test]（rt + time 供不了宏）；放生产侧会让
+# 发布构建的编译图多出 proc-macro 依赖 tokio-macros（实测 -e normal 命中数 1 → 0）。
+tokio = { version = "1", features = ["macros"] }
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

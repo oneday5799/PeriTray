@@ -666,7 +666,8 @@ pub async fn open_24g_device_file() -> Result<(), String> {
     .await?
 }
 
-const TRAY_DEVICE_LIMIT: usize = 4;
+/// 「添加到托盘」的设备数上限。`lan_control::dispatch` 的执行期预检复用同一枚取值。
+pub(crate) const TRAY_DEVICE_LIMIT: usize = 4;
 
 /// 切换「托盘设备」列表中的某个设备：存在则移除，不存在则加入（受上限保护）。
 ///
