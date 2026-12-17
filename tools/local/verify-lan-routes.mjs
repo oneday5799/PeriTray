@@ -40,11 +40,25 @@ const OBS = {
   redirect: (res) => ({ status: res.status, location: String(res.headers.location ?? "") }),
   status: (res) => ({ status: res.status }),
   traversal: (list) => ({ probes: list.map((r) => ({ p: r.path, status: r.status })) }),
-  cookie: (res) => ({
-    status: res.status,
+  cookie: (res) => {
     // ✓ `set-cookie` 在 `node:http` 里可能是数组、在手搓样本里是裸串 ⇒ 一律先摊平成数组。
-    setCookie: [].concat(res.headers["set-cookie"] || []).join(" | "),
-  }),
+    const raw = [].concat(res.headers["set-cookie"] || []);
+    return {
+      status: res.status,
+      setCookie: raw.join(" | "),
+      // ✓ 判据：Cookie 属性只吃**单枚 `attrs`** 的整值相等（`;` 拆段、`trim()`、整值小写归一）。
+      // ✗ 不得拿摊平串 `setCookie` 做子串匹配：属性值失去边界后 `Path=/lan` 也判合规，
+      //   且摊平成一条串时 A 枚的 `HttpOnly` 能给 B 枚的缺失背书（跨枚借位）。
+      // 位置：`setCookie` 只服务于 `got` 打印原文；逐枚形状的唯一装配点在本节。
+      cookies: raw.map((line) => {
+        const [head, ...rest] = String(line).split(";");
+        return {
+          name: head.split("=")[0].trim(),
+          attrs: rest.map((a) => a.trim().toLowerCase()).filter((a) => a !== ""),
+        };
+      }),
+    };
+  },
   command: (res) => {
     let parsed = {};
     try {
@@ -149,9 +163,11 @@ const CHECKS = [
   {
     id: "R4",
     title: "错访问码 → 401 且响应不含 Set-Cookie",
+    // ✓ 判据：「没发会话」按**枚数**判定。
+    // ✗ 不按摊平串是否为空串——`set-cookie: [""]` 摊平后就是空串，但它确实发过一枚。
     assert: (o) => ({
-      ok: o.status === 401 && o.setCookie === "",
-      got: `${o.status} Set-Cookie=${JSON.stringify(o.setCookie)}`,
+      ok: o.status === 401 && o.cookies.length === 0,
+      got: `${o.status} 枚数=${o.cookies.length} Set-Cookie=${JSON.stringify(o.setCookie)}`,
     }),
     samples: [
       { want: true, obs: OBS.cookie({ status: 401, headers: {} }) },
@@ -161,20 +177,36 @@ const CHECKS = [
         obs: OBS.cookie({ status: 401, headers: { "set-cookie": `${SESSION_COOKIE}=abc; HttpOnly` } }),
         why: "失败仍发会话",
       },
+      {
+        want: false,
+        obs: OBS.cookie({ status: 401, headers: { "set-cookie": [""] } }),
+        why: "空串元素也是发过一枚",
+      },
     ],
   },
   {
     id: "R5",
-    title: "对访问码 → 200 且 Cookie 含 HttpOnly/SameSite=Strict/Path=/ 且不含 Secure",
-    assert: (o) => ({
-      ok:
-        o.status === 200 &&
-        /;\s*HttpOnly\b/i.test(o.setCookie) &&
-        /;\s*SameSite=Strict\b/i.test(o.setCookie) &&
-        /;\s*Path=\//i.test(o.setCookie) &&
-        !/;\s*Secure\b/i.test(o.setCookie),
-      got: `${o.status} ${JSON.stringify(o.setCookie)}`,
-    }),
+    title: "对访问码 → 200 且会话 Cookie 恰一枚含 HttpOnly/SameSite=Strict/Path=/ 且不含 Secure",
+    // ✓ 判据：只认**恰一枚**名为 `SESSION_COOKIE` 的 Cookie，四个属性全落在这枚自己的 `attrs` 上
+    //   且整值相等；其余枚的属性一律不参与判定。
+    // 依据：服务端签发口径是单枚固定串（`server::insert_session_cookie`），同名多枚或缺枚都说明
+    //   签发面与协议不符；整值相等才有属性边界，子串匹配会把 `Path=/lan` 读成合规。
+    // 位置：逐枚形状的唯一装配点在 `OBS.cookie`，本断言只做整值比对。
+    assert: (o) => {
+      const session = o.cookies.filter((c) => c.name === SESSION_COOKIE);
+      const attrs = session.length === 1 ? session[0].attrs : [];
+      const perCookie = o.cookies.map((c) => `${c.name}#attrs=[${c.attrs.join(",")}]`).join(" ");
+      return {
+        ok:
+          o.status === 200 &&
+          session.length === 1 &&
+          attrs.includes("httponly") &&
+          attrs.includes("samesite=strict") &&
+          attrs.includes("path=/") &&
+          !attrs.includes("secure"),
+        got: `${o.status} ${perCookie || "（无 Cookie）"} 原文=${JSON.stringify(o.setCookie)}`,
+      };
+    },
     samples: [
       {
         want: true,
@@ -208,6 +240,39 @@ const CHECKS = [
         }),
         why: "SameSite 降级为 Lax",
       },
+      {
+        want: false,
+        obs: OBS.cookie({
+          status: 200,
+          headers: {
+            "set-cookie": `${SESSION_COOKIE}=abc; HttpOnly; SameSite=Strict; Path=/lan; Max-Age=86400`,
+          },
+        }),
+        why: "Path 值越界（/lan 不是 /）",
+      },
+      {
+        want: false,
+        obs: OBS.cookie({
+          status: 200,
+          headers: {
+            "set-cookie": [`${SESSION_COOKIE}=abc; HttpOnly; SameSite=Strict`, "other=x; Path=/"],
+          },
+        }),
+        why: "会话枚缺 Path=/，靠第二枚背书",
+      },
+      {
+        want: false,
+        obs: OBS.cookie({
+          status: 200,
+          headers: {
+            "set-cookie": [
+              `${SESSION_COOKIE}=a; HttpOnly; SameSite=Strict; Path=/`,
+              `${SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`,
+            ],
+          },
+        }),
+        why: "同名两枚＝签发面与协议不符",
+      },
     ],
   },
   {
@@ -236,7 +301,7 @@ const CHECKS = [
   },
   {
     id: "R7",
-    title: "整份覆盖命令 update_config → 403 command-blocked",
+    title: "整份覆盖命令 update_config → 403 command-blocked（日志取证在真机批）",
     assert: (o) => ({
       ok: o.status === 403 && o.code === "command-blocked",
       got: `${o.status} code=${o.code || "（无）"}`,

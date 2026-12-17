@@ -1404,8 +1404,8 @@ tools/local/verify-err-detail.mjs	<file>	✗	2
 tools/local/verify-i18n.mjs	<file>	✓	13
 tools/local/verify-i18n.mjs	<file>	✗	4
 tools/local/verify-l1l2.mjs	<file>	✗	2
-tools/local/verify-lan-routes.mjs	<file>	✓	5
-tools/local/verify-lan-routes.mjs	<file>	✗	2
+tools/local/verify-lan-routes.mjs	<file>	✓	8
+tools/local/verify-lan-routes.mjs	<file>	✗	4
 tools/local/verify-update-i18n.mjs	<file>	✓	2
 tools/local/verify-update-i18n.mjs	<file>	✗	3
 tools/strip-comment-narrative.mjs	<file>	✗	2
@@ -1413,4 +1413,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2609
+# FLOOR	✗+✓ 总数下界	2614
