@@ -153,9 +153,6 @@ pub struct Admission {
 impl Admission {
     /// 按 `Limits` 建三枚额度与一枚合流槽。
     /// 位置：额度形状的构造点唯一在此，✗ 别处（含运行期启停层）不得再 `Semaphore::new` 一份。
-    /// ⚠ 本函数在**非测试**编译图里暂无消费点：装配 `AppState` 的位置在运行期启停层，与
-    ///   `router` 同批接线（本文件不起服务）。✗ 不得因此改成整块或整文件豁免。
-    #[allow(dead_code)]
     pub fn new() -> Self {
         Self {
             read: Arc::new(Semaphore::new(Limits::MAX_INFLIGHT_READS)),
@@ -238,7 +235,8 @@ pub struct AppState {
     /// 监听端口。✓ `Host` 与 `Origin` 的端口比对用它，✗ 不得从 `bound` 推断。
     pub port: u16,
     /// 服务代际：页面与事件流据此丢弃跨代残留。
-    /// ⚠ 本字段只搬运、不消费：消费点在运行期启停层。
+    /// ⚠ 本字段只搬运、不消费：跨代判弃在事件载荷里做（`events::Event` 的 `generation` 键），
+    ///   服务端端点不读它；读点出现前先留位，✗ 不得靠删字段消警告。
     #[allow(dead_code)]
     pub generation: u64,
     /// ✓ 只允许测试构造点置真（放行回环对端与无 `ConnectInfo` 的形态）。
@@ -256,8 +254,6 @@ pub struct AppState {
 /// 位置：`MAX_BODY` 的生效点在**端点读体**那一瞬（`Bytes` 抽取器按这里的限额包装 body），
 ///   不读体的分发（页面 / 资产 / bootstrap / DELETE）永远碰不到它；413 的可证伪用例见
 ///   `overlong_command_body_is_rejected`。
-/// ⚠ 本函数尚无消费点：装配在运行期启停层，那里才起 TCP 并挂 `ConnectInfo`。
-#[allow(dead_code)]
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(popup_page))
@@ -883,7 +879,6 @@ fn cookie_session_ok(state: &AppState, req: &Request<Body>) -> bool {
 /// ⚠ 无人直接调用它：整条链是 `build` / `sse_build` → `apply_common_headers` →
 ///   `response_headers` → 本函数；留 `pub` 是给未接线端点复用同一口径，今天拿不到它也不会
 ///   漏挂头（公共头只在 `apply_common_headers` 一处挂上）。
-#[allow(dead_code)]
 pub fn csp_header() -> String {
     "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'"
         .to_string()
@@ -895,7 +890,6 @@ pub fn csp_header() -> String {
 /// 位置：CSP 串的唯一生成点是 `csp_header`，此处不重抄一遍。
 /// ⚠ 无人直接调用它：唯一入口是 `apply_common_headers`（`build` 与 `sse_build` 两枚出口共用），
 ///   留 `pub` 是给未接线端点自查头清单形状，取值仍以本函数为唯一口径。
-#[allow(dead_code)]
 pub fn response_headers() -> Vec<(&'static str, String)> {
     vec![
         (header::CONTENT_SECURITY_POLICY.as_str(), csp_header()),

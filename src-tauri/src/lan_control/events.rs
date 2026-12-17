@@ -12,7 +12,7 @@
 //!   等一个远端读者。
 
 // ✓ 死代码豁免只能逐条挂在条目上（口径见 `model` 文件头）。
-//   位置：回收线 = 运行期起线后逐条回收，✗ 不得改成整文件豁免。
+//   位置：加/留豁免的判据 = 摘掉它跑一次 `cargo check`——不转警告就说明已被消费，豁免要摘。
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -54,7 +54,8 @@ pub const FORWARDED_EVENTS: &[&str] = &[
 /// 需要投影的那一枚事件名：载荷是整份 `Config` 的序列化结果，✗ 不得原样转发。
 /// ✓ 它必须同时是 `FORWARDED_EVENTS` 的成员（该不变量由
 ///   `forwarded_list_is_the_protocol_nine_set` 钉住）。
-const CONFIG_EVENT: &str = "config-changed";
+/// 位置：字面量只在此处；运行期层提交意图时也从本常量取，✗ 不得再抄一份字符串。
+pub(crate) const CONFIG_EVENT: &str = "config-changed";
 
 /// 控制事件名：新连接的首帧，带本流所属代际与入队时的序号基线。
 /// 依据：协议 §9「新连接先订阅队列，再发 hello/resync」——订阅（建通道）在前、首帧在后，
@@ -148,8 +149,6 @@ pub struct EventBus {
 
 impl EventBus {
     /// 建一枚空总线（订阅表为空、序号从 0 起）。
-    /// ⚠ 非测试消费点在运行期启停层（与 `server::router` 同批接线）。
-    #[allow(dead_code)]
     pub fn new(generation: u64) -> Self {
         Self {
             generation,
@@ -292,8 +291,6 @@ impl EventBus {
     /// ✓ 先置总线 `closed`、再摘各行：反过来的话，一个已摘行但尚未置 `closed` 的订阅者
     ///   会被并发的 `publish` 重新看见（协议 §5「优雅停止先关闭认证与 SSE」的次序）。
     /// 位置：`SubscriberStream::drop` 之后仍会尝试摘自己那一行，表已空 ⇒ 按指针比对落空。
-    /// ⚠ 消费点在运行期启停层（换代与停服都要先关旧门），与 `server::router` 同批接线。
-    #[allow(dead_code)]
     pub fn shutdown(&self) {
         self.shared.closed.store(true, Ordering::Release);
         let drained: HashMap<String, Subscription> = {
@@ -309,8 +306,6 @@ impl EventBus {
     }
 
     /// 判据：当前占用的 SSE 名额数（运行期用它填 `LanStatus::client_count`）。
-    /// ⚠ 非测试消费点在运行期启停层，与 `server::router` 同批接线。
-    #[allow(dead_code)]
     pub fn subscriber_count(&self) -> usize {
         lock_unpoisoned(&self.shared.table).len()
     }
@@ -513,7 +508,6 @@ pub struct EventBusSlot {
 
 impl EventBusSlot {
     /// 建空槽：未起服务时监听已在，但投不到任何 bus 上（`with` 落空即弃）。
-    #[allow(dead_code)]
     pub fn new() -> Self {
         Self {
             current: Mutex::new(None),
@@ -521,16 +515,14 @@ impl EventBusSlot {
     }
 
     /// 判据：新代际进入时整枚替换旧 bus。
-    /// ✓ 旧 bus 的关停由运行期层负责（先装新、后关旧），✗ 不得在槽位里顺手 `shutdown`：
-    ///   这里没有「哪个是旧的」的语义，跨代动作属于启停层。
-    #[allow(dead_code)]
+    /// ✓ 旧 bus 的关停由运行期层负责，顺序是**先停旧代再起新代**（`runtime::Inner::start`），
+    ///   ✗ 不得在槽位里顺手 `shutdown`：这里没有「哪个是旧的」的语义，跨代动作属于启停层。
     pub fn install(&self, bus: Arc<EventBus>) {
         *lock_unpoisoned(&self.current) = Some(bus);
     }
 
     /// 判据：关停时先摘槽、再关流——摘槽之后到达的事件投不到任何 bus（`with` 落空即弃），
     ///   这正是「服务已停却还在往队列里塞事件」的挡板。
-    #[allow(dead_code)]
     pub fn clear(&self) {
         *lock_unpoisoned(&self.current) = None;
     }
@@ -564,9 +556,7 @@ impl Default for EventBusSlot {
 ///   ✗ 不得靠「重挂一次监听」——那会在同一条事件上留下两个投递者。
 /// 位置：`config-changed` 的投影分流在回调里按事件名选入口（`publish_config_filtered`），
 ///   字段清单本身仍只有一份（`model::RemoteConfig`）。
-/// ⚠ 本函数在**非测试**编译图里暂无消费点：装配位置在运行期启停层（与 `server::router`
-///   同批接线）。✗ 不得因此改成整块或整文件豁免。
-#[allow(dead_code)]
+/// 位置：唯一调用点在 `lan_control::install`（装配腿），起停的代际推进不再碰它。
 pub fn install_listeners(app: &AppHandle, slot: Arc<EventBusSlot>) {
     for &name in FORWARDED_EVENTS {
         let slot = slot.clone();

@@ -11,8 +11,8 @@
 //! 依据：`GetAdaptersAddresses` 没有超时参数，要等 iphlpapi 把整张适配器表写完才返回；
 //!   本模块自己不持任何锁，判定类四个入口都是入参的纯函数。
 //!
-//! ✓ 死代码豁免逐条挂（口径同 `model` 文件头）：只挂本文件内暂无消费点的 pub 项。
-//! 位置：回收线 = 运行期起线后逐条回收，✗ 不得改成整文件豁免。
+//! ✓ 死代码豁免逐条挂（口径同 `model` 文件头）：只挂**该项在生产编译图里确实没有消费点**的条目。
+//! 位置：加/留豁免的判据 = 摘掉它跑一次 `cargo check`——不转警告就说明已被消费，豁免要摘。
 
 use std::ffi::CStr;
 use std::net::{IpAddr, Ipv4Addr};
@@ -65,7 +65,6 @@ const GAA_FLAGS: GET_ADAPTERS_ADDRESSES_FLAGS =
 ///   控制本机」所依赖的可路由私有段；段边界即 172.16~172.31（12 位前缀 ⇒ 低 4 位可选，
 ///   16 + 15 = 31）。
 /// 位置：本函数是私网判定的唯一实现点，`enumerate` 过滤与 `pick_default_interface` 都从它取数。
-#[allow(dead_code)]
 pub fn is_private_v4(ip: &Ipv4Addr) -> bool {
     let o = ip.octets();
     o[0] == 10 || (o[0] == 172 && (16..=31).contains(&o[1])) || (o[0] == 192 && o[1] == 168)
@@ -81,7 +80,6 @@ pub fn is_private_v4(ip: &Ipv4Addr) -> bool {
 /// 依据：本服务只绑 IPv4，v6 连接不可能落在 `bound` 的 v4 网段里；掩码比较是 IPv4 子网
 ///   判定的定义式，`prefix_len ∈ 1..=32` 时移位量 ∈ 0..=31 恒合法。
 /// 位置：`allow_loopback` 只服务测试注入（真机对端不会是回环），生产路径恒传 false。
-#[allow(dead_code)]
 pub fn peer_allowed(peer: IpAddr, bound: &LanInterface, allow_loopback: bool) -> bool {
     let IpAddr::V4(peer_v4) = peer else {
         return false;
@@ -164,7 +162,6 @@ fn same_v4_authority(raw: &str, bound_ip: &str, port: u16) -> bool {
 /// ✗ 不得放行别名（`localhost` / 机器名 / 前导零形态）：别名一旦按名字解析，同机浏览器就能
 ///   绕过「服务绑在非回环网卡」这条边界。
 /// 位置：缺省端口口径见 `HTTP_DEFAULT_PORT`，拆分口径见 `split_authority`。
-#[allow(dead_code)]
 pub fn host_allowed(host: &str, bound_ip: &str, port: u16) -> bool {
     same_v4_authority(host, bound_ip, port)
 }
@@ -176,7 +173,6 @@ pub fn host_allowed(host: &str, bound_ip: &str, port: u16) -> bool {
 /// ✓ 缺省端口与 Host 侧同一个口径（见 `same_v4_authority`），scheme 剥掉后整段交给它。
 /// 依据：浏览器序列化 Origin 时 scheme 恒小写（平台事实），大写形态只可能来自手搓请求；
 ///   规范里 Origin 不含路径，带路径的串同样按伪造串拒。
-#[allow(dead_code)]
 pub fn origin_allowed(origin: &str, bound_ip: &str, port: u16) -> bool {
     let Some(rest) = origin.strip_prefix("http://") else {
         return false;
@@ -193,7 +189,6 @@ pub fn origin_allowed(origin: &str, bound_ip: &str, port: u16) -> bool {
 /// 依据：`Ipv4Metric` 是系统路由表算好的跃点数，越小越优先，与界面「本机走哪张网卡出网」
 ///   同源；字典序兜并列是为了**可复现**——枚举顺序由系统决定，同一台机器两次调用可能不同序。
 /// 位置：默认档判定只在此处，✗ 界面侧不得再写一套排序。
-#[allow(dead_code)]
 pub fn pick_default_interface(list: &[LanInterface]) -> Option<LanInterface> {
     list.iter()
         .filter(|row| {
@@ -427,7 +422,6 @@ fn name_of(friendly: &str, description: &str, id: &str) -> String {
 ///   `ERROR_SUCCESS` 才继续解析；其余错误码（含重试用尽）一律记日志后归
 ///   `interface-enum-failed`。
 /// 位置：`LanInterface` 行的唯一生产构造点。
-#[allow(dead_code)]
 pub fn enumerate() -> Result<Vec<LanInterface>, LanError> {
     // `Vec<u64>` 而非 `Vec<u8>`：`vec![0u8; n]` 的堆块对齐按 u8 取（标准不保证 8 对齐），
     // 而适配器节点含 8 字节对齐成员；u64 元素让块首必然 8 对齐，零初始化也一并给出。

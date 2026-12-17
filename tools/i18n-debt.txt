@@ -43,6 +43,7 @@ src-tauri/src/lan_control/events.rs	1
 src-tauri/src/lan_control/mod.rs	0
 src-tauri/src/lan_control/model.rs	0
 src-tauri/src/lan_control/network.rs	0
+src-tauri/src/lan_control/runtime.rs	6
 src-tauri/src/lan_control/server.rs	7
 src-tauri/src/main.rs	8
 src-tauri/src/media_activate.rs	0

@@ -16,12 +16,10 @@
 //!   LAN 管理命令与快捷键全族 ✗ 不得进白名单——前者能抹掉本机专用字段，后两者要求
 //!   主机键盘与主线程事件循环，远程化的风险换不来收益。
 //!
-//! ✓ 死代码豁免逐条挂（口径同 `model` 文件头）：只挂**本文件内也没有消费点**的项
-//!   ——`READ_COMMANDS`（端点只引 `is_mutation` 与 `ALLOWED_COMMANDS`，读清单今天只作
-//!   对账数据）与 `Executor` 及其构造器（生产变体 `Live` 的构造点在运行期启停层）。
-//!   位置：回收线 = 运行期起线后逐条回收，✗ 不得改成整文件豁免。
-//! ⚠ 被已豁免项引用到的条目（`parse_command` / `RemoteCommand` / `GROUP_CATEGORIES` 等）
-//!   不会再单独报 never used，多挂一层只是给将来留账（逐条试摘后 check 与 clippy 零警告）。
+//! ✓ 死代码豁免逐条挂（口径同 `model` 文件头）：只挂**生产编译图里确实没有消费点**的条目
+//!   ——`READ_COMMANDS`（端点只引 `is_mutation` 与 `ALLOWED_COMMANDS`，读清单只作对账数据）、
+//!   `Executor::Recording` 臂与 `recording()`（生产臂 `Live` 的构造点在 `runtime.rs`）。
+//!   位置：加/留豁免的判据 = 摘掉它跑一次 `cargo check`——不转警告就说明已被消费，豁免要摘。
 
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -754,11 +752,11 @@ pub fn parse_command(name: &str, args: &Value) -> Result<RemoteCommand, LanError
 ///   `AppHandle` 与 `Recording` 里的 `Arc` 本身就是廉价克隆句柄，✗ 不得改成按 `&Executor`
 ///   传引用再把整份 `AppState` 塞进 `Arc` 之外另建一层。
 #[derive(Clone)]
-#[allow(dead_code)]
 pub enum Executor {
     /// 生产路径：按变体调用 crate 既有实现（线程口径见 `run_live`）。
     Live { app: tauri::AppHandle },
     /// 测试路径：只记录变体名并回 `Null`，✗ 不触碰任何本机状态。
+    #[allow(dead_code)]
     Recording(Arc<Mutex<Vec<String>>>),
     /// 测试路径（仅门控执行器）：先记录变体名，再等闸门的令牌——令牌耗尽即停在执行中段，
     /// 闸门 `close()` 则把停在闸口的调用折成 `shutting-down` 失败。
@@ -773,9 +771,10 @@ pub enum Executor {
     },
 }
 
-#[allow(dead_code)]
 impl Executor {
     /// 测试构造点：返回（记录执行器, 调用记录句柄）成对，断言直接读后者。
+    /// ⚠ 生产编译图里没有调用点（生产臂由 `runtime.rs` 构造），豁免只盖这一条。
+    #[allow(dead_code)]
     pub fn recording() -> (Self, Arc<Mutex<Vec<String>>>) {
         let calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         (Self::Recording(Arc::clone(&calls)), calls)

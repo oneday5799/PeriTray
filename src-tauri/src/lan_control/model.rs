@@ -8,11 +8,11 @@
 //!
 //! ✗ 本文件只做纯数据与纯判定：跨线程动作、网络收发、系统调用一律不得落在这里。
 
-// ✓ 死代码豁免只能逐条挂在条目上（见下文各处 `#[allow(dead_code)]`）。
-// ✗ 不得整文件豁免：文件级 `allow(dead_code)` 把今后新增的死条目与错名条目一并静音，
-//   而「运行期起线后逐条回收」没有任何机械闸门兜（登记表只保证注释还在）。
-// 依据：这些项的消费者是浏览器侧 JS（序列化成 JSON 后按名取值），跨进程引用编译期看不到
-//   ⇒ crate 内确实无人调用；逐条豁免让每条都在 diff 里可见、可单独回收。
+// ✓ 死代码豁免只能逐条挂在条目上（本文件只剩 `impl Limits` 里两条口径常量）。
+// ✗ 不得整块或整文件豁免：盖在 `impl` / 类型上的 `allow(dead_code)` 会把今后新增的死条目与
+//   错名条目一并静音，而「运行期逐条回收」没有任何机械闸门兜（登记表只保证注释还在）。
+// 依据：跨进程消费者（浏览器侧 JS 把 JSON 按名取值）编译期看不到 ⇒ 这类项确实要留豁免；
+//   逐条挂让每条都在 diff 里可见、可单独回收。
 use serde::{Deserialize, Serialize};
 
 /// 首版默认端口。⚠ 与 `tauri.conf.json` 无关，仅本服务使用；改值须同步 Wiki 与 README 的端口说法。
@@ -23,10 +23,8 @@ pub const MIN_LAN_PORT: u16 = 1024;
 /// 用户可配端口上界 = `u16` 能取到的最大值，无更高可选。
 pub const MAX_LAN_PORT: u16 = 65535;
 /// HTTP 协议版本：前端 `bootstrap` 比对，不匹配即拒绝继续（防新旧页面混用）。
-#[allow(dead_code)]
 pub const REMOTE_PROTOCOL_VERSION: u32 = 1;
 
-#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LanControlOptions {
@@ -35,7 +33,6 @@ pub struct LanControlOptions {
     pub interface_id: String,
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LanPhase {
@@ -49,14 +46,12 @@ pub enum LanPhase {
 /// 错误 = 机器可读码 + 已本地化文本。
 /// ✓ `message` 一律由 `i18n::t("error.lan.<code>")` 现取。
 /// ✗ 原始系统错误不得上屏（会泄露路径）。
-#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LanError {
     pub code: String,
     pub message: String,
 }
 
-#[allow(dead_code)]
 impl LanError {
     /// ✓ `code` 与 `message` 必须同源：未知码连同 `code` 一起归一到 `unsupported`。
     /// ✗ 不得把调用方原样传入的串发往远端——本结构要序列化给浏览器，远端会拿到
@@ -74,7 +69,6 @@ impl LanError {
 /// 远程侧可见的**全部**错误码（唯一码表，`error_key` 的分支清单与本表同源）。
 /// ✓ 增删码只改这一处；`error_key` 的字面量清单必须与本表**同项同序**，
 ///   对账由 `every_lan_error_key_exists_in_both_packs` 的同源 + distinct 断言钉住。
-#[allow(dead_code)]
 pub const ERROR_CODES: &[&str] = &[
     "unauthorized",
     "forbidden",
@@ -96,7 +90,6 @@ pub const ERROR_CODES: &[&str] = &[
 /// 任意入参码 → 契约码：不在 `ERROR_CODES` 里的归一到 `unsupported`。
 /// ✗ 调用点不得各写一份成员判断（两处清单必然改一半）。
 /// 位置：本函数是 `ERROR_CODES` 成员关系的唯一判定点。
-#[allow(dead_code)]
 fn canonical_code(code: &str) -> &'static str {
     ERROR_CODES
         .iter()
@@ -111,7 +104,6 @@ fn canonical_code(code: &str) -> &'static str {
 ///   的形态是回落链把裸键名渲染到界面上（对账单测见
 ///   `every_lan_error_key_exists_in_both_packs`）。
 /// 位置：本函数是错误码到键的唯一映射点，`error.lan.*` 全部键在此出现一次。
-#[allow(dead_code)]
 pub fn error_key(code: &str) -> &'static str {
     match canonical_code(code) {
         "unauthorized" => "error.lan.unauthorized",
@@ -132,7 +124,6 @@ pub fn error_key(code: &str) -> &'static str {
     }
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Debug, Serialize)]
 pub struct LanStatus {
     pub desired: LanControlOptions,
@@ -144,7 +135,6 @@ pub struct LanStatus {
     pub client_count: usize,
 }
 
-#[allow(dead_code)]
 impl LanStatus {
     /// 未启动时的初值：`desired` 直接取当前配置，phase = Stopped。
     pub fn stopped(desired: LanControlOptions) -> Self {
@@ -159,7 +149,6 @@ impl LanStatus {
     }
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct LanInterface {
     /// `IP_ADAPTER_ADDRESSES_LH.AdapterName`（持久化用的稳定 id）。
@@ -174,13 +163,15 @@ pub struct LanInterface {
 /// 网络侧全部限额的唯一来源：新增限额只能加在这里。
 /// ✗ 路由 / 队列 / 认证代码里不得再写裸数字。
 /// 依据：两处同一数字必然改一半，实际生效值就会与文档与界面说法不一致。
-#[allow(dead_code)]
 pub enum Limits {}
 
-#[allow(dead_code)]
 impl Limits {
     pub const SESSION_TTL_MS: u64 = 8 * 3600 * 1000;
     pub const MAX_SESSIONS: usize = 16;
+    /// 口径声明：「每会话 1 条」由订阅表的结构保证，判据见 `events::EventBus::subscribe`。
+    /// ⚠ 本常量在 crate 内没有判据地位，只作协议 §5 数值的唯一出处。
+    /// ✗ 不得为消警告删掉它，也不得为它另开一支计数分支。
+    #[allow(dead_code)]
     pub const MAX_SSE_PER_SESSION: usize = 1;
     pub const MAX_SSE_TOTAL: usize = 16;
     pub const PER_IP_ATTEMPTS: u32 = 5;
@@ -196,6 +187,15 @@ impl Limits {
     pub const COMMAND_TIMEOUT_MS: u64 = 30_000;
     pub const GRACEFUL_SHUTDOWN_MS: u64 = 2_000;
     pub const INTERFACE_RECHECK_MS: u64 = 5_000;
+    /// 启停动作通道的容量。
+    /// 依据：消费者是唯一一条串行腿，深度只需盖住「设置页连点 + 开机恢复 + 退出关停」三类，
+    ///   取 8 = 每类留两次余量；满时 `send` 等待而不是丢动作，另有 `COMMAND_TIMEOUT_MS` 兜底。
+    /// 位置：唯一消费点是 `runtime::Supervisor` 的通道构造。
+    pub const ACTOR_QUEUE: usize = 8;
+    /// 口径声明：主线程派发等待的上限，取自协议 §6 的同一数值。
+    /// ⚠ 派发腿走 `spawn` 不等回执，本层没有消费点。
+    /// ✗ 不得为消警告删掉它；接上消费点时判据落在实际等待处，不留第二份数字。
+    #[allow(dead_code)]
     pub const MAIN_THREAD_DISPATCH_TIMEOUT_MS: u64 = 2_000;
     pub const MAX_ID_BYTES: usize = 512;
     pub const MAX_NAME_CHARS: usize = 256;
@@ -239,7 +239,6 @@ impl Limits {
     pub const MAX_OVERRIDE_ENTRIES: usize = 128;
 }
 
-#[allow(dead_code)]
 impl LanControlOptions {
     /// 从本机配置取意图（唯一构造点，避免各处手抄字段）。
     pub fn from_config(c: &crate::config::Config) -> Self {
@@ -263,7 +262,6 @@ impl LanControlOptions {
 ///   键数远多于本清单（本机字段 60+ 对清单 16），加严格门则每一次投影都失败。
 /// 依据：正向清单的语义就是「未声明的键不进载荷」，未知键忽略与本机新增字段默认不外泄
 ///   是同一件事的两面（见上条 `✗` 负向投影）。
-#[allow(dead_code)]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RemoteConfig {
     pub hidden_devices: Vec<String>,
@@ -288,7 +286,6 @@ pub struct RemoteConfig {
 /// ✓ 纯函数：投影数据只来自入参 `&Config`。
 /// ✗ 不得在本函数内取 `CONFIG` 锁：调用方可能在持锁区内（`config-changed` 的远程分支），
 ///   该 std Mutex 不可重入，同线程再取即自死锁。
-#[allow(dead_code)]
 pub fn project_remote_config(c: &crate::config::Config) -> RemoteConfig {
     RemoteConfig {
         hidden_devices: c.hidden_devices.clone(),

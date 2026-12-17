@@ -1003,6 +1003,9 @@ fn main() {
             crate::a2dp_sink::init(app.handle());
             process::append_log("[main] a2dp_sink initialized");
             crate::shortcut::register_shortcuts(app.handle());
+            // 局域网控制装配：建槽位 + 装本机监听 + 建生命周期 actor（绑定与恢复都在
+            // actor 的消费任务里跑，不在本线程，判据见 lan_control::install）
+            crate::lan_control::install(app.handle());
             if !is_autostart {
                 popup::open_popup(app.handle(), "devices");
             }
@@ -1040,13 +1043,18 @@ fn main() {
             std::process::exit(1);
         }
     };
-    app.run(|_app_handle, event| match event {
+    app.run(|app_handle, event| match event {
         RunEvent::ExitRequested { .. } => {
             // 退出竞态闸（判据见 process::EXITING）：正常退出同样要停掉后台自发投递
             crate::process::set_exiting();
             crate::audio_notify::request_shutdown();
             // A2DP 连接由控制器线程收尾（对象析构可能阻塞，不在此同步等）
             crate::a2dp_sink::request_shutdown();
+            // 局域网服务关停：投递进 actor 队列即返回，✗ 不在此 await（判据见
+            // lan_control::request_shutdown）。
+            // ✓ 次序判据：必须在 set_exiting 之后——闸先立起来，关停链里的自发广播才会
+            // 一律被拦（纪律 15）；反过来投在闸前，退出途中还会再叫醒一次主线程泵。
+            crate::lan_control::request_shutdown(app_handle);
         }
         // 兜底 flush：`RunEvent::Exit` 是所有正常退出路径（含托盘菜单 `app.exit`）
         // 的必经点，在此等日志队列排空，避免丢掉关停路径的最后几行——

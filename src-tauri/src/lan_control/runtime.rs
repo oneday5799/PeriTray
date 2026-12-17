@@ -1,0 +1,1275 @@
+//! 局域网服务的生命周期层：绑定选定网卡、代际换代、优雅关停、周期复核。
+//!
+//! 依赖：`config::{with_config, with_config_mut}`（意图落盘）、`process::{append_log,
+//!       append_verbose_log, is_exiting}`、`state::lock_unpoisoned`、
+//!       `lan_control::{auth, dispatch, events, model, network, server}`、`tauri`、`tokio`
+//! 提供：`AppSink` / `Supervisor` / `spawn_loop`
+//!
+//! ✓ 本文件是 LAN 模块唯一「起 TCP、结束服务、提交意图」的地方：`server` 只组装路由、
+//!   `events` 只搬内存队列，网络与磁盘动作都从这里出发（装配层只做投递）。
+//! ✓ 锁区内只做纯内存搬运：绑定、枚举、await 一律在锁外（AGENTS 纪律 1）。
+//! ✗ 访问码 / 会话 token / CSRF 一律不落日志：本文件的日志只写端口、代际、错误码与事由。
+
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tauri::async_runtime::JoinHandle;
+use tauri::{AppHandle, Emitter};
+use tokio::net::TcpListener;
+use tokio::sync::{mpsc, oneshot, Notify};
+
+use crate::config;
+use crate::lan_control::auth::{AuthLimits, AuthManager, MonotonicClock};
+use crate::lan_control::dispatch::Executor;
+use crate::lan_control::events::{EventBus, EventBusSlot, CONFIG_EVENT};
+use crate::lan_control::model::{
+    LanControlOptions, LanError, LanInterface, LanPhase, LanStatus, Limits,
+};
+use crate::lan_control::network;
+use crate::lan_control::server::{self, Admission, AppState};
+use crate::process::{append_log, append_verbose_log, is_exiting};
+use crate::state::lock_unpoisoned;
+
+/// 本机设置页订阅的状态事件名。
+/// 依据：协议 §9 的转发清单**不含**本事件——它是给本机界面的，不给远端页面（远端要状态
+///   就走 `bootstrap`）；载荷是整份 `LanStatus`，无秘密字段。
+/// 位置：事件名只在此处出现（`config-changed` 同样取自 `events::CONFIG_EVENT`，✗ 不得再抄字面量）。
+pub const STATUS_EVENT: &str = "lan-control-status-changed";
+
+// ── 副作用出口 ──────────────────────────────────────────
+
+/// 界面广播与意图落盘的出口。
+/// ✓ 生产臂收 `AppHandle`、测试臂只记录：✗ 不得在单测里构造真 `AppHandle`——本仓没有
+///   AppHandle 的测试缝（`tauri` 的 `test` feature 未启用），为测试启用它等于改生产编译图。
+/// 依据：与 `dispatch::Executor::{Live, Recording}` 同形——要断言的是「副作用落在哪、按什么
+///   次序落」，而不是「有没有真界面」。
+/// 位置：本枚举是 LAN 层唯一的 `emit` / 配置写入点，✗ 启停两侧不得各自调 `app.emit`。
+#[derive(Clone)]
+pub enum AppSink {
+    /// 生产臂的构造点在 `lan_control::install`（唯一持有 `AppHandle` 的地方）。
+    Live(AppHandle),
+    /// 测试臂：`events` 记广播与落盘意图，`exec` 是转交给命令执行器的另一份记录。
+    #[cfg(test)]
+    Recording {
+        events: Arc<Mutex<Vec<String>>>,
+        exec: Arc<Mutex<Vec<String>>>,
+    },
+}
+
+#[cfg(test)]
+impl AppSink {
+    /// 测试构造点：返回（出口, 广播记录）成对，断言直接读后者（口径同 `Executor::recording`）。
+    pub fn recording() -> (Self, Arc<Mutex<Vec<String>>>) {
+        let events: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        (
+            Self::Recording {
+                events: Arc::clone(&events),
+                exec: Arc::new(Mutex::new(Vec::new())),
+            },
+            events,
+        )
+    }
+}
+
+impl AppSink {
+    /// 判据：广播只在锁外、且退出开始后一律不再投（AGENTS 纪律 15）。
+    /// 依据：`emit` 在调用线程上同步跑监听器（纪律 5），本层的调用线程是常驻运行时的任务线程；
+    ///   退出途中再投一次会把主线程泵叫回来处理已经没人接的事件。
+    /// ✓ 失败静默的归类是「无状态后果」：广播丢了，界面靠下一次 `status()` 读值自愈。
+    fn emit(&self, name: &str, payload: &impl serde::Serialize) {
+        match self {
+            AppSink::Live(app) => {
+                if is_exiting() {
+                    return;
+                }
+                let _ = app.emit(name, payload);
+            }
+            #[cfg(test)]
+            AppSink::Recording { events, .. } => {
+                lock_unpoisoned(events).push(format!("emit:{name}"));
+            }
+        }
+    }
+
+    /// 判据：状态广播的载荷 = 整份 `LanStatus`（界面按字段渲染）。
+    /// 位置：`STATUS_EVENT` 的唯一投递点。
+    fn emit_status(&self, status: &LanStatus) {
+        self.emit(STATUS_EVENT, status);
+    }
+
+    /// 判据：意图落盘 + `config-changed` 广播固定成对，且只在**动作完成之后**调用
+    ///   （顺序判据见 `Inner::start` 与 `Inner::apply_now`）。
+    /// ✓ 写锁与读锁不得嵌套：`with_config_mut` 内部已做归一化与落盘投递，同一枚不可重入的
+    ///   std 锁再取一次即自死锁，所以快照在写锁返回之后另取一趟。
+    /// 位置：`lan_control_enabled` / `lan_control_port` / `lan_control_interface` 三字段在
+    ///   LAN 模块的唯一写入点。
+    fn commit_intent(&self, opts: &LanControlOptions) {
+        match self {
+            AppSink::Live(_) => {
+                config::with_config_mut(|c| {
+                    c.lan_control_enabled = opts.enabled;
+                    c.lan_control_port = opts.port;
+                    c.lan_control_interface = opts.interface_id.clone();
+                });
+                let snapshot = config::with_config(|c| c.clone());
+                self.emit(CONFIG_EVENT, &snapshot);
+            }
+            #[cfg(test)]
+            AppSink::Recording { events, .. } => {
+                // ✓ 记录臂要复刻生产这一对的**两枚**副作用与次序（落盘 → `config-changed`）：
+                //   只记落盘就等于把「先落盘再广播」这条次序判据从用例里摘掉，用例看不见广播腿。
+                lock_unpoisoned(events).push(if opts.enabled {
+                    "commit:enabled".to_string()
+                } else {
+                    "commit:disabled".to_string()
+                });
+                lock_unpoisoned(events).push(format!("emit:{CONFIG_EVENT}"));
+            }
+        }
+    }
+
+    /// 判据：`AppState` 的执行器只能由本出口派生——同一个出口对象决定「落到本机」还是
+    ///   「只记录」，✗ 不得在装配点各造一枚执行器（那会让测试注入的出口管不住命令腿）。
+    fn executor(&self) -> Executor {
+        match self {
+            AppSink::Live(app) => Executor::Live { app: app.clone() },
+            #[cfg(test)]
+            AppSink::Recording { exec, .. } => Executor::Recording(Arc::clone(exec)),
+        }
+    }
+}
+
+// ── 动作与内部状态 ──────────────────────────────────────
+
+/// 一次启停请求的投递形态。
+/// ✓ 每个请求各带一枚回执通道：串行消费者推进完才回话，✗ 不得新增「不等回执」的臂——
+///   那样绑定失败就没人知道，界面会停在 `Starting`。
+/// 依据：`Shutdown` 与 `Apply { enabled: false }` 是两个语义（前者是进程终局、不改写意图位，
+///   后者是用户的关闭动作、要落 `enabled=false`），故必须由变体区分（AGENTS 纪律 11）。
+/// 位置：两臂的构造点都在本文件（`request` 与 `post_shutdown`），✗ 不得从模块外构造动作。
+enum Action {
+    Apply {
+        opts: LanControlOptions,
+        reply: oneshot::Sender<LanStatus>,
+    },
+    Shutdown {
+        reply: oneshot::Sender<LanStatus>,
+    },
+}
+
+/// 当前服务代际的可观察状态 + 收尾把手。
+/// ✓ 本结构的锁区只做字段搬运与「把句柄取走」，await 一律发生在锁外（纪律 1）。
+/// ✗ 不得把 `JoinHandle` 留在锁里 await：持锁跨 await 会让 `status()` 在关停的整段窗口里卡住。
+struct Runtime {
+    /// 已提交的意图（与配置落盘的值同源，见 `AppSink::commit_intent`）。
+    desired: LanControlOptions,
+    phase: LanPhase,
+    error: Option<LanError>,
+    /// 界面可见地址，口径 = `ip:port`（不带 scheme）。
+    address: Option<String>,
+    generation: u64,
+    /// 本代际的总线；停服即取走，`None` ⇒ `client_count` 恒 0。
+    bus: Option<Arc<EventBus>>,
+    /// 本代际的认证器；界面命令读它取访问码，关停序列读它记撤销数。
+    auth: Option<Arc<Mutex<AuthManager>>>,
+    bound: Option<LanInterface>,
+    stop: Option<Arc<Notify>>,
+    serve: Option<JoinHandle<()>>,
+}
+
+impl Runtime {
+    /// 判据：初值取自 `LanStatus::stopped`，✗ 不得手抄一遍字段初值（两处必改一半）。
+    fn initial(desired: LanControlOptions) -> Self {
+        let LanStatus {
+            desired,
+            phase,
+            generation,
+            address,
+            error,
+            ..
+        } = LanStatus::stopped(desired);
+        Self {
+            desired,
+            phase,
+            generation,
+            address,
+            error,
+            bus: None,
+            auth: None,
+            bound: None,
+            stop: None,
+            serve: None,
+        }
+    }
+
+    /// 判据：界面可见的六项都从本函数出，✗ 不得在两处各拼一份 `LanStatus`。
+    /// ⚠ `client_count` 留空由调用方在锁外补（订阅表锁不得与本结构的锁嵌套）。
+    fn snapshot(&self) -> LanStatus {
+        LanStatus {
+            desired: self.desired.clone(),
+            phase: self.phase,
+            generation: self.generation,
+            address: self.address.clone(),
+            error: self.error.clone(),
+            client_count: 0,
+        }
+    }
+}
+
+/// 一次关停要取走的把手（取件与等待分离的产物，判据见 `Inner::stop_current`）。
+struct Taken {
+    notify: Option<Arc<Notify>>,
+    serve: Option<JoinHandle<()>>,
+    auth: Option<Arc<Mutex<AuthManager>>>,
+    bus: Option<Arc<EventBus>>,
+}
+
+// ── Supervisor ──────────────────────────────────────────
+
+/// 生命周期 actor：`Mutex<Runtime>` 供即时读，`mpsc` 单消费者供串行写。
+/// ✓ 全部启停推进只发生在消费任务里：绑定 / 关停 / 复核三条腿共用同一个「当前在跑的那一代」
+///   视图，两处各写一份就会让晚到的启动结果把已停的服务复活。
+/// 依据：`Limits::ACTOR_QUEUE` 是队列上界，请求侧另有 `Limits::COMMAND_TIMEOUT_MS` 兜底，
+///   所以排队不会静默丢动作。
+/// ✗ 不得用 `Mutex<Option<Action>>` 之类的「单槽 + 现查」替代通道：那会把并发请求折成
+///   后写覆盖前写，前一个调用者的回执永远等不到。
+/// 位置：本结构是 LAN 服务的所有者（`app.manage` 进去的那一枚）。
+pub struct Supervisor {
+    inner: Arc<Inner>,
+    tx: mpsc::Sender<Action>,
+}
+
+/// actor 的共享本体（消费任务与各 `Supervisor` 克隆共持）。
+struct Inner {
+    sink: AppSink,
+    slot: Arc<EventBusSlot>,
+    runtime: Mutex<Runtime>,
+    /// ✓ 测试缝的两半同出一枚字段：置真即「绑这一枚回环地址」**并且**「放行回环对端」。
+    /// 依据：`AppState::allow_loopback` 生产必须为 false，而生产绑定永远取 `network` 选出的
+    ///   私网地址——两半合成一枚字段后，「只开一半」的构造点在类型上就不存在。
+    /// ✗ 不得拆成 `bind_override` + `allow_loopback` 两个可调项：半个开关等于给生产开了
+    ///   回环入口（判据见 `network::peer_allowed`）。
+    #[cfg(test)]
+    loopback: Option<IpAddr>,
+    /// ✓ 只为准钉「关闭排队期间的晚到启动结果」而存在（判据见
+    ///   `late_start_result_cannot_resurrect_a_stopped_generation`）。
+    #[cfg(test)]
+    start_delay: Option<Duration>,
+}
+
+impl Supervisor {
+    /// 建 actor 并挂上消费任务（生产装配入口）。
+    /// ✓ 返回 `Arc<Self>`：消费任务与界面命令各持一份克隆。
+    /// 依据：`desired` 由调用方从配置快照给出（`LanControlOptions::from_config`），本层不读
+    ///   `CONFIG`——✗ 不得在构造路径里取配置锁（锁序判据见 `state.rs`）。
+    pub fn new(sink: AppSink, slot: Arc<EventBusSlot>, desired: LanControlOptions) -> Arc<Self> {
+        // `build` 的两枚注入参数只在测试编译图里存在，故两支按各自的签名调用同一函数。
+        #[cfg(test)]
+        {
+            Self::build(sink, slot, desired, None, None)
+        }
+        #[cfg(not(test))]
+        {
+            Self::build(sink, slot, desired)
+        }
+    }
+
+    /// 测试构造点：一次给出「绑回环 + 放行回环」这一对（判据见 `Inner::loopback`）。
+    #[cfg(test)]
+    pub fn for_tests(
+        sink: AppSink,
+        slot: Arc<EventBusSlot>,
+        desired: LanControlOptions,
+        loopback: IpAddr,
+        start_delay: Option<Duration>,
+    ) -> Arc<Self> {
+        Self::build(sink, slot, desired, Some(loopback), start_delay)
+    }
+
+    /// 判据：两个构造点共用本函数，✗ 不得各写一份初始化（漏挂消费任务就是漏挂周期复核）。
+    fn build(
+        sink: AppSink,
+        slot: Arc<EventBusSlot>,
+        desired: LanControlOptions,
+        #[cfg(test)] loopback: Option<IpAddr>,
+        #[cfg(test)] start_delay: Option<Duration>,
+    ) -> Arc<Self> {
+        let (tx, rx) = mpsc::channel(Limits::ACTOR_QUEUE);
+        let inner = Arc::new(Inner {
+            sink,
+            slot,
+            runtime: Mutex::new(Runtime::initial(desired)),
+            #[cfg(test)]
+            loopback,
+            #[cfg(test)]
+            start_delay,
+        });
+        // ✓ 消费任务只持 `Arc<Inner>`，不持 `Sender`：最后一个 `Supervisor` 析构即通道关闭，
+        //   任务随之收尾（判据见 `run` 的 `None` 臂）。
+        spawn_loop(run(inner.clone(), rx));
+        Arc::new(Supervisor { inner, tx })
+    }
+
+    /// 判据：把意图交给消费任务并等回执——本函数自己不动网络，两次 `apply` 无论怎么并发，
+    ///   推进次序都是入队次序。
+    /// ✓ 失败启动也是 `Ok`：失败信息在 `LanStatus.{phase, error}` 里，界面按 phase 分流；
+    ///   `Err` 只留给「请求本身没被处理」这一档（通道已关 / 超时）。
+    /// 位置：`LanControlOptions` 进入本层的唯一入口。
+    pub async fn apply(&self, opts: LanControlOptions) -> Result<LanStatus, LanError> {
+        self.request(|reply| Action::Apply { opts, reply }).await
+    }
+
+    /// 判据：关停走同一条通道、排到最后，✗ 不得在调用线程上直接 `bus.shutdown()`——
+    ///   那会绕过还在排队的启动动作（晚到的启动结果就会复活已停的服务）。
+    /// ✓ 本函数只等**本层**的收尾（≤2 秒优雅 + abort），不等界面广播；调用方在退出路径上
+    ///   要的是「端口已经放开」这个事实。
+    /// 位置：需要「端口已经放开」这一事实的调用方等本函数；只投递不等待的退出腿走
+    ///   非阻塞投递（同一队列，两种收尾强度）。
+    /// ⚠ 生产编译图里本函数暂无调用点：退出腿取的是投递不等待那一档，等结果的调用点出现前
+    ///   先留位，✗ 不得靠删方法消警告。
+    #[allow(dead_code)]
+    pub async fn shutdown(&self) -> LanStatus {
+        match self.request(|reply| Action::Shutdown { reply }).await {
+            // 通道已关（消费任务已收尾）或超时：直接回报当前状态——关停路径上的调用方没有
+            // 处理错误的能力，且此刻的状态就是真值。
+            Ok(status) => status,
+            Err(_) => self.status(),
+        }
+    }
+
+    /// 判据：即时读，✗ 不等消费任务——设置页每次刷新都要能拿到状态，绑定排队时也要回话。
+    /// ✓ 锁内只克隆字段，`EventBus` 的订阅表锁在出锁之后才摸（纪律 1 + 锁序，见 `state.rs`）。
+    /// 依据：`client_count` 取 SSE 占用名额数而不是会话数——一格订阅确实占着 §5 的名额，
+    ///   而一条会话可以暂时没有流（口径见 `events::EventBus::subscriber_count`）。
+    /// ⚠ 生产编译图里本方法暂无调用点：界面读状态的入口出现前先留位，✗ 不得靠删方法消警告。
+    #[allow(dead_code)]
+    pub fn status(&self) -> LanStatus {
+        self.inner.peek()
+    }
+
+    /// 判据：开机恢复 = 投一次 `apply` 并**不等回执**——装配腿跑在主线程的 `setup` 里，
+    ///   绑定要先枚举网卡（无超时的 Win32 调用），等它就是纪律 6 禁的那类同步重活。
+    /// ✓ 结果只落一行标准级日志，✗ 不得在这里补一次状态广播：`apply` 的成功与失败两支
+    ///   各自已经广播过（唯一出口 `Inner::publish`），再发一次就是同一事实两条流。
+    /// 位置：本层第三条任务投递腿（前两条是消费任务与监听任务，同一接缝 `spawn_loop`）。
+    pub fn post_restore(self: &Arc<Self>, opts: LanControlOptions) {
+        let sup = Arc::clone(self);
+        spawn_loop(async move {
+            match sup.apply(opts).await {
+                Ok(st) => append_log(&format!(
+                    "[lan] 开机恢复: {:?} 代际 {}",
+                    st.phase, st.generation
+                )),
+                // 请求本身没被处理（通道已关 / 超时）：界面读 `status()` 自愈，✗ 不重试
+                Err(err) => append_log(&format!("[lan] 开机恢复未完成: {}", err.code)),
+            }
+        });
+    }
+
+    /// 判据：退出腿的投递用 `try_send`——✗ 不得 `send().await`（退出路径不阻塞），
+    ///   也✗ 不得另起一枚任务去 await `shutdown`：进程可能在任务被排上之前就退出，
+    ///   而消费任务此刻正等在 `select!` 上，通道里的动作在下一次轮询必然执行。
+    /// ✓ 投递失败只记一行：满 = 前面还压着动作（退出会连它们一起丢），关 = 消费任务已收尾
+    ///   （服务已停），两档都不需要重试，也没有能上报的上游。
+    /// 位置：`run` 的 `Shutdown` 臂 + `reply` 落空的处置见该处注释（回执丢弃属无状态后果）。
+    pub fn post_shutdown(&self) {
+        let (reply, _gone) = oneshot::channel();
+        if let Err(err) = self.tx.try_send(Action::Shutdown { reply }) {
+            append_log(&format!(
+                "[lan] 退出关停投递未完成: {}",
+                // 依据：`tokio::sync::mpsc::error::TrySendError` 只提供 `into_inner`
+                //   （tokio-1.53.1 `src/sync/mpsc/error.rs:38-46`），没有 `is_closed` 一类谓词
+                //   ⇒ 两档只能按变体判，✗ 不得用「非满即关」的 else 兜（新增变体会被静默归错档）。
+                match err {
+                    mpsc::error::TrySendError::Closed(_) => "通道已关",
+                    mpsc::error::TrySendError::Full(_) => "队列已满",
+                }
+            ));
+        }
+    }
+
+    /// 测试可见面：本代际的认证器句柄（关停前先取走，之后状态位已清空）。
+    /// ⚠ 只有测试读它：生产侧的访问码走 `LanStatus` 之外的命令通道，✗ 不得把它当对外 API 用。
+    #[cfg(test)]
+    pub fn auth(&self) -> Option<Arc<Mutex<AuthManager>>> {
+        lock_unpoisoned(&self.inner.runtime).auth.clone()
+    }
+
+    /// 判据：投递 + 等回执的唯一实现点（三条动作腿共用同一档超时与失败归一）。
+    /// ⚠ 超时档取 `busy` 而不是 `timeout`：`timeout` 在协议 §7 说的是**命令**在期限内没跑完
+    ///   （归 504），启停请求排在别人后面是「正忙」；`shutting-down` 则用于通道已关——
+    ///   两档对调用方的动作不同（重试 vs 别重试）。
+    /// 位置：`Limits::COMMAND_TIMEOUT_MS` 在启停腿的唯一消费点。
+    async fn request(
+        &self,
+        make: impl FnOnce(oneshot::Sender<LanStatus>) -> Action,
+    ) -> Result<LanStatus, LanError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let action = make(reply_tx);
+        if self.tx.send(action).await.is_err() {
+            return Err(LanError::new("shutting-down"));
+        }
+        match tokio::time::timeout(Duration::from_millis(Limits::COMMAND_TIMEOUT_MS), reply_rx)
+            .await
+        {
+            Ok(Ok(status)) => Ok(status),
+            // 消费任务在回执前被丢弃：状态未知，按「正在收尾」定性，✗ 不得回一份假装成功的状态
+            Ok(Err(_)) => Err(LanError::new("shutting-down")),
+            Err(_) => Err(LanError::new("busy")),
+        }
+    }
+}
+
+// ── 消费任务 ────────────────────────────────────────────
+
+/// actor 主循环：动作腿 + 复核腿。
+/// ✓ 两条腿在同一个任务里 `select!`，✗ 不得为复核另起一个任务（那会有第二份「当前代际」视图）。
+/// 位置：本函数是周期复核的唯一驱动点，复核内容在 `Inner::recheck`。
+async fn run(inner: Arc<Inner>, mut rx: mpsc::Receiver<Action>) {
+    let mut ticker = tokio::time::interval(Duration::from_millis(Limits::INTERFACE_RECHECK_MS));
+    // ✓ 漏跳按 Delay 顺延：一次枚举被 `spawn_blocking` 拖慢时，✗ 不得让后续 tick 补偿式连发
+    //   （连发的枚举只会挤占阻塞池，判定结果与下一次无差别）。
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // `interval` 的首跳立即完成，那会儿还没有可复核的服务 ⇒ 跳过它，白跑一次 Win32 枚举没有意义。
+    ticker.tick().await;
+    loop {
+        tokio::select! {
+            action = rx.recv() => match action {
+                Some(Action::Apply { opts, reply }) => {
+                    let status = inner.apply_now(opts).await;
+                    let _ = reply.send(status);
+                }
+                Some(Action::Shutdown { reply }) => {
+                    let status = inner.shutdown_now().await;
+                    // ✓ 回执失败只说明调用方已经不在了（无状态后果）；本任务紧接着收尾，
+                    //   还在排队的后续动作随通道一起丢弃——那时服务已经停了，没有可谎报的状态。
+                    let _ = reply.send(status);
+                    break;
+                }
+                // 所有 `Supervisor` 克隆析构 = actor 不再被任何人持有
+                None => break,
+            },
+            _ = ticker.tick() => {
+                inner.recheck().await;
+            }
+        }
+    }
+    // 收尾：通道断开时也可能还有服务在跑（`Supervisor` 被丢弃而端口还开着）⇒ 走同一套关停，
+    // ✗ 不得留一条没人管的监听 socket。
+    inner.shutdown_now().await;
+}
+
+impl Inner {
+    /// 判据：一次推进的分支只有「关」与「起」两条，且都先停掉在跑的那一代。
+    /// ✓ 关闭臂要落 `enabled=false` 的意图位：用户关掉的开关重启后不该自己弹回来。
+    /// 位置：`LanPhase::Stopped` 与意图位的配对只在此处。
+    async fn apply_now(&self, opts: LanControlOptions) -> LanStatus {
+        if !opts.enabled {
+            self.stop_current("用户关闭").await;
+            self.sink.commit_intent(&opts);
+            return self.publish(|rt| {
+                rt.desired = opts;
+                rt.phase = LanPhase::Stopped;
+                rt.error = None;
+            });
+        }
+        self.start(opts).await
+    }
+
+    /// 判据：启动序列的次序 = 先算目标 → 绑定 → 成功之后才换代、装槽、起服务、落盘、广播。
+    /// ✗ 绑定失败不得提交意图位、不得装新总线、不得给出地址（AGENTS「失败路径不得留下成功
+    ///   状态」+ 协议 §6）；✗ 不得自动换端口重绑，✗ 不得把服务迁到其他网卡——两者都是用户
+    ///   没要求过的动作，且都会让访问码在一次无人知晓的重启里换掉。
+    /// ✓ 重新配置 = 先停旧代再起新代（代际号自增），页面与旧流按代际判弃。
+    async fn start(&self, opts: LanControlOptions) -> LanStatus {
+        self.stop_current("重新配置").await;
+        self.publish(|rt| {
+            rt.phase = LanPhase::Starting;
+            rt.error = None;
+        });
+        let (bound, addr) = match self.bind_target(&opts).await {
+            Ok(pair) => pair,
+            Err(err) => return self.fail(err),
+        };
+        #[cfg(test)]
+        if let Some(delay) = self.start_delay {
+            tokio::time::sleep(delay).await;
+        }
+        let listener = match TcpListener::bind(addr).await {
+            Ok(listener) => listener,
+            Err(err) => return self.fail(bind_failure(&err)),
+        };
+        let generation = self.next_generation();
+        // ✓ 总线与代际号同一枚数（`AppState::bus` 的同源判据），认证器同批新建：
+        //   换代即换认证器，旧 Cookie 与旧 CSRF 在新代上不存在（不跨代复用会话）。
+        let bus = Arc::new(EventBus::new(generation));
+        let auth = Arc::new(Mutex::new(AuthManager::new(
+            AuthLimits::production(),
+            Arc::new(MonotonicClock),
+        )));
+        // ✓ 新总线先入槽再建 `AppState`：监听只装一次、按当前槽路由，入槽在前的那一趟
+        //   `commit_intent` 触发的 `config-changed` 才会投进本代际而不是落空。
+        self.slot.install(bus.clone());
+        let state = AppState {
+            auth: Arc::clone(&auth),
+            bus: Arc::clone(&bus),
+            executor: self.sink.executor(),
+            admission: Arc::new(Admission::new()),
+            bound: bound.clone(),
+            port: opts.port,
+            generation,
+            allow_loopback: self.loopback_open(),
+        };
+        let stop = Arc::new(Notify::new());
+        let notify = Arc::clone(&stop);
+        let serve = spawn_loop(async move {
+            // ⚠ `with_graceful_shutdown` 只保证停止接受**新**连接，不保证已建立的长连接
+            //   （SSE）自己结束 ⇒ 外层必须还有 abort 这一道（判据见 `stop_current` 第 ⑤ 步）。
+            let outcome = axum::serve(
+                listener,
+                server::router(state).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(async move {
+                // ✓ 用 `notify_one` 存的许可而不是 `notify_waiters`：服务任务可能还没跑到这一行，
+                //   只叫醒在场等待者会把那次关停通知整个丢掉。
+                notify.notified().await;
+            })
+            .await;
+            // ✓ 监听任务的非正常结束要留标准级日志：它是「端口没了却没人报」的唯一线索。
+            if let Err(err) = outcome {
+                append_log(&format!("[lan] 监听任务结束: {err}"));
+            }
+        });
+        // 成功落账：地址、代际、总线与认证器句柄、意图位——同一趟锁内写完，✗ 不得分两趟
+        // （分两趟会让中间窗口里的 `status()` 读到「Running 却没有地址」）。
+        self.sink.commit_intent(&opts);
+        self.publish(|rt| {
+            rt.desired = opts.clone();
+            rt.phase = LanPhase::Running;
+            rt.error = None;
+            rt.address = Some(addr.to_string());
+            rt.generation = generation;
+            rt.bound = Some(bound);
+            rt.bus = Some(bus);
+            rt.auth = Some(auth);
+            rt.stop = Some(stop);
+            rt.serve = Some(serve);
+        })
+    }
+
+    /// 判据：关停固定五步，次序不可重排——
+    ///   ① 锁内置 `Stopping` 并取走全部把手（一次取件，✗ 不得边等边摸锁）；
+    ///   ② `slot.clear()`：摘槽之后到达的本机事件投不到任何总线（挡板）；
+    ///   ③ `auth.revoke_all()`：会话先死，✗ 不得留一条已认证却无人管的流；
+    ///   ④ `bus.shutdown()`：订阅表整排摘掉 ⇒ 名额当场归零（不等心跳）；
+    ///   ⑤ 优雅结束监听 ≤ `Limits::GRACEFUL_SHUTDOWN_MS`，未完成则 abort 并 await 落地。
+    /// 依据：② 在 ④ 之前是裁定口径（先摘槽再关流），③ 在 ④ 之前是 §5「优雅停止先关闭认证
+    ///   与 SSE」的原文次序；⑤ 的 abort 是必需的第二道（axum 不保证长连接自己结束）。
+    /// ✗ 本函数不改 `desired`、不落盘：停服的理由有四种（用户关闭 / 重新配置 / 接口消失 /
+    ///   进程退出），意图位只由调用方按语义写。
+    /// 位置：`revoke_all` 与 `EventBus::shutdown` 在生产侧的唯一消费点。
+    async fn stop_current(&self, reason: &'static str) {
+        let taken = {
+            let mut rt = lock_unpoisoned(&self.runtime);
+            if rt.serve.is_none() && rt.bus.is_none() && rt.stop.is_none() {
+                return;
+            }
+            rt.phase = LanPhase::Stopping;
+            // ✓ 地址与网卡行同批清空：关停返回前任何一次 `status()` 都不该再给出可访问地址
+            //   （`fail` 一支同一口径）。
+            rt.address = None;
+            rt.bound = None;
+            Taken {
+                notify: rt.stop.take(),
+                serve: rt.serve.take(),
+                auth: rt.auth.take(),
+                bus: rt.bus.take(),
+            }
+        };
+        if let Some(notify) = taken.notify {
+            notify.notify_one();
+        }
+        // ✓ 摘槽在关流之前（判据见本函数第 ②③ 步）
+        self.slot.clear();
+        let revoked = taken.auth.as_ref().map_or(0, |auth| {
+            let mut manager = lock_unpoisoned(auth);
+            let count = manager.alive_count();
+            manager.revoke_all();
+            count
+        });
+        // ✓ 撤销数进标准级日志：它是「谁的连接被这次关停影响了」的唯一事后线索，
+        //   ✗ 不得带 token 或访问码（文件头判据）。
+        append_log(&format!("[lan] 关停（{reason}）：撤销 {revoked} 个会话"));
+        if let Some(bus) = taken.bus {
+            bus.shutdown();
+        }
+        if let Some(mut serve) = taken.serve {
+            let graceful = Duration::from_millis(Limits::GRACEFUL_SHUTDOWN_MS);
+            if tokio::time::timeout(graceful, &mut serve).await.is_err() {
+                serve.abort();
+                // ✓ abort 后必须再 await 一次让它真正落地：不落地就等于端口在「已声明关闭」
+                //   之后还被旧任务占着，下一次同端口绑定会撞自己。
+                // ✓ 忽略 `JoinError` 安全（无状态后果）：能到这里只有「已被取消」一种结局。
+                let _ = serve.await;
+                append_verbose_log(&format!(
+                    "[lan] 优雅关停超 {}ms ⇒ abort 监听任务",
+                    Limits::GRACEFUL_SHUTDOWN_MS
+                ));
+            }
+        }
+    }
+
+    /// 判据：进程终局——只停服务，✗ 不改写 `desired`、不落盘。
+    /// 依据：退出不是用户「关掉局域网控制」的动作；落 `enabled=false` 会让下次开机不再恢复，
+    ///   用户上次明确开启的意图就这么被一次重启吃掉了。
+    /// 位置：`RunEvent::ExitRequested` 投递的正是这一支。
+    async fn shutdown_now(&self) -> LanStatus {
+        self.stop_current("进程退出").await;
+        self.publish(|rt| {
+            rt.phase = LanPhase::Stopped;
+            rt.error = None;
+        })
+    }
+
+    /// 判据：启动失败的落账 = 只写 phase 与 error，✗ 不动 `desired`、不动配置、不消耗代际号、
+    ///   不留总线与监听句柄（失败路径上这些压根还没创建，取件写法见 `stop_current`）。
+    /// 位置：`port-in-use` / `interface-gone` / `interface-enum-failed` 三枚码在本层的唯一构造点。
+    fn fail(&self, err: LanError) -> LanStatus {
+        append_log(&format!("[lan] 启动失败: {}", err.code));
+        self.publish(|rt| {
+            rt.phase = LanPhase::Failed;
+            rt.error = Some(err);
+        })
+    }
+
+    /// 判据：一次完整复核 = 先在锁内看有没有在跑的服务（纯内存），有才去取表（运行时外的
+    ///   阻塞调用），再把绑定行与表一起交 `judge_recheck` 判。
+    /// 依据：停服状态下每 5 秒跑一次 `GetAdaptersAddresses` 是纯开销（一天 1.7 万次阻塞调用），
+    ///   而且改不了任何判定——没有绑定行就没有「失效」可言。
+    /// ⚠ 枚举失败不判失效：一次瞬时的 `GetAdaptersAddresses` 失败不该踢掉正在用的服务，
+    ///   真正的接口消失会在下一轮以「地址不在表里」出现。
+    /// 位置：本函数只取数，复核规则在 `judge_recheck`（用例直接喂表，不依赖机器有几块网卡）。
+    async fn recheck(&self) {
+        let Some(bound) = self.running_bound() else {
+            return;
+        };
+        let rows = match tokio::task::spawn_blocking(network::enumerate).await {
+            Ok(Ok(rows)) => rows,
+            _ => {
+                append_verbose_log("[lan] 复核期枚举网卡失败，本轮跳过判定");
+                return;
+            }
+        };
+        self.judge_recheck(&bound, &rows).await;
+    }
+
+    /// 判据：绑定地址不在**同一条**网卡上即走关停并置 `failed("interface-gone")`；
+    ///   ✗ 不得迁移到其他接口，✗ 不得「顺手重绑一个新代际」——两者都是用户没要求的动作；
+    ///   ✗ 不得改写用户的开启意图：接口消失不是「用户关掉了服务」，下次开机仍按原意图恢复。
+    /// 位置：复核的判定只在此处，`run` 的 tick 腿与用例都经它。
+    async fn judge_recheck(&self, bound: &LanInterface, rows: &[LanInterface]) {
+        if still_bound(rows, bound) {
+            return;
+        }
+        self.stop_current("接口消失").await;
+        self.publish(|rt| {
+            rt.phase = LanPhase::Failed;
+            rt.error = Some(LanError::new("interface-gone"));
+        });
+    }
+
+    /// 判据：只在锁内克隆一行，✗ 不得把 `network::enumerate` 挪进来（纪律 1 + 纪律 6）。
+    fn running_bound(&self) -> Option<LanInterface> {
+        lock_unpoisoned(&self.runtime).bound.clone()
+    }
+
+    /// 判据：目标网卡行 + 绑定地址的唯一选取点——配置指定 `id` 命中即用，空串走默认档；
+    ///   枚举在 `spawn_blocking` 里跑（`GetAdaptersAddresses` 阻塞且无超时，直接调会占住
+    ///   worker 线程）。
+    /// ✗ 复核腿只调 `still_bound` 比对，不得在这里另写一份选路。
+    /// ⚠ 测试注入形态不枚举：注入的那一行就是目标行（判据见 `Inner::loopback`）。
+    /// ⚠ 地址串解析失败按 `interface-gone` 归：`enumerate` 出非 IP 的串说明表本身不可信
+    ///   （该字段来自 `inet_ntop`），继续绑定等于拿着一个不存在的地址起服务。
+    async fn bind_target(
+        &self,
+        opts: &LanControlOptions,
+    ) -> Result<(LanInterface, SocketAddr), LanError> {
+        #[cfg(test)]
+        if let Some(addr) = self.loopback {
+            let row = LanInterface {
+                id: "loopback".to_string(),
+                name: "loopback".to_string(),
+                address: addr.to_string(),
+                prefix_len: 8,
+                metric: 0,
+            };
+            return Ok((row, SocketAddr::new(addr, opts.port)));
+        }
+        let rows = match tokio::task::spawn_blocking(network::enumerate).await {
+            Ok(Ok(rows)) => rows,
+            // 两档失败同一码：`enumerate` 内部已把 Win32 错误归到 `interface-enum-failed`，
+            // 阻塞线程 panic 只是「拿不到表」的另一条路径（原始码只进它的日志腿）。
+            Ok(Err(_)) | Err(_) => return Err(LanError::new("interface-enum-failed")),
+        };
+        let bound = if opts.interface_id.is_empty() {
+            network::pick_default_interface(&rows)
+        } else {
+            rows.into_iter().find(|row| row.id == opts.interface_id)
+        };
+        let Some(bound) = bound else {
+            return Err(LanError::new("interface-gone"));
+        };
+        let ip = bound
+            .address
+            .parse::<IpAddr>()
+            .map_err(|_| LanError::new("interface-gone"))?;
+        Ok((bound, SocketAddr::new(ip, opts.port)))
+    }
+
+    /// 判据：代际号只在**成功起线**时自增一次，且 `LanStatus.generation` 与封套里的
+    ///   `generation` 取同一个数（同源判据见 `AppState::bus`）。
+    /// 位置：自增只在此处，✗ 失败支与关停支不得各自再加（加了就出现「界面比事件多一代」）。
+    fn next_generation(&self) -> u64 {
+        let mut rt = lock_unpoisoned(&self.runtime);
+        rt.generation += 1;
+        rt.generation
+    }
+
+    /// 判据：`AppState::allow_loopback` 只能由注入字段派生，✗ 不得有第二个取值来源。
+    /// 位置：生产编译图里本函数恒假，这正是「测试缝不外泄」的机械形态。
+    fn loopback_open(&self) -> bool {
+        #[cfg(test)]
+        {
+            self.loopback.is_some()
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    }
+
+    /// 判据：状态落账 + 状态广播的唯一出口；锁内改字段、锁外广播（纪律 1）。
+    /// ✓ 先改后播：监听器与界面读的是当前状态，反过来的话广播出去的 `LanStatus` 与锁里的
+    ///   真值会差一拍（并发 `status()` 还会看到旧值配新事件）。
+    fn publish<F>(&self, f: F) -> LanStatus
+    where
+        F: FnOnce(&mut Runtime),
+    {
+        {
+            let mut rt = lock_unpoisoned(&self.runtime);
+            f(&mut rt);
+        }
+        let status = self.peek();
+        self.sink.emit_status(&status);
+        status
+    }
+
+    /// 判据：只读快照——锁内取件、锁外数订阅（两把锁不嵌套，判据见 `Supervisor::status`）。
+    fn peek(&self) -> LanStatus {
+        let (status, bus) = {
+            let rt = lock_unpoisoned(&self.runtime);
+            (rt.snapshot(), rt.bus.clone())
+        };
+        let mut status = status;
+        // ✓ 克隆出的 `Arc<EventBus>` 是本代际那一枚：总线本体不会被槽的替换释放（计数兜住），
+        //   出锁后再数也只会少不会多（订阅只增不减的那一档由名额上限界住）。
+        status.client_count = bus.as_ref().map_or(0, |bus| bus.subscriber_count());
+        status
+    }
+}
+
+/// 判据：绑定失败的定性只有两档——`AddrInUse` 是端口占用，其余一律按「绑定地址已不在本机」归。
+/// 依据：刚枚举到的地址绑不上，最常见成因是那块网卡在两次调用之间被拔掉 / 禁用（Win32 报
+///   `WSA_E_*` 一类的地址不可用）；而占用有明确的 `ErrorKind` 可分。
+/// ✗ 原始系统错误不得进 `LanError`（会带上端口与系统细节），只在本函数落一行日志。
+/// 位置：`port-in-use` / `interface-gone` 的分支判定只在此处。
+fn bind_failure(err: &std::io::Error) -> LanError {
+    LanError::new(if err.kind() == std::io::ErrorKind::AddrInUse {
+        "port-in-use"
+    } else {
+        "interface-gone"
+    })
+}
+
+/// 判据：绑定地址要还在**同一条**网卡上才算活着——`id` 与 `address` 两键命中同一行。
+/// 依据：只比 `address` 会让「同一块地址换到别的网卡」被判成健康，而服务仍绑在旧网卡上，
+///   事实就是迁了接口——与「✗ 不迁移到其他接口」同一条判据（`Inner::recheck`）。
+/// ⚠ `prefix_len` 不参与比对：改掩码不改绑定地址，远端准入的口径在 `network::peer_allowed`。
+fn still_bound(rows: &[LanInterface], bound: &LanInterface) -> bool {
+    rows.iter()
+        .any(|row| row.id == bound.id && row.address == bound.address)
+}
+
+// ── 运行时接缝 ──────────────────────────────────────────
+
+/// 判据：本函数是 LAN 模块**从运行时外**投任务的唯一入口，✗ 其他调用点不得各自选运行时。
+/// ⚠ 生产挂在 Tauri 常驻运行时（进程存活期间不销毁，且与 `commands` 的 `spawn_blocking` 同一池）；
+///   测试挂在当前 `#[tokio::test]` 的运行时上——跨运行时 await `JoinHandle` 会死等。
+/// ✓ 返回句柄（与 `tauri::async_runtime::spawn` 同型）：调用方要能 abort，
+///   ✗ 不得另写一枚丢弃句柄的版本，那会让优雅关停只剩「等它自己结束」一条路。
+/// ✓ 句柄类型只许一枚（`tauri::async_runtime::JoinHandle`）：装它的 `Runtime.serve` 是生产结构，
+///   按 cfg 换型等于让用例跑在另一份关停代码上（测试腿的 `tokio::spawn` 结果包进同一枚举）。
+/// 位置：消费任务与监听任务两处投递都走这里。
+fn spawn_loop<F>(f: F) -> JoinHandle<F::Output>
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    #[cfg(test)]
+    {
+        JoinHandle::Tokio(tokio::spawn(f))
+    }
+    #[cfg(not(test))]
+    {
+        tauri::async_runtime::spawn(f)
+    }
+}
+
+// ── 测试 ────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, TcpStream};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+    /// 测试脚手架：注入回环的 actor + 代际槽位 + 出口记录。
+    /// ✓ 槽位由用例自己持有：关停后 `slot.with` 落空，断言要在关停**之前**把总线句柄取走
+    ///   （这正是「先摘槽、再关流」的可判形态）。
+    struct Harness {
+        sup: Arc<Supervisor>,
+        slot: Arc<EventBusSlot>,
+        calls: Arc<Mutex<Vec<String>>>,
+    }
+
+    fn harness(start_delay: Option<Duration>) -> Harness {
+        let (sink, calls) = AppSink::recording();
+        let slot = Arc::new(EventBusSlot::new());
+        let sup = Supervisor::for_tests(
+            sink,
+            Arc::clone(&slot),
+            disable_opts(),
+            LOOPBACK,
+            start_delay,
+        );
+        Harness { sup, slot, calls }
+    }
+
+    fn enable_opts(port: u16) -> LanControlOptions {
+        LanControlOptions {
+            enabled: true,
+            port,
+            interface_id: String::new(),
+        }
+    }
+
+    fn disable_opts() -> LanControlOptions {
+        LanControlOptions {
+            enabled: false,
+            port: crate::lan_control::model::DEFAULT_LAN_PORT,
+            interface_id: String::new(),
+        }
+    }
+
+    /// 临时占一个端口后立刻释放。
+    /// ⚠ 拿号与真正绑定之间有窗口，端口可能被别的进程抢走——本仓用例在同一进程内立刻复用，
+    ///   竞争面只剩系统自身的其它服务。
+    fn free_port() -> u16 {
+        let holder = std::net::TcpListener::bind((LOOPBACK, 0)).expect("取空闲端口必须能绑定");
+        let port = holder.local_addr().expect("空闲端口必须可读").port();
+        drop(holder);
+        port
+    }
+
+    /// 出口记录的快照（锁内克隆，用例断言按**次序**比而不是按「在场」比）。
+    fn calls(h: &Harness) -> Vec<String> {
+        lock_unpoisoned(&h.calls).clone()
+    }
+
+    /// 最小 HTTP/1.1 客户端：本批要的是「真走一遍 socket」。
+    /// ✗ 不引客户端依赖（`Cargo.toml` 的生产/dev features 都不动）。
+    /// ✓ 必须走运行时的异步腿：本用例是 `current_thread` 运行时，服务任务与用例共用一个线程，
+    ///   同步 `read_to_string` 会把服务任务饿死（表现为用例挂死而不是断言失败）。
+    /// 依据：`tower::oneshot` 路线拿不到 `ConnectInfo`，而 `peer_allowed` 与失败预算都从它取值
+    ///   （`server` 侧夹具为此专门注入 extension，这里由真连接给出同一枚事实）。
+    /// ✓ 一律带 `Connection: close`：服务端响应后关闭连接，读到底即响应完整，用例不会挂在流上。
+    async fn http(
+        addr: SocketAddr,
+        method: &str,
+        path: &str,
+        extra: &[String],
+        body: &str,
+    ) -> String {
+        let mut stream = tokio::net::TcpStream::connect(addr)
+            .await
+            .expect("运行中的服务必须可连");
+        let head = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n{}\r\nContent-Length: {}\r\n\r\n{body}",
+            extra.join("\r\n"),
+            body.len()
+        );
+        stream
+            .write_all(head.as_bytes())
+            .await
+            .expect("请求必须写得进去");
+        let mut raw = String::new();
+        stream
+            .read_to_string(&mut raw)
+            .await
+            .expect("响应必须读得完");
+        raw
+    }
+
+    /// 状态行的状态码。
+    /// 依据：HTTP/1.1 状态行是「HTTP-Version SP Status-Code SP Reason-Phrase」三段
+    ///   （RFC 9112 §6.1），⇒ 取第二段而不是第三段（第三段是措辞可变的 `OK`）。
+    fn status_code(raw: &str) -> u16 {
+        let line = raw.split("\r\n").next().unwrap_or_default();
+        line.split_whitespace()
+            .nth(1)
+            .and_then(|code| code.parse().ok())
+            .unwrap_or(0)
+    }
+
+    fn body_of(raw: &str) -> serde_json::Value {
+        let body = raw.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+        serde_json::from_str(body).unwrap_or(serde_json::Value::Null)
+    }
+
+    /// 大小写不敏感取响应头。
+    fn header_of(raw: &str, name: &str) -> String {
+        let prefix = format!("{}:", name.to_ascii_lowercase());
+        raw.lines()
+            .take_while(|line| !line.is_empty())
+            .find(|line| line.to_ascii_lowercase().starts_with(&prefix))
+            .map(|line| line[prefix.len()..].trim().to_string())
+            .unwrap_or_default()
+    }
+
+    /// 写请求的四条同源指纹头（口径见 `server::write_ok`）。
+    fn write_headers(addr: SocketAddr) -> Vec<String> {
+        vec![
+            format!("Origin: http://{addr}"),
+            "Content-Type: application/json".to_string(),
+            "X-PeriTray-Request: 1".to_string(),
+            "Sec-Fetch-Site: same-origin".to_string(),
+        ]
+    }
+
+    /// 判据：`apply(enabled=true)` 成功后端口确实可连；再 `apply(enabled=false)` 后端口必须释放。
+    /// 可证伪：只把 phase 改成 Running 而不真绑定 ⇒ 第一条 `connect` 转红；关闭臂不落意图位
+    ///   或不发布终态 ⇒ 对应断言转红。
+    /// ⚠ 「把手取走但不收尾监听任务」在本用例**不**转红（注入实测）：`apply(disable).await` 与
+    ///   末次 `connect` 之间有让出点，被分离的监听任务仍会被轮询到结束并释放 socket ⇒
+    ///   这一收尾判据由 `recheck_stops_the_service_when_the_bound_row_disappears` 钉住。
+    /// ✓ 顺带钉住出口次序：Starting 广播 → 落盘意图 → `config-changed` → Running 广播
+    ///   （顺序判据见 `Inner::start`）。
+    #[tokio::test(flavor = "current_thread")]
+    async fn apply_starts_and_stops_a_real_listener() {
+        let h = harness(None);
+        let st = h.sup.apply(enable_opts(free_port())).await.unwrap();
+        assert_eq!(st.phase, LanPhase::Running);
+        assert_eq!(st.error, None, "成功的启动不得留错误位");
+        let addr = st.address.clone().expect("Running 必须给出地址");
+        assert!(
+            !addr.contains("://"),
+            "address 口径是 ip:port（不带 scheme），实得 {addr}"
+        );
+        assert!(
+            TcpStream::connect(addr.as_str()).is_ok(),
+            "声明 Running 却连不上：{addr}"
+        );
+        assert_eq!(
+            calls(&h),
+            vec![
+                format!("emit:{STATUS_EVENT}"),
+                "commit:enabled".to_string(),
+                format!("emit:{CONFIG_EVENT}"),
+                format!("emit:{STATUS_EVENT}"),
+            ],
+            "落盘与广播的次序即启动序列的判据，改动次序必须先改判据"
+        );
+        let st2 = h
+            .sup
+            .apply(LanControlOptions {
+                enabled: false,
+                ..st.desired.clone()
+            })
+            .await
+            .unwrap();
+        assert_eq!(st2.phase, LanPhase::Stopped);
+        assert_eq!(st2.address, None);
+        assert!(!st2.desired.enabled, "用户的关闭动作要落进意图位");
+        assert!(
+            TcpStream::connect(addr.as_str()).is_err(),
+            "关闭后端口必须释放：{addr}"
+        );
+        // 代际号停在中途不回卷也不无故递增：界面按它判弃，复位会让旧流认成新代
+        assert_eq!(
+            st2.generation, st.generation,
+            "停服只清状态，不得改动代际号"
+        );
+    }
+
+    /// 判据：端口被占 ⇒ `failed` 且**保留上次持久化意图的呈现口径**（错误码 port-in-use），
+    ///   不自动换端口、不谎报 running、不落开启意图。
+    /// 可证伪：删掉 `bind_failure` 的 `AddrInUse` 分支 ⇒ 错误码转红；把失败支改成 `Running`
+    ///   或让失败支调 `commit_intent` ⇒ 对应断言转红；失败支顺手 `next_generation` ⇒ 代际断言转红。
+    #[tokio::test(flavor = "current_thread")]
+    async fn port_conflict_reports_failure_without_reallocating() {
+        let holder = std::net::TcpListener::bind((LOOPBACK, 0)).expect("占用端口的绑定必须成功");
+        let port = holder.local_addr().expect("占用端口可读").port();
+        let h = harness(None);
+        let st = h.sup.apply(enable_opts(port)).await.unwrap();
+        assert_eq!(st.phase, LanPhase::Failed, "占用即失败，✗ 不得谎报 running");
+        assert_eq!(
+            st.error.as_ref().map(|e| e.code.clone()),
+            Some("port-in-use".to_string()),
+            "占用档必须是 port-in-use，实得 {:?}",
+            st.error
+        );
+        assert_eq!(st.address, None, "失败时不得给出可访问地址");
+        assert_eq!(st.generation, 0, "失败的启动不得消耗代际号");
+        assert!(!st.desired.enabled, "绑定失败不得把开启意图记成已提交");
+        assert!(
+            !calls(&h).iter().any(|c| c == "commit:enabled"),
+            "失败路径不得落盘 enabled=true，实得 {:?}",
+            calls(&h)
+        );
+        // 占用者还活着 ⇒ 我们没碰它的 socket
+        assert!(
+            TcpStream::connect(("127.0.0.1", port)).is_ok(),
+            "占用者必须仍持有该端口"
+        );
+        drop(holder);
+    }
+
+    /// 判据：关闭请求排队期间的「晚到的启动结果」**不得复活服务**。
+    /// 可证伪：把绑定挪到消费任务之外并发推进 ⇒ 末态变成 Running，末态的 phase 断言转红；
+    ///   把 `stop_current` 的取件改成只清状态不结束监听任务 ⇒ 端口断言转红。
+    /// ⚠ 「关闭支按此刻有没有绑定行短路」单注进来是等价变异（实测不转红）：消费任务串行 ⇒
+    ///   关闭动作取到锁时绑定行与监听把手必在同一批写入/清空（`start` 的落账、`stop_current`
+    ///   的取件），短路条件与 `stop_current` 自带的空把手早退同真值。
+    #[tokio::test(flavor = "current_thread")]
+    async fn late_start_result_cannot_resurrect_a_stopped_generation() {
+        let port = free_port();
+        let h = harness(Some(Duration::from_millis(300)));
+        let start = Arc::clone(&h.sup);
+        let pending = tokio::spawn(async move { start.apply(enable_opts(port)).await.unwrap() });
+        // 让消费任务先把启动取走并停在注入的延迟里
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(
+            h.sup.status().phase,
+            LanPhase::Starting,
+            "延迟期内界面要读到 Starting，而不是上一代的 Running"
+        );
+        let off = h.sup.apply(disable_opts()).await.unwrap();
+        let on = pending.await.expect("启动任务必须返回");
+        assert_eq!(
+            on.phase,
+            LanPhase::Running,
+            "被延迟的那次启动自己看到的是成功"
+        );
+        assert_eq!(off.phase, LanPhase::Stopped);
+        let st = h.sup.status();
+        assert_eq!(
+            st.phase,
+            LanPhase::Stopped,
+            "旧代际的启动结果不能复活服务，实得 {:?}",
+            st.phase
+        );
+        assert!(!st.desired.enabled);
+        assert_eq!(st.address, None);
+        assert!(
+            TcpStream::connect(("127.0.0.1", port)).is_err(),
+            "排队后的关闭必须真正释放端口"
+        );
+    }
+
+    /// 判据：会话在关停时被撤销 ⇒ 关停后 `verify` 全部失败、事件名额当场归零、端口不可连，
+    ///   且槽位已摘（后续本机事件投不进旧代际）。
+    /// 可证伪：删掉 `revoke_all` ⇒ `verify` 仍返回会话；删掉 `bus.shutdown()` ⇒ 订阅数不为 0；
+    ///   删掉 `slot.clear()` ⇒ 摘槽断言转红。
+    /// ⚠ 「把手柄取走但不收尾监听」在本用例不转红（`shutdown().await` 与 `connect` 之间有让出点），
+    ///   该收尾判据的敏感用例见 `recheck_stops_the_service_when_the_bound_row_disappears`。
+    /// ⚠ 「事件流结束」在本用例里按**名额计数**判而不是读流：`bus.shutdown()` 同步摘表，
+    ///   这是可在关停返回的同一时刻判定的形态（不等 15 秒心跳）。
+    #[tokio::test(flavor = "current_thread")]
+    async fn shutdown_revokes_sessions_and_closes_streams() {
+        let h = harness(None);
+        let st = h.sup.apply(enable_opts(free_port())).await.unwrap();
+        let addr: SocketAddr = st
+            .address
+            .clone()
+            .expect("Running 必须给出地址")
+            .parse()
+            .expect("address 口径必须可解析");
+        let auth = h.sup.auth().expect("运行中的服务必须有认证器");
+        let code = lock_unpoisoned(&auth).access_code();
+        assert!(!code.is_empty(), "随机源可用时访问码不得为空串");
+        // ① 真走一次 HTTP 登录：证明「起了服务 + 真接受了连接」，而不只是端口能握上
+        let resp = http(
+            addr,
+            "POST",
+            "/api/v1/session",
+            &write_headers(addr),
+            &format!("{{\"code\":\"{code}\"}}"),
+        )
+        .await;
+        assert_eq!(
+            status_code(&resp),
+            200,
+            "正确访问码必须换到会话，实得 {resp}"
+        );
+        let csrf = body_of(&resp)["csrf_token"]
+            .as_str()
+            .expect("会话响应必须带 csrf_token")
+            .to_string();
+        let cookie = header_of(&resp, "set-cookie");
+        let token = cookie
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .split_once('=')
+            .map(|(_, v)| v.to_string())
+            .expect("响应必须带会话 Cookie");
+        // ② 订阅一格事件流名额（与端点同一入口），并在关停前取走总线句柄
+        let bus = {
+            let mut grabbed = None;
+            h.slot.with(|installed| grabbed = Some(installed.clone()));
+            grabbed.expect("成功启动必须把本代际总线装进槽位")
+        };
+        bus.subscribe(&token).expect("首格订阅必须拿到名额");
+        assert_eq!(bus.subscriber_count(), 1);
+        assert_eq!(h.sup.status().client_count, 1, "名额要能在状态里看见");
+        // ③ 关停
+        let after = h.sup.shutdown().await;
+        assert_eq!(after.phase, LanPhase::Stopped);
+        assert_eq!(after.address, None);
+        assert_eq!(after.client_count, 0, "关停后状态里的名额必须归零");
+        // ✓ `Session` 刻意不 derive `Debug`/`PartialEq`（token 与 csrf 不进 `{:?}`），
+        //   所以这一判走 `is_none()` 而不是 `assert_eq!`——✗ 不得为断言给会话加派生。
+        assert!(
+            lock_unpoisoned(&auth).verify(&token, &csrf, true).is_none(),
+            "关停必须撤销会话，✗ 不得留一条已认证却无人管的流"
+        );
+        assert_eq!(lock_unpoisoned(&auth).alive_count(), 0);
+        // ✓ 名额在关停返回的那一刻已经是 0（不等心跳、不等流析构）
+        assert_eq!(bus.subscriber_count(), 0, "订阅表必须在关停返回前整排摘掉");
+        let mut installed = false;
+        h.slot.with(|_| installed = true);
+        assert!(
+            !installed,
+            "关停必须先摘槽：摘槽后到达的本机事件才投不进旧代际"
+        );
+        assert!(
+            TcpStream::connect(addr).is_err(),
+            "关停后端口必须释放：{addr}"
+        );
+        assert!(
+            h.sup.status().desired.enabled,
+            "进程退出的关停不得改写用户的开启意图（下次开机仍要按它恢复）"
+        );
+    }
+
+    /// 判据：复核发现绑定行不在表里 ⇒ 停服务 + `failed("interface-gone")`，端口与槽位一起收掉，
+    ///   ✗ 不把地址换成别的网卡、✗ 不改写用户的开启意图、✗ 不消耗代际号。
+    /// 可证伪：删掉失效支的 `stop_current` ⇒ 端口与摘槽断言转红；把 `Failed` 写成 `Stopped`
+    ///   或不落 `interface-gone` ⇒ phase / error 两断言转红；失效支顺手 `desired.enabled=false`
+    ///   ⇒ 意图断言转红；把监听把手取走不收尾 ⇒ 只有本案的端口断言转红（判定与断言之间没有
+    ///   让出点，被分离的监听任务不会被轮询到结束）。
+    /// ⚠ 超时档的 `abort` 支不在本案覆盖内：回环上的监听在 `GRACEFUL_SHUTDOWN_MS` 内自己结束，
+    ///   用例造不出「不肯结束」的监听任务 ⇒ 长连接拖住优雅关停的真实时序留真机核对。
+    /// ⚠ 喂给判定的是现成的表而不是真枚举结果：真实表取决于跑测试的机器有几块网卡，
+    ///   按它断言就成了环境依赖（取数腿的判据在 `Inner::recheck`）。
+    #[tokio::test(flavor = "current_thread")]
+    async fn recheck_stops_the_service_when_the_bound_row_disappears() {
+        let port = free_port();
+        let h = harness(None);
+        let st = h.sup.apply(enable_opts(port)).await.unwrap();
+        let addr = st.address.clone().expect("Running 必须给出地址");
+        let bound = h.sup.inner.running_bound().expect("Running 必须有绑定行");
+        h.sup
+            .inner
+            .judge_recheck(&bound, &[row("wifi-1", "192.168.1.42")])
+            .await;
+        let after = h.sup.status();
+        assert_eq!(
+            after.phase,
+            LanPhase::Failed,
+            "接口消失要报失败而不是静默停服"
+        );
+        assert_eq!(
+            after.error.as_ref().map(|e| e.code.clone()),
+            Some("interface-gone".to_string()),
+            "实得 {:?}",
+            after.error
+        );
+        assert_eq!(
+            after.address, None,
+            "失效后不得给出任何地址，✗ 更不得换一块网卡继续"
+        );
+        assert_eq!(after.generation, st.generation, "关停腿不得消耗代际号");
+        assert!(
+            after.desired.enabled,
+            "接口消失不是用户的关闭动作，意图位必须留着"
+        );
+        assert!(
+            TcpStream::connect(addr.as_str()).is_err(),
+            "复核关停必须释放端口：{addr}"
+        );
+        let mut installed = false;
+        h.slot.with(|_| installed = true);
+        assert!(!installed, "复核关停同样要先摘槽");
+    }
+
+    /// 判据：`bind_failure` 的两档定性——占用与其余错误必须分开。
+    /// 可证伪：删掉 `AddrInUse` 分支 ⇒ 第一条转红；把兜底档改成 `port-in-use` ⇒ 第二条转红。
+    #[test]
+    fn bind_failure_splits_port_conflict_from_address_failure() {
+        let in_use = std::io::Error::new(std::io::ErrorKind::AddrInUse, "busy");
+        assert_eq!(bind_failure(&in_use).code, "port-in-use");
+        for kind in [
+            std::io::ErrorKind::Other,
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::InvalidInput,
+        ] {
+            let err = bind_failure(&std::io::Error::new(kind, "x"));
+            assert_eq!(err.code, "interface-gone", "{kind:?} 不得归到占用档");
+        }
+    }
+
+    /// 判据：复核比对要求 `id` 与 `address` **同时**命中同一行——地址换到别的网卡即判失效。
+    /// 可证伪：把 `still_bound` 的 `row.id == bound.id` 删掉 ⇒ 第二条转红（迁接口的形态被
+    ///   判成健康）；把 `row.address` 比较删掉 ⇒ 第三条转红。
+    #[test]
+    fn recheck_compares_the_same_adapter_not_just_the_address() {
+        let bound = row("eth-0", "192.168.1.10");
+        assert!(
+            still_bound(&[row("wifi-1", "192.168.1.42"), bound.clone()], &bound),
+            "地址仍在选定网卡上即健康"
+        );
+        assert!(
+            !still_bound(&[row("wifi-1", "192.168.1.10")], &bound),
+            "同一地址配到别的网卡上必须判失效，✗ 不得算成健康"
+        );
+        assert!(
+            !still_bound(&[row("eth-0", "192.168.1.42")], &bound),
+            "同一网卡换了地址必须判失效"
+        );
+        assert!(!still_bound(&[], &bound), "网卡表为空必须判失效");
+    }
+
+    fn row(id: &str, address: &str) -> LanInterface {
+        LanInterface {
+            id: id.to_string(),
+            name: id.to_string(),
+            address: address.to_string(),
+            prefix_len: 24,
+            metric: 25,
+        }
+    }
+}

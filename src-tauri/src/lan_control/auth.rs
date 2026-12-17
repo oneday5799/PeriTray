@@ -11,9 +11,9 @@
 //!   的 `AuthManager` / `Session` 刻意不 derive `Debug`。
 //! 位置：秘密的唯一持有者在本文件，`model::LanError` 只带码与已本地化文案。
 //!
-//! ✓ 死代码豁免逐条挂（口径同 `model` 文件头）：只挂**本文件内也没有消费点**的项——它们的
-//!   真实消费者是尚未接线的 HTTP 端点层与运行期启停层。
-//!   位置：回收线 = 运行期起线后逐条回收，✗ 不得改成整文件豁免。
+//! ✓ 死代码豁免逐条挂（口径同 `model` 文件头）：只挂**该项在生产编译图里确实没有消费点**的
+//!   条目，✗ 不得改成整文件豁免。
+//!   位置：加/留豁免的判据 = 摘掉它跑一次 `cargo check`——不转警告就说明已被消费，豁免要摘。
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -52,7 +52,6 @@ pub trait Clock: Send + Sync {
 /// 生产时钟：以首次调用为原点的进程内单调毫秒。
 /// ✗ 不用 `SystemTime`：改系统时间能让 8 小时期限提前到期或无限延长，失败预算的窗口起点
 ///   同样会被拨表绕过（`Instant` 不受改表影响，是平台事实）。
-#[allow(dead_code)]
 pub struct MonotonicClock;
 
 impl Clock for MonotonicClock {
@@ -87,7 +86,6 @@ impl AuthLimits {
     /// ✓ 逐字段引用 `model::Limits` 常量。
     /// ✗ 不得在此重抄数值（两处同一数字必然改一半）。
     /// 位置：本函数是「限额常量 → 认证参数」的唯一搬运点。
-    #[allow(dead_code)]
     pub fn production() -> Self {
         Self {
             session_ttl_ms: Limits::SESSION_TTL_MS,
@@ -126,12 +124,18 @@ impl AuthLimits {
 /// ✗ 不 derive `Debug`：本结构同时装着 token 与 csrf，`{:?}` 就是双秘密外泄通道。
 /// ✓ 绝对期限只在创建时算一次。
 /// ✗ 任何后续校验不得改写 `expires_at_ms`（不滑动）。
-#[allow(dead_code)]
 #[derive(Clone)]
 pub struct Session {
     pub token: String,
     pub csrf: String,
+    /// 登录来源 IP 的文本形态，随会话一并带出（`verify` 从 `Slot::peer` 复原）。
+    /// ⚠ 本字段只搬运、不消费：来源口径由会话表的 `Slot::peer` 承担（归组与淘汰都读那里）；
+    ///   读点出现前先留位，✗ 不得靠删字段消警告。
+    #[allow(dead_code)]
     pub peer: String,
+    /// ⚠ 本字段只搬运、不消费：过期判定读会话表的同名条目，不回读这里（`verify` / `is_live`）；
+    ///   读点出现前先留位，✗ 不得靠删字段消警告。
+    #[allow(dead_code)]
     pub expires_at_ms: u64,
 }
 
@@ -250,7 +254,6 @@ pub struct AuthManager {
 
 impl AuthManager {
     /// 新建一份认证状态：立刻生成访问码（服务一启动就能登录，不留「无码窗口」）。
-    #[allow(dead_code)]
     pub fn new(opts: AuthLimits, clock: Arc<dyn Clock>) -> Self {
         Self {
             access_code: random_url_safe(ACCESS_CODE_BYTES),
@@ -308,7 +311,6 @@ impl AuthManager {
     /// ✓ 本函数会在调用方的持锁区执行，随机段须在取锁前预取。
     /// 依据：纪律 1（持锁区只能做纯内存操作）按结构约束豁免与否，不按耗时。
     /// 位置：本判据只在 dispatch / 端点接线处消费，调用点不重复。
-    #[allow(dead_code)]
     pub fn try_login(&mut self, peer: &str, code: &str) -> Result<Session, LanError> {
         let now = self.clock.now_ms();
         self.reap_expired(now);
@@ -439,7 +441,6 @@ impl AuthManager {
     }
 
     /// 撤销全部会话（关服务 / 关停序列 / 换访问码）。
-    #[allow(dead_code)]
     pub fn revoke_all(&mut self) {
         self.sessions.clear();
     }
@@ -447,7 +448,6 @@ impl AuthManager {
     /// 此刻仍有效的会话数 = 界面上的「已连接设备数」。
     /// ✓ 必须按当前时钟过滤：过期条目要等下一次登录或回收动作才从表里掉，直接数表长会把
     ///   已死的会话算成在线设备（界面上的设备数因此永不回落）。
-    #[allow(dead_code)]
     pub fn alive_count(&self) -> usize {
         let now = self.clock.now_ms();
         self.sessions

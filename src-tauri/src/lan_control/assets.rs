@@ -88,7 +88,6 @@ pub const ASSETS: &[(&str, &str, &str)] = &[
 ///   两侧一致性由测试 `asset_table_mimes_agree_with_mime_of` 对账。
 /// ⚠ 生产侧今天只有一处取用它（页面分发按 popup 路径现算 MIME），表内其余行写的是字面量；
 ///   留 `pub` 是给登录页与尚未登记的资产复用同一后缀口径，不是第二份 MIME 来源。
-#[allow(dead_code)]
 pub fn mime_of(path: &str) -> &'static str {
     if path.ends_with(".html") {
         "text/html; charset=utf-8"
