@@ -715,8 +715,8 @@ impl Inner {
     ///   `stop_current`）。
     /// 依据：清空地址让「任何一次 `status()` 在失败落账后都不再给出可访问地址」在本函数内部
     ///   成立而不是靠调用次序；既有调用点此刻地址本就已清，行为零变化。
-    /// 位置：`LanPhase::Failed` 在本层的唯一落账点，启动失败腿、`reconcile_serve` 对账腿与
-    ///   `peek` 的 actor 对账支共用。
+    /// 位置：`LanPhase::Failed` 在本层的唯一落账点，启动失败腿、tick 的两条对账腿
+    ///   （`reconcile_serve` / `judge_recheck`）与 `peek` 的 actor 对账支共用。
     fn fail(&self, err: LanError) -> LanStatus {
         append_log(&format!("[lan] 落失败态: {}", err.code));
         self.publish(|rt| {
@@ -828,16 +828,13 @@ impl Inner {
     /// 判据：绑定地址不在**同一条**网卡上即走关停并置 `failed("interface-gone")`；
     ///   ✗ 不得迁移到其他接口，✗ 不得「顺手重绑一个新代际」——两者都是用户没要求的动作；
     ///   ✗ 不得改写用户的开启意图：接口消失不是「用户关掉了服务」，下次开机仍按原意图恢复。
-    /// 位置：复核的判定只在此处，`run` 的 tick 腿与用例都经它。
+    /// 位置：复核的判定只在此处，`run` 的 tick 腿与用例都经它；失败落账本身在 `Inner::fail`。
     async fn judge_recheck(&self, bound: &LanInterface, rows: &[LanInterface]) {
         if still_bound(rows, bound) {
             return;
         }
         self.stop_current("接口消失").await;
-        self.publish(|rt| {
-            rt.phase = LanPhase::Failed;
-            rt.error = Some(LanError::new("interface-gone"));
-        });
+        self.fail(LanError::new("interface-gone"));
     }
 
     /// 判据：只在锁内克隆一行，✗ 不得把 `network::enumerate` 挪进来（纪律 1 + 纪律 6）。
