@@ -1071,4 +1071,114 @@ mod tests {
             );
         }
     }
+
+    /// 判据：传输层与后端协议形状逐字对账——封套四键、两枚控制帧名、命令体键、协议版本常量、
+    ///   状态条三枚宿主节点 id，任一侧改名都必须在这里转红（键名对账此前只靠人工 grep，
+    ///   没有机械防线）。
+    /// 依据：前端形态取自 `lan-transport.js`（封套按 `env.` 前缀取用、命令体按
+    ///   `json.data` / `json.ok` / `error.message` 取用、版本常量 `const EXPECTED_PROTOCOL = N`）
+    ///   与 `popup-lan.js` / `popup.html`（getElementById 取的三枚 id 必须是 HTML 里的 id 属性）。
+    ///   封套与命令体的键集合必须来自 `serde_json::to_value` 的**序列化结果**，✗ 不得改成
+    ///   手写键清单——手写清单对「Rust 字段改名」完全失明，这条用例就没有存在理由了。
+    /// 可证伪：给 `EventEnvelope::sequence` 加 `#[serde(rename = "seq")]` ⇒ 第一组红；
+    ///   前端 `env.sequence` 写成 `env.seq` ⇒ 第一组红；`EXPECTED_PROTOCOL` 改成别的值 ⇒
+    ///   第四组红；popup.html 的宿主 id 改名 ⇒ 第五组红；只改注释 ⇒ 全绿。
+    #[test]
+    fn transport_layer_matches_the_backend_protocol_shape() {
+        use crate::lan_control::assets::{LAN_TRANSPORT_JS, POPUP_HTML, POPUP_LAN_JS};
+        use crate::lan_control::model::{CommandResponse, LanError, REMOTE_PROTOCOL_VERSION};
+        use std::collections::BTreeSet;
+
+        // 组 1：封套四键——序列化结果为准，前端取用形态逐字核对。
+        let envelope = serde_json::to_value(EventEnvelope {
+            generation: 7,
+            sequence: 42,
+            name: HELLO_EVENT,
+            payload: serde_json::Value::Null,
+        })
+        .expect("封套必须可序列化");
+        let keys: BTreeSet<&str> = envelope
+            .as_object()
+            .expect("封套序列化结果必须是对象")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let expected: BTreeSet<&str> = ["generation", "name", "payload", "sequence"]
+            .into_iter()
+            .collect();
+        assert_eq!(keys, expected, "封套键集合已与协议 §9 的四键形状漂移");
+        for shape in ["env.name", "env.payload", "env.sequence", "env.generation"] {
+            assert!(
+                LAN_TRANSPORT_JS.contains(shape),
+                "前端取封套键的形态缺 {shape}（见 onFrame）"
+            );
+        }
+
+        // 组 2：两枚控制帧名——常量插值出带引号的字面量，✗ 不得写死 "hello"。
+        for frame in [format!("\"{HELLO_EVENT}\""), format!("\"{RESYNC_EVENT}\"")] {
+            assert!(
+                LAN_TRANSPORT_JS.contains(&frame),
+                "前端控制帧字面量缺 {frame}（见文件顶部两枚常量）"
+            );
+        }
+
+        // 组 3：命令体键——`skip_serializing_if` 的「缺席不是 null」档必须落在键集合上。
+        let ok_body = serde_json::to_value(CommandResponse::succeeded(
+            "r1".into(),
+            serde_json::Value::Null,
+        ))
+        .expect("成功应答必须可序列化");
+        let ok_keys: BTreeSet<&str> = ok_body
+            .as_object()
+            .expect("成功应答序列化结果必须是对象")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let allowed: BTreeSet<&str> = ["request_id", "ok", "data"].into_iter().collect();
+        assert!(
+            ok_keys.is_subset(&allowed) && ok_keys.contains("data"),
+            "成功应答键集合 {ok_keys:?}：必须含 data 且不得越出 request_id/ok/data 三键"
+        );
+        let fail_body = serde_json::to_value(CommandResponse::failed(
+            "r1".into(),
+            LanError::new("target-gone"),
+        ))
+        .expect("失败应答必须可序列化");
+        let fail_keys: BTreeSet<&str> = fail_body
+            .as_object()
+            .expect("失败应答序列化结果必须是对象")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert!(
+            fail_keys.contains("error") && !fail_keys.contains("data"),
+            "失败应答键集合 {fail_keys:?}：必须含 error 且 data 必须缺席"
+        );
+        for shape in ["json.data", "json.ok", "error.message"] {
+            assert!(
+                LAN_TRANSPORT_JS.contains(shape),
+                "前端取命令体的形态缺 {shape}（见 postCommand）"
+            );
+        }
+
+        // 组 4：协议版本双份常量——整行字面量对账，销掉「两份常量无机械防线」。
+        assert!(
+            LAN_TRANSPORT_JS.contains(&format!(
+                "const EXPECTED_PROTOCOL = {REMOTE_PROTOCOL_VERSION};"
+            )),
+            "前端 EXPECTED_PROTOCOL 未随 model::REMOTE_PROTOCOL_VERSION 同步"
+        );
+
+        // 组 5（轻量）：状态条宿主节点——HTML 与脚本唯一一处「HTML ↔ JS」接缝。
+        for id in ["lan-status-bar", "lan-status-text", "lan-reconnect"] {
+            assert!(
+                POPUP_LAN_JS.contains(&format!("getElementById(\"{id}\")")),
+                "状态条脚本不再按 {id} 取宿主节点（见 popup-lan.js 宿主节点段）"
+            );
+            assert!(
+                POPUP_HTML.contains(&format!("id=\"{id}\"")),
+                "popup.html 的宿主节点 id {id} 已改名：状态条会静默失效"
+            );
+        }
+    }
 }

@@ -13,7 +13,7 @@
   // ── 宿主节点 ────────────────────────────────────────────
   // ✓ 判据：状态条三枚节点由 popup.html 静态给出，本文件只取不建。
   // 依据：lan.css 的 `.lan-status-bar` / `.show` / `--offline` / `.lan-status-bar button` 四族规则
-  //   段 A 已预置，宿主就是这一支节点；结构挪进脚本会让样式与结构分两处。
+  //   已在 lan.css 备好，宿主就是这一支节点；结构挪进脚本会让样式与结构分两处。
   // ⚠ id 不复用登录页的 lan-form / lan-code / lan-submit / lan-error——两页不共用文档，
   //   但同名会让按 id 定位的验收脚本串页。
   const bar = document.getElementById("lan-status-bar");

@@ -98,6 +98,14 @@
       console.error("[lan] bootstrap payload unusable:", info);
       throw t("popup.lan.offline");
     }
+    // ✓ 判据：整包只经 `i18nUsePack` 落地（`<html lang>` 随它一起搬），✗ 不得在此直写 I18N。
+    // 依据：引导载荷的 `strings` 与 `get_locale_pack` 同源，两条腿落的是同一份包，`applyI18n` 幂等。
+    //   先于协议与认证两条失败腿落地是安全的：`i18nUsePack` 自校验形状、不合形状返回 false 且
+    //   一个字段都不改（见 i18n.js 的 `window.i18nUsePack`），旧页面拿到新协议的包最坏是回落
+    //   键原文、不会半套落地——换来的是这两条腿的状态条有译文。
+    // 位置：四步次序口径 形状 → 整包 → 协议 → 认证，✗ 不得挪回协议校验之后。
+    window.i18nUsePack({ locale: info.locale, strings: info.strings });
+    applyI18n();
     if (info.protocol_version !== EXPECTED_PROTOCOL) {
       console.error("[lan] protocol mismatch, page expects:", EXPECTED_PROTOCOL, "host:", info.protocol_version);
       // ✓ 判据：换代不符直接置停摆位——旧页面对新协议重试一百次也不会变兼容，
@@ -114,10 +122,6 @@
     // ⚠ `authenticated` 与 `csrf_token` 同时出现是后端契约（`bootstrap_payload` 按同一枚
     //   `Option` 填两项），缺席即未认证 ⇒ 这里只兜形状，不另立「已认证却无 CSRF」的第三态。
     csrfToken = typeof info.csrf_token === "string" ? info.csrf_token : "";
-    // ✓ 判据：整包只经 `i18nUsePack` 落地（`<html lang>` 随它一起搬），✗ 不得在此直写 I18N。
-    // 依据：引导载荷的 `strings` 与 `get_locale_pack` 同源，两条腿落的是同一份包，`applyI18n` 幂等。
-    window.i18nUsePack({ locale: info.locale, strings: info.strings });
-    applyI18n();
     openStream();
   }
 
@@ -151,7 +155,9 @@
       // ✓ 判据：重连前必须放开尝试位——boot 成功过的那条 Promise 已经落地，不清就是
       //   「立刻 resolve、一个网络动作都不做」，事件流再也不会被重开。
       attempt = null;
-      ensureAttempt();
+      // ✓ 判据：这一支的拒绝必须就地吞掉——失败已经过 scheduleRetry 落到状态条与退避节奏，
+      //   Promise 的拒绝在这里没有消费者；与 lanReconnect 的发起腿同形。
+      ensureAttempt().catch(() => {});
     }, wait);
   }
 
@@ -354,6 +360,7 @@
   }
 
   // ── 对外入口 ────────────────────────────────────────────
+  // ⚠ 供调用方等就绪的协议入口，当前无消费者——common.js 的分流直接调 lanInvoke，不经这里。
   window.lanReady = function () {
     return ensureAttempt();
   };
@@ -382,6 +389,7 @@
   // ✓ 判据：退出登录 = 撤销服务端会话 + 立刻离页，撤销请求本身失败也要离开控制面。
   // 依据：留在原地就是「用户点了退出、页面却还能操作」的假状态；无体请求靠
   //   `write_ok` 的 DELETE 豁免过 Content-Type 一判，另两枚指纹头照发。
+  // ⚠ 宿主入口待后续批次的卡片菜单接入；无入口期间用户靠回到登录页撤销会话。
   window.lanLogout = function () {
     return fetch(SESSION_URL, {
       method: "DELETE",
@@ -404,10 +412,15 @@
     fn(state);
   };
 
-  // ✓ 判据：页面从后台回到可见时补一次重连/刷新。
+  // ✓ 判据：页面从后台回到可见时补一次重连/刷新；进入监听体第一判是运行时。
   // 依据：手机锁屏会掐掉长连接，回到前台时浏览器自己的重连节奏不可控；已经连上则只需重拉
   //   （掉线期间的事件不会重发，缺口算术也看不见——流本来就断了）。
+  //   桌面 popup 是 hide/show 复用同一份文档、本文件在两态下都会加载——无运行时早退时
+  //   窗口每次开合都可能对 asset 宿主发一次引导请求并起 1→2→4→8→15s 的退避重试永动机。
+  //   守卫形态保持「注册无条件、进入即判」，✗ 不得改成整块包 if 后才注册（第二种口径）。
+  // 位置：运行时判据唯一实现点是本文件的 window.isLanRuntime。
   document.addEventListener("visibilitychange", () => {
+    if (!window.isLanRuntime()) return;
     if (document.visibilityState !== "visible" || stopped) return;
     if (source) {
       scheduleResync();

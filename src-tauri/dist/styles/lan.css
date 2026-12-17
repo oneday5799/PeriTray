@@ -138,7 +138,7 @@
 /* ── 断线只读态 ─────────────────────────────────────── */
 /* ✓ 判据：断线期间只让这两类按钮不可点。
  * ✗ 不得扩成整页 `pointer-events: none`——音量滑块在局域网下仍然可用。
- * 依据：`.connect-btn` 由 `popup-devices.js:339` 生成、`.mute-btn` 由 `popup-audio.js:681`
+ * 依据：`.connect-btn` 由 `popup-devices.js:353` 生成、`.mute-btn` 由 `popup-audio.js:681`
  *   生成，两支都不在 `popup.html` 里 ⇒ 定位只能用类名，✗ 不得改成 id 选择器。
  * 位置：`.lan-readonly` 整页类由 popup 侧的连接状态施加，本文件只管呈现。 */
 .lan-readonly .connect-btn,
