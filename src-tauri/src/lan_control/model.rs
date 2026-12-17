@@ -197,7 +197,10 @@ impl Limits {
     pub const INTERFACE_RECHECK_MS: u64 = 5_000;
     /// 启停动作通道的容量。
     /// 依据：消费者是唯一一条串行腿，深度只需盖住「设置页连点 + 开机恢复 + 退出关停」三类，
-    ///   取 8 = 每类留两次余量；满时 `send` 等待而不是丢动作，另有 `COMMAND_TIMEOUT_MS` 兜底。
+    ///   取 8 = 每类留两次余量；另有 `COMMAND_TIMEOUT_MS` 兜底。
+    /// ⚠ 满时的行为只随投递腿分档：`request` 走 `send().await`（满即等），`post_shutdown`
+    ///   走 `try_send`（满即丢）——后者的判据在 `runtime::Supervisor::post_shutdown` 与
+    ///   `mod.rs` 的 `request_shutdown`，此处不抄第二份。
     /// 位置：唯一消费点是 `runtime::Supervisor` 的通道构造。
     pub const ACTOR_QUEUE: usize = 8;
     /// 口径声明：主线程派发等待的上限，取自协议 §6 的同一数值。
