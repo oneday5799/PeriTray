@@ -2017,6 +2017,60 @@ mod tests {
         assert_eq!(after.status(), StatusCode::UNAUTHORIZED);
     }
 
+    /// 判据：重置访问码必须与撤销全部会话同一动作完成——轮换后旧 Cookie 打命令端点 401、
+    ///   旧码登录不进、新码可重新登录并恢复 200，三档缺一即「撤销」这一维无机械防线。
+    /// 依据：重置的动机 = 踢掉已连着的设备；只换码不撤会话，旧 Cookie 在 TTL 内仍能控制
+    ///   本机，重置退化成只影响新登录的弱操作。成对语义的唯一实现点在
+    ///   `AuthManager::rotate_access_code`（`runtime.rs::Supervisor::rotate_access_code`
+    ///   只出锁克隆句柄，✗ 不得再补一份撤销）。
+    /// ✓ 断言一律用自定义消息。
+    /// ✗ 不得把真码插进 panic 文本或快照字符串（失败输出也是日志面）。
+    /// 可证伪（注入实测）：删 `AuthManager::rotate_access_code` 里的 `revoke_all()` 调用
+    ///   ⇒ 本用例旧 Cookie 那一档转红（200 而非 401）。
+    #[tokio::test]
+    async fn reset_access_code_revokes_live_sessions() {
+        let (state, old_code) = state_with_code().await;
+        let cookie = login_cookie(&state, &old_code).await;
+        let csrf = csrf_of(&state, &cookie).await;
+        let body = serde_json::json!({"request_id":"r1","command":"get_config","args":{}});
+        assert_eq!(
+            post_command(&state, Some(&cookie), Some(&csrf), &body)
+                .await
+                .status(),
+            StatusCode::OK,
+            "登录后命令必须先跑通，否则后面的 401 是假绿"
+        );
+        let new_code = lock_unpoisoned(&state.auth).rotate_access_code();
+        assert!(!new_code.is_empty(), "测试进程的随机源必须发得出新码");
+        // ✓ 用带自定义消息的 `assert!` 而非 `assert_ne!`：后者失败时会把两侧值打进 panic
+        //   输出，真码就随测试日志外流（上面一条判据的落点就在这里）。
+        assert!(new_code != old_code, "轮换必须换发不同的码");
+        // 旧 Cookie 立即失效：会话随换码一起撤销。
+        assert_eq!(
+            post_command(&state, Some(&cookie), Some(&csrf), &body)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED,
+            "重置后旧 Cookie 不得再跑命令"
+        );
+        // 旧码不再能登录（口令腿已被新码替换）。
+        assert_eq!(
+            post_session(&state, &old_code).await.status(),
+            StatusCode::UNAUTHORIZED,
+            "重置后旧码不得再换到新会话"
+        );
+        // 新码重新登录并跑通命令——重置对合法设备是「重登一次」，不是永久拒门外。
+        let fresh_cookie = login_cookie(&state, &new_code).await;
+        let fresh_csrf = csrf_of(&state, &fresh_cookie).await;
+        assert_eq!(
+            post_command(&state, Some(&fresh_cookie), Some(&fresh_csrf), &body)
+                .await
+                .status(),
+            StatusCode::OK,
+            "新码登录后命令必须恢复 200"
+        );
+    }
+
     /// 判据：带活 Cookie 的 bootstrap 额外给 `csrf_token` 与 `capabilities`，`authenticated` 为真。
     /// 依据：§7 的 bootstrap 行「已认证额外返回 csrf_token 与 capabilities」——这两枚缺席时
     ///   页面发不出任何写请求（拿不到 CSRF 头值），接错只在真机上表现为「按钮全 403」。

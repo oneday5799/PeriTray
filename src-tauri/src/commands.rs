@@ -1566,6 +1566,46 @@ pub async fn set_lan_control_options(
     sup.apply(options).await
 }
 
+/// 访问码读取：设置页展示 / 复制的数据源。
+/// ✓ 纯内存读 ⇒ 允许同步命令（判据同 `get_lan_control_status`）：`Supervisor::access_code`
+///   摸的 `LAN_AUTH` 由远端连接线程持有、锁内只有查表与克隆（有界、无 IO、无 await），
+///   不属纪律 6 的主线程重活；✗ 不得据此推成「LAN 命令一律同步」——下面重置那条按协议走 async。
+/// ✓ 未装配或未起服务 ⇒ `Ok(String::new())`：读命令不得报错（设置页在关闭态要渲染
+///   「无访问码」），空串是「无码」的唯一表达（口径见 `auth::AuthManager::access_code`），
+///   ✗ 不得为它新增错误码。
+#[tauri::command]
+pub fn get_lan_control_access_code(app: tauri::AppHandle) -> Result<String, LanError> {
+    let Some(sup) = app.try_state::<std::sync::Arc<Supervisor>>() else {
+        return Ok(String::new());
+    };
+    Ok(sup.access_code())
+}
+
+/// 访问码重置：换发新码并连带撤销全部会话（成对语义的判据在 `Supervisor::rotate_access_code`）。
+/// ✓ 异步档位由协议 §6 钉死，而旋转腿在锁内同步完成、没有可 await 的一段 ⇒ 形态取宏的
+///   `async` 臂 + 同步 fn：Tauri 把同步函数体投到线程池执行
+///   （tauri-macros-2.6.3 `src/command/wrapper.rs:264` 的 sync_threadpool 支），
+///   ✗ 不得为凑 async 写成无 await 腿的空 `async fn`（那是给签名装扮，不是给执行挪线程）。
+/// ✓ 未装配 ⇒ `Err(unsupported)`：写命令失败腿不得回 `Ok`（纪律 4），口径同
+///   `set_lan_control_options` 的未装配档。
+/// ✓ 轮换回空串 ⇒ `Err(busy)`：空串是「未起服务」与「随机源失败」共用的一道失败信号
+///   （auth.rs 的空串口径），两档都是「暂时发不出、起服务或下一趟再试」，与 `try_login`
+///   的随机源失败档同码。
+/// ✗ 不得为这一档新增错误码。
+/// ✗ 访问码 / CSRF / 会话 token 一律不进错误对象、日志与事件载荷（本命令的成功腿同样只回传
+///   给调用方）。
+#[tauri::command(async)]
+pub fn reset_lan_control_access_code(app: tauri::AppHandle) -> Result<String, LanError> {
+    let Some(sup) = app.try_state::<std::sync::Arc<Supervisor>>() else {
+        return Err(LanError::new("unsupported"));
+    };
+    let fresh = sup.rotate_access_code();
+    if fresh.is_empty() {
+        return Err(LanError::new("busy"));
+    }
+    Ok(fresh)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -2355,5 +2395,33 @@ mod tests {
         };
         guard_lan_fields(&mut patch, &current);
         assert!(patch.auto_start);
+    }
+
+    /// 判据：`set_lan_control_options` 命令体内不得出现任何配置写入口——三字段落盘的
+    ///   唯一实现点是 actor 成功腿的 `AppSink::commit_intent`（`lan_control::runtime`），
+    ///   命令层再写一份就是第二处写入口 ⇒「绑定失败但配置已改」的分裂态。
+    /// 依据：命令需要真 `AppHandle`，本仓没有 `tauri::test` 缝 ⇒ 只能钉调用点文本
+    ///   （同手法见 `lan_control/events.rs` 的 `listener_callback_body_stays_bounded`）；
+    ///   切片从函数签名起、到顶层函数自己的收尾 `}`（独占行首）止——函数文档注释与
+    ///   后续函数都不参与判定，✗ 终点不得写成行号常量（插一行就静默失焦）。
+    /// 可证伪（注入实测）：在命令体开头插一行 `config::with_config_mut(|c| {
+    ///   c.lan_control_enabled = true; });` ⇒ 本条转红（禁令集按词命中）。
+    #[test]
+    fn set_lan_control_options_has_no_command_layer_config_write() {
+        let src = include_str!("commands.rs");
+        let fn_start = src
+            .find("pub async fn set_lan_control_options")
+            .expect("局域网三字段写入口命令必须还在");
+        let fn_end = src[fn_start..]
+            .find("\n}")
+            .map(|i| fn_start + i + 2)
+            .expect("写入口命令必须有闭合括号");
+        let body = &src[fn_start..fn_end];
+        for banned in ["with_config_mut", "save_config", "lan_control_enabled ="] {
+            assert!(
+                !body.contains(banned),
+                "命令体出现 {banned}：配置落盘只许走 actor 成功腿的 commit_intent"
+            );
+        }
     }
 }

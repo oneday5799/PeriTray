@@ -80,6 +80,8 @@ src-tauri/src/commands.rs	fn devices_for_taskbar_within	✓	1
 src-tauri/src/commands.rs	fn devices_for_taskbar_within	✗	3
 src-tauri/src/commands.rs	fn forced_refresh_ignores_a_perfectly_fresh_cache	✗	1
 src-tauri/src/commands.rs	fn get_config	✓	1
+src-tauri/src/commands.rs	fn get_lan_control_access_code	✓	3
+src-tauri/src/commands.rs	fn get_lan_control_access_code	✗	3
 src-tauri/src/commands.rs	fn get_lan_control_interfaces	✓	2
 src-tauri/src/commands.rs	fn get_lan_control_interfaces	✗	3
 src-tauri/src/commands.rs	fn get_lan_control_status	✓	2
@@ -104,6 +106,8 @@ src-tauri/src/commands.rs	fn resolve_pin_key_by_name	✗	1
 src-tauri/src/commands.rs	fn set_device_info	✓	1
 src-tauri/src/commands.rs	fn set_device_info	✗	1
 src-tauri/src/commands.rs	fn set_hotkey_config	✗	2
+src-tauri/src/commands.rs	fn set_lan_control_options	✓	2
+src-tauri/src/commands.rs	fn set_lan_control_options	✗	2
 src-tauri/src/commands.rs	fn taskbar_devices_snapshot_within	✗	1
 src-tauri/src/commands.rs	fn toggle_pinned_taskbar_device	✓	4
 src-tauri/src/commands.rs	fn toggle_pinned_taskbar_device	✗	2
@@ -112,6 +116,7 @@ src-tauri/src/commands.rs	fn toggle_taskbar_device_pin	✗	3
 src-tauri/src/commands.rs	fn ttl_decides_between_cache_and_live_query	✓	1
 src-tauri/src/commands.rs	fn update_config	✓	3
 src-tauri/src/commands.rs	fn update_config	✗	3
+src-tauri/src/commands.rs	fn update_config_preserves_lan_fields_from_the_backend	✗	1
 src-tauri/src/commands.rs	mod tests	✗	1
 src-tauri/src/config.rs	const CONFIG_LOAD_ERROR	✗	1
 src-tauri/src/config.rs	const VALID_LANGUAGES	✗	1
@@ -452,10 +457,13 @@ src-tauri/src/lan_control/runtime.rs	<file>	✗	2
 src-tauri/src/lan_control/runtime.rs	const LOOPBACK	✓	1
 src-tauri/src/lan_control/runtime.rs	const STATUS_EVENT	✓	1
 src-tauri/src/lan_control/runtime.rs	const STATUS_EVENT	✗	2
+src-tauri/src/lan_control/runtime.rs	fn access_code	✗	1
 src-tauri/src/lan_control/runtime.rs	fn apply	✓	1
 src-tauri/src/lan_control/runtime.rs	fn apply	✗	2
 src-tauri/src/lan_control/runtime.rs	fn apply_now	✓	1
 src-tauri/src/lan_control/runtime.rs	fn apply_now	✗	2
+src-tauri/src/lan_control/runtime.rs	fn auth_handle	✓	1
+src-tauri/src/lan_control/runtime.rs	fn auth_handle	✗	1
 src-tauri/src/lan_control/runtime.rs	fn bind_failure	✓	1
 src-tauri/src/lan_control/runtime.rs	fn bind_failure	✗	2
 src-tauri/src/lan_control/runtime.rs	fn bind_target	✗	1
@@ -499,7 +507,7 @@ src-tauri/src/lan_control/runtime.rs	fn snapshot impl	✗	1
 src-tauri/src/lan_control/runtime.rs	fn start	✓	4
 src-tauri/src/lan_control/runtime.rs	fn start	✗	4
 src-tauri/src/lan_control/runtime.rs	fn status	✓	1
-src-tauri/src/lan_control/runtime.rs	fn status	✗	1
+src-tauri/src/lan_control/runtime.rs	fn status	✗	2
 src-tauri/src/lan_control/runtime.rs	fn still_bound	✓	2
 src-tauri/src/lan_control/runtime.rs	fn still_bound	✗	2
 src-tauri/src/lan_control/runtime.rs	fn stop_current	✓	5
@@ -566,7 +574,8 @@ src-tauri/src/lan_control/server.rs	fn lead_timeout_releases_the_fresh_slot	✗	
 src-tauri/src/lan_control/server.rs	fn live_cookie_unlocks_the_popup_page	✓	2
 src-tauri/src/lan_control/server.rs	fn live_cookie_unlocks_the_popup_page	✗	2
 src-tauri/src/lan_control/server.rs	fn login_cookie	✗	1
-src-tauri/src/lan_control/server.rs	fn logout_revokes_the_session	✗	1
+src-tauri/src/lan_control/server.rs	fn logout_revokes_the_session	✓	1
+src-tauri/src/lan_control/server.rs	fn logout_revokes_the_session	✗	3
 src-tauri/src/lan_control/server.rs	fn method_not_allowed	✓	2
 src-tauri/src/lan_control/server.rs	fn method_not_allowed	✗	3
 src-tauri/src/lan_control/server.rs	fn missing_peer_info_is_not_a_free_pass	✓	1
@@ -584,6 +593,7 @@ src-tauri/src/lan_control/server.rs	fn req	✓	1
 src-tauri/src/lan_control/server.rs	fn req	✗	1
 src-tauri/src/lan_control/server.rs	fn request_id_ok	✓	1
 src-tauri/src/lan_control/server.rs	fn request_id_ok	✗	1
+src-tauri/src/lan_control/server.rs	fn reset_access_code_revokes_live_sessions	✓	1
 src-tauri/src/lan_control/server.rs	fn response_headers	✗	1
 src-tauri/src/lan_control/server.rs	fn router	✓	2
 src-tauri/src/lan_control/server.rs	fn run_admitted	✓	2
@@ -1386,4 +1396,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2563
+# FLOOR	✗+✓ 总数下界	2582

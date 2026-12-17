@@ -346,6 +346,36 @@ impl Supervisor {
         self.inner.peek()
     }
 
+    /// 判据：访问码的读取与重置必须经本层的这两枚方法，✗ 不得把 `Runtime::auth` 的句柄
+    ///   放宽成对外 API（`Supervisor::auth` 那枚测试面不是生产出口）。
+    /// ✓ 锁序同 `Inner::peek`：`LAN_RUNTIME` 临界区里只克隆句柄，出临界区才摸 `LAN_AUTH`
+    ///   （成对持有即新边，判据见 `state.rs` 第二节「`LAN_RUNTIME` → 其余 LAN 锁 = 不存在」）。
+    /// ⚠ 服务未起（认证器缺失）⇒ 返回空串：沿用 `AuthManager::access_code` 的「空 = 无码」
+    ///   口径，✗ 不得为「无码」新增错误码——设置页在关闭态也要渲染这个事实。
+    /// 位置：`AuthManager::{access_code, rotate_access_code}` 在生产编译图的唯一消费点。
+    pub fn access_code(&self) -> String {
+        self.auth_handle()
+            .map_or_else(String::new, |auth| lock_unpoisoned(&auth).access_code())
+    }
+
+    /// 判据：重置 = 换发新码并撤销全部会话，两步在同一动作内完成，唯一实现点是
+    ///   `AuthManager::rotate_access_code`（失败腿「随机源发不出新码则既有会话一律不动」
+    ///   也在那一函数里），✗ 不得在本层再写一枚 `revoke_all`——同一判据两处各写必改一半。
+    /// 依据：重置的动机是踢掉已连着的设备；只换码不撤会话，旧 Cookie 在 TTL 内仍可控制本机，
+    ///   重置就退化成只影响新登录的弱操作。
+    /// ⚠ 空串 = 未起或随机源失败（口径见 `Supervisor::access_code`），由调用方分流。
+    pub fn rotate_access_code(&self) -> String {
+        self.auth_handle().map_or_else(String::new, |auth| {
+            lock_unpoisoned(&auth).rotate_access_code()
+        })
+    }
+
+    /// 判据：访问码两条腿与测试面 `Supervisor::auth` 共用的认证器句柄克隆——唯一实现点
+    ///   （`LAN_RUNTIME` 锁内只克隆 `Arc`，摸 `LAN_AUTH` 一律在出锁之后）。
+    fn auth_handle(&self) -> Option<Arc<Mutex<AuthManager>>> {
+        lock_unpoisoned(&self.inner.runtime).auth.clone()
+    }
+
     /// 判据：开机恢复 = 投一次 `apply` 并**不等回执**——装配腿跑在主线程的 `setup` 里，
     ///   绑定要先枚举网卡（无超时的 Win32 调用），等它就是纪律 6 禁的那类同步重活。
     /// ✓ 结果只落一行标准级日志，✗ 不得在这里补一次状态广播：`apply` 的成功与失败两支
@@ -388,10 +418,11 @@ impl Supervisor {
     }
 
     /// 测试可见面：本代际的认证器句柄（关停前先取走，之后状态位已清空）。
-    /// ⚠ 只有测试读它：生产侧的访问码走 `LanStatus` 之外的命令通道，✗ 不得把它当对外 API 用。
+    /// ⚠ 只有测试读它：生产侧的访问码走 `Supervisor::{access_code, rotate_access_code}`，
+    ///   ✗ 不得把它当对外 API 用。
     #[cfg(test)]
     pub fn auth(&self) -> Option<Arc<Mutex<AuthManager>>> {
-        lock_unpoisoned(&self.inner.runtime).auth.clone()
+        self.auth_handle()
     }
 
     /// 判据：投递 + 等回执的唯一实现点（三条动作腿共用同一档超时与失败归一）。
