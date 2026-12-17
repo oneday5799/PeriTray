@@ -68,6 +68,10 @@
   `hover-repro` 等家族；**总数以 `ls tools/local/*.py tools/local/*.mjs | wc -l` 为准，不在文档写死**）
   + 归档与活体两类 `verify-*.mjs`（见上表）。✗ **全是本机口径**（写死 DPI 125%、任务栏 2560 宽、具体设备名）
   ⇒ 换机器必须重跑并复核期望值。见 `local/README.md`。
+- `local/verify-lan-routes.mjs` —— 局域网控制的十一类路由断言（`node:http` 真请求打真服务）。
+  **需要** `PM_DEV_CDP_PORT=1` 起的 dev 实例（现取地址与访问码）；`--selftest` 一支不需要实例。
+- `local/verify-lan-page.py` —— LAN 页面在真浏览器里的四项 DOM 断言（自己起 Edge 调试端口，
+  按类名 + PID 认领窗口）。**需要**已开启的局域网控制服务；`--selftest` 喂假 CDP 响应，不需要服务。
 - `skills/peri-tray-release.md` —— 发版 playbook。
 
 ## 六、命名约定
