@@ -135,6 +135,36 @@
   background: var(--control-bg-hover);
 }
 
+/* ── 远程会话退出入口 ─────────────────────────────────── */
+/* ✓ 判据：默认不显示，显隐由 popup-lan.js 切 `.show`；✗ 不得改走 `body[data-runtime="lan"]`
+ *   的属性选择器点亮——同一文档里的状态条已经用「JS 切类名」这一套，两处两套口径必漂。
+ * 依据：本节点的显隐条件是「处于局域网运行时」，与状态条的连接态同属脚本掌握的运行时状态；
+ *   纯样式选择器拿不到它，且磁盘上的 popup.html 永不含 `data-runtime`（由服务端注入）。
+ * 位置：宿主节点在 popup.html，点亮与点击腿在 popup-lan.js 的宿主节点段。 */
+.lan-logout {
+  display: none;
+  align-self: flex-end;
+  height: 28px;
+  margin: 6px 12px 0 0;
+  padding: 0 10px;
+  border: 1px solid var(--field-border);
+  border-radius: 4px;
+  background: var(--control-bg);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.lan-logout.show {
+  display: inline-block;
+}
+
+.lan-logout:hover {
+  background: var(--control-bg-hover);
+}
+
 /* ── 断线只读态 ─────────────────────────────────────── */
 /* ✓ 判据：断线期间只让这两类按钮不可点。
  * ✗ 不得扩成整页 `pointer-events: none`——音量滑块在局域网下仍然可用。
@@ -193,6 +223,10 @@
   .lan-menu-btn:hover {
     background: transparent;
     color: var(--icon-color);
+  }
+
+  .lan-logout:hover {
+    background: var(--control-bg);
   }
 }
 

@@ -35,6 +35,9 @@ document.getElementById("btn-refresh").addEventListener("click", async () => {
 });
 
 document.getElementById("btn-settings").addEventListener("click", async () => {
+  // ✓ 判据：设置窗口是主机专属入口，局域网侧提示并早退，✗ 不得让主机静默弹一个没人看的窗口。
+  // 依据：`open_settings` 不在远程命令白名单里，远端发出去只会拿到一条拒绝。
+  if (window.isLanRuntime()) { window.showLanHostOnlyToast(); return; }
   const invoke = getInvoke();
   if (invoke) {
     try { await invoke("open_settings"); } catch (e) { console.error(e); }

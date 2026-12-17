@@ -41,8 +41,10 @@
          显示与只读态由 popup-lan.js 按传输层状态切类名，本机窗口永不触发 -->
     <div class="lan-status-bar" id="lan-status-bar" role="status">
       <span id="lan-status-text" data-i18n="popup.lan.offline">与主机的连接已断开</span>
-      <button type="button" id="lan-reconnect" data-i18n="lan.submit">连接</button>
+      <button type="button" id="lan-reconnect" data-i18n="popup.lan.reconnect">重连</button>
     </div>
+    <!-- 远程会话退出入口：撤销本机在主机上的会话授权；默认隐藏，局域网态由 popup-lan.js 点亮 -->
+    <button type="button" class="lan-logout" id="lan-logout" data-i18n="popup.lan.logout">退出远程会话</button>
 
     <!-- 标签视口（WinUI NavigationView 内容区） -->
     <div class="tab-viewport">

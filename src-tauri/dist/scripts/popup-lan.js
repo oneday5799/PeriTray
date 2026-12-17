@@ -1,8 +1,9 @@
 /* popup-lan.js — popup 页的局域网连接状态条与断线只读态：把传输层的连接状态落成界面
  * 加载序 4/7（common.js → 本文件 → popup-audio.js → popup-devices.js → popup.js）
  * 提供：window.appendLanMenuButton(card, openFn)（卡片右侧菜单按钮的唯一挂载点）
- * 依赖：lan-transport.js 的 window.isLanRuntime / lanSetStateListener / lanReconnect，
- *       common.js 的 hideAllContextMenus，i18n.js 的 t()（换文案要过语言包，✗ 不得内联中文）*/
+ *       window.showLanHostOnlyToast()（主机专属入口提示的唯一包装点）
+ * 依赖：lan-transport.js 的 window.isLanRuntime / lanSetStateListener / lanReconnect / lanLogout，
+ *       common.js 的 hideAllContextMenus / showToast，i18n.js 的 t()（换文案要过语言包，✗ 不得内联中文）*/
 
 // ── 卡片菜单按钮（唯一实现点）─────────────────────────────
 // ✓ 判据：菜单图标逐个 createElementNS 组装，✗ 不拼 innerHTML。
@@ -77,6 +78,18 @@ window.appendLanMenuButton = function (card, openFn) {
   return btn;
 };
 
+// ── 主机专属入口的提示 ────────────────────────────────────
+// ✓ 判据：主机专属入口被点时「提示 + 不发命令」，提示文案的唯一包装点就是本函数；
+//   ✗ 调用点各写一句 showToast ⇒ 一句文案漂成三份。
+// 依据：设置窗口、系统蓝牙设置的两条腿、空间音效的 `ms-settings:` 回退都在远端命令白名单外，
+//   发出去只拿到一条拒绝，而用户看到的是「按了没反应」。
+// 位置：必须与 appendLanMenuButton 同处**顶层**——下面那段 IIFE 在本机运行时整段早退，
+//   写在里面的话漏判的调用点拿到的是 undefined，直接抛错。
+// ⚠ 本函数不判运行时：调用点拦命令时本来就要判一次，这里只负责呈现。
+window.showLanHostOnlyToast = function () {
+  showToast(t("popup.lan.host-only"));
+};
+
 (() => {
   // ✓ 判据：本机 webview 里本文件一行都不执行——状态条是局域网侧的产物，
   //   原生窗口掉线由进程自己负责，不存在「远端页面连不上主机」这档。
@@ -85,15 +98,16 @@ window.appendLanMenuButton = function (card, openFn) {
   if (!window.isLanRuntime || !window.isLanRuntime()) return;
 
   // ── 宿主节点 ────────────────────────────────────────────
-  // ✓ 判据：状态条三枚节点由 popup.html 静态给出，本文件只取不建。
+  // ✓ 判据：状态条与退出入口的宿主节点由 popup.html 静态给出，本文件只取不建。
   // 依据：lan.css 的 `.lan-status-bar` / `.show` / `--offline` / `.lan-status-bar button` 四族规则
-  //   已在 lan.css 备好，宿主就是这一支节点；结构挪进脚本会让样式与结构分两处。
+  //   与 `.lan-logout` 一族都已在 lan.css 备好，宿主就是这些节点；结构挪进脚本会让样式与结构分两处。
   // ⚠ id 不复用登录页的 lan-form / lan-code / lan-submit / lan-error——两页不共用文档，
   //   但同名会让按 id 定位的验收脚本串页。
   const bar = document.getElementById("lan-status-bar");
   const label = document.getElementById("lan-status-text");
   const retry = document.getElementById("lan-reconnect");
-  if (!bar || !label || !retry) {
+  const logout = document.getElementById("lan-logout");
+  if (!bar || !label || !retry || !logout) {
     console.error("[lan] status bar nodes missing in popup.html");
     return;
   }
@@ -140,6 +154,14 @@ window.appendLanMenuButton = function (card, openFn) {
   // ✓ 判据：重连走传输层的入口，✗ 不得 `location.reload()`——文档本身由主机下发，
   //   主机没起来时刷新会把页面换成浏览器的错误页，连状态条都不剩。
   retry.addEventListener("click", () => window.lanReconnect());
+
+  // ✓ 判据：退出入口与状态条**平级**、进入局域网态即点亮，✗ 不得塞进状态条里。
+  // 依据：状态条只在版本不符 / 掉线两态 `.show`，健康会话中它是隐藏的 ⇒ 挂在里面等于
+  //   「连着的时候退不出去」；撤销会话是会话级动作，放进逐张卡片的菜单要逐处重判只读态。
+  // ⚠ 单击即退、不加确认框：`lanLogout()` 只做 DELETE 会话 + 回登录页，代价是重输一次访问码，
+  //   而本仓没有可复用的确认原语，为它新造一套对话框不划算。
+  logout.classList.add("show");
+  logout.addEventListener("click", () => window.lanLogout());
 
   // 登记即回灌当前状态（判据见 lan-transport.js 的 lanSetStateListener）。
   window.lanSetStateListener(render);

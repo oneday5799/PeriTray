@@ -56,22 +56,61 @@ registerContextMenu({ get menu() { return activeAudioMenu; }, set menu(v) { acti
 
 // ── 音量滑块工具（本页专属，自 common.js 迁入） ──────────────
 
-// 节流：首次立即执行，后续在 delay 窗口内合并且窗口末补发最后一次
+// 节流 + 在途串行：首次立即执行，窗口内的后续调用合并成窗口末的一次补发。
+// ✓ 判据：同一目标的上一笔没落地前 ✗ 不得发出下一笔；这期间攒下的**最新**参数是唯一的
+//   待发末值，上一笔落地后补发 ⇒ 旧值不得在新值之后落地。
+// 依据：滑块每帧派发一次 input，而一次音量写入是一次网络往返（局域网侧走 HTTP，
+//   耗时可远超 100/150ms 的窗口）；两支并发请求到达后端的先后序无人保证，
+//   慢的那支若是旧值就会把新值盖回去——滑条停稳、系统音量却停在半路。
+// ⚠ 返回非 thenable 的 fn 走不到在途分支 ⇒ 与纯定时器节流逐帧等价，同步调用点行为零变化。
+// 位置：本函数是本文件节流与在途序的唯一实现点，✗ 音量侧不再另立第二张在途登记表。
 function throttle(fn, delay) {
   let lastCall = 0;
   let timer = null;
-  return function(...args) {
-    const now = Date.now();
-    if (now - lastCall >= delay) {
-      lastCall = now;
-      fn.apply(this, args);
+  let inFlight = false;
+  let pending = null;
+
+  const onSettled = () => {
+    inFlight = false;
+    if (!pending || timer) return;
+    const wait = delay - (Date.now() - lastCall);
+    if (wait > 0) {
+      timer = setTimeout(flush, wait);
     } else {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        lastCall = Date.now();
-        fn.apply(this, args);
-      }, delay - (now - lastCall));
+      flush();
     }
+  };
+
+  const invoke = (args) => {
+    lastCall = Date.now();
+    const ret = fn.apply(null, args);
+    if (ret && typeof ret.then === "function") {
+      inFlight = true;
+      // ✓ 判据：成功与失败都要放行闸门。
+      // 依据：只挂 then 会让一次失败的请求把闸门永久悬住 ⇒ 之后再也发不出音量写入。
+      ret.then(onSettled, onSettled);
+    } else {
+      onSettled();
+    }
+  };
+
+  function flush() {
+    timer = null;
+    // 在途未落地：补发交给 onSettled，✗ 不得在这里另排一支定时器绕过串行。
+    if (inFlight || !pending) return;
+    const args = pending;
+    pending = null;
+    invoke(args);
+  }
+
+  return function (...args) {
+    if (Date.now() - lastCall >= delay && !inFlight && !timer && !pending) {
+      invoke(args);
+      return;
+    }
+    pending = args;
+    // 补发点仍锚在「上一笔发出 + delay」，✗ 不得改成从本次调用起算（会把窗口拉长）。
+    if (!timer) timer = setTimeout(flush, Math.max(0, delay - (Date.now() - lastCall)));
   };
 }
 
@@ -82,9 +121,16 @@ function updateSliderGradient(slider) {
   slider.style.setProperty("--track-color", `linear-gradient(to right, #0078d7 0%, #0078d7 ${percentage}%, var(--slider-track, #e0e0e0) ${percentage}%, var(--slider-track, #e0e0e0) 100%)`);
 }
 
-document.addEventListener("mouseup", () => {
+// 拖动态的文档级兜底：手指/鼠标在滑块外面抬起时，节点自身收不到结束事件。
+// ✓ 判据：兜底腿与节点腿同用 pointer 事件，✗ 不得只留 `mouseup`。
+// 依据：触摸抬手派发的是 `pointerup`，`mouseup` 只是兼容事件——浏览器把触摸手势判给
+//   滚动时根本不补发它；漏一条就会让 `_isDragging` 永久停在 true（回写守卫从此长开）。
+//   `pointercancel` 是同一缺口的另一条腿：手势被系统接管时既无 pointerup 也无 mouseup。
+function clearAllSliderDrag() {
   document.querySelectorAll('input[type="range"]').forEach(s => { s._isDragging = false; });
-});
+}
+document.addEventListener("pointerup", clearAllSliderDrag);
+document.addEventListener("pointercancel", clearAllSliderDrag);
 
 function updateSessionCard(session) {
   const cards = document.querySelectorAll(".card.session");
@@ -185,7 +231,13 @@ function applyAudioDeviceChange(device) {
 }
 
 function updateSliderValue(slider, volume) {
-  if (slider && document.activeElement !== slider) {
+  // ✓ 判据：拖动中的滑块不得回写 value。
+  // 依据：拖动途中 `volume-changed` 与整卡刷新腿都会到达，回写会把拇指底下的当前值盖成
+  //   上一次往返的旧值。`activeElement` 那道守卫在触摸下不可靠（range 是否聚焦随浏览器而定），
+  //   所以必须叠加 `_isDragging`。
+  // 位置：本函数是四条回写腿（volume-changed / 设备卡 / 会话卡 / 整卡重建）唯一的共用写点，
+  //   判据只落一次，✗ 调用点不再各判一遍。
+  if (slider && !slider._isDragging && document.activeElement !== slider) {
     slider.value = fineAdjustEnabled ? Math.round(volume * 1000) / 10 : Math.round(volume * 100);
     updateSliderGradient(slider);
   }
@@ -267,19 +319,45 @@ function createSliderTooltip(slider) {
     if (!slider._isDragging) hideTooltip();
   });
 
-  slider.addEventListener("mousedown", () => {
-    slider._isDragging = true;
-    showTooltip();
-  });
-
-  slider.addEventListener("mouseup", () => {
+  // ✓ 判据：拖动态由 pointer 事件驱动（`pointerdown` 起、`pointerup`/`pointercancel`/
+  //   `lostpointercapture` 落），✗ 不得只绑 mouse 腿。
+  // 依据：触摸拖动中途不保证有 mouse 兼容事件，`_isDragging` 会停在 true，
+  //   于是 `updateSliderValue` 的回写守卫长开、界面再也跟不上后端。
+  const endDrag = (e) => {
     slider._isDragging = false;
-    if (slider.matches(":hover")) {
+    // ⚠ 触摸没有真正的悬停：抬起后 `:hover` 常仍为真（粘滞悬停），沿用鼠标那条判定会把
+    //   tooltip 永久留在屏幕上。非 mouse 的 pointerType 一律按「已离开」处理。
+    if (e && e.pointerType && e.pointerType !== "mouse") {
+      hideTooltip();
+    } else if (slider.matches(":hover")) {
       showTooltip();
     } else {
       hideTooltip();
     }
+  };
+
+  slider.addEventListener("pointerdown", (e) => {
+    slider._isDragging = true;
+    // 捕获后 pointerup/pointercancel 恒派发到本节点：拇指滑出滑条宽度也不会丢结束事件。
+    // ⚠ 捕获失败（指针已失效）不影响拖动本身，输入值仍由 input 事件驱动 ⇒ 忽略返回值。
+    if (slider.setPointerCapture) {
+      try { slider.setPointerCapture(e.pointerId); } catch (_) {}
+    }
+    showTooltip();
   });
+
+  slider.addEventListener("pointerup", endDrag);
+
+  // 手势被系统接管（滚动/长按菜单）：没有末值可发，直接收摊。
+  slider.addEventListener("pointercancel", () => {
+    slider._isDragging = false;
+    hideTooltip();
+  });
+
+  // ✓ 判据：`lostpointercapture` 也必须复位拖动态。
+  // 依据：捕获可能因元素被移除或指针异常消失而释放，此时不会有 `pointerup`；
+  //   漏一条 = 复用的卡片带着脏 `_isDragging` 进入下一轮。
+  slider.addEventListener("lostpointercapture", () => { slider._isDragging = false; });
 
   slider.addEventListener("blur", () => {
     slider._isDragging = false;
@@ -351,14 +429,22 @@ async function showAudioContextMenu(x, y, device) {
   });
   menu.appendChild(hideItem);
 
-  const shortcutItem = document.createElement("div");
-  shortcutItem.className = "context-menu-item";
-  shortcutItem.textContent = t("popup.volume.shortcut");
-  shortcutItem.addEventListener("click", () => {
-    hideAllContextMenus();
-    showDeviceShortcutDialog(device);
-  });
-  menu.appendChild(shortcutItem);
+  // ✓ 判据：快捷键项在局域网运行时**整项不构造**，✗ 不是「构造出来再提示」。
+  // 依据：录制依赖主机的全局热键钩子与 `shortcut-recorded` 事件，而 `set_device_shortcut`
+  //   不在远程命令白名单里（远端点它必然 403）；远程录制要把按键回传网页，这份复杂度换不到收益。
+  // 连带：局域网页面永不构造 `bindShortcutRecorder` ⇒ 不登记 `shortcut-recorded` 监听，
+  //   与传输层「不转发该事件」的白名单自洽。
+  // 位置：运行时判据的唯一实现点在 lan-transport.js 的 window.isLanRuntime，这里只问一次。
+  if (!window.isLanRuntime()) {
+    const shortcutItem = document.createElement("div");
+    shortcutItem.className = "context-menu-item";
+    shortcutItem.textContent = t("popup.volume.shortcut");
+    shortcutItem.addEventListener("click", () => {
+      hideAllContextMenus();
+      showDeviceShortcutDialog(device);
+    });
+    menu.appendChild(shortcutItem);
+  }
 
   // 空间音效（实验性，设置页开关控制）：查询当前格式后追加子菜单；接口不可用时降级为系统设置入口
   if (spatialSoundEnabled) {
@@ -372,6 +458,9 @@ async function showAudioContextMenu(x, y, device) {
       fallbackItem.textContent = t("popup.volume.spatial-system");
       fallbackItem.addEventListener("click", () => {
         hideAllContextMenus();
+        // ✓ 判据：`open_url("ms-settings:...")` 打开的是主机自己的设置页 ⇒ 局域网侧只提示、
+        //   ✗ 不发命令（远端发出去也只会 403，且弹的是无人看见的窗口）。
+        if (window.isLanRuntime()) { window.showLanHostOnlyToast(); return; }
         const isDefault = audioDevices.find(d => d.id === device.id)?.is_default;
         const url = isDefault ? "ms-settings:sound-defaultoutputproperties" : "ms-settings:sound-devices";
         invoke("open_url", { url }).catch(() => {});
@@ -654,7 +743,9 @@ function createAudioDeviceCard(device) {
       dev.is_muted = false;
       // 保序锚点：解除静音落地后再补发最终值，规避静音锁开启时后端"只许降"钳制竞态
       setDeviceMute(dev.id, false).then(() => {
-        setDeviceVolume(dev.id, value);
+        // ✓ 判据：补发的那一笔同样走节流包装，✗ 不得直调 `setDeviceVolume` 绕开在途串行。
+        // 依据：绕开后它与拖动攒下的写入并发到达后端，「旧值不得在新值之后落地」当场破功。
+        throttledSetDeviceVolume(dev.id, value);
       });
     }
     updateMuteButton(muteBtn, dev.is_muted, dev.volume, dev.permanentMute);

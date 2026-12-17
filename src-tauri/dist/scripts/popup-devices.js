@@ -362,6 +362,10 @@ function buildActionsEl(card) {
     const isConnect = connectBtn.dataset.action === "connect";
 
     if (useSystemBt) {
+      // ✓ 判据：系统蓝牙设置是主机专属入口，局域网侧提示并早退，✗ 不得只留一条被 catch 的拒绝。
+      // 依据：`open_bt_settings` 打开的是主机自己的设置页，不在远程命令白名单里；
+      //   本文件与失败 toast 的 onClick 腿各有一条入口，只挡一处另一条照样把窗口弹出来。
+      if (window.isLanRuntime()) { window.showLanHostOnlyToast(); return; }
       try {
         await invoke("open_bt_settings");
       } catch (err) {
@@ -486,7 +490,14 @@ function buildActionsEl(card) {
     if (!statusChanged) {
       showToast(
         isConnect ? t("popup.device.connect-failed-tip") : t("popup.device.disconnect-failed-tip"),
-        invoke ? () => invoke("open_bt_settings") : null
+        // ✓ 判据：这条重试腿与连接按钮里的 `use_system_bt` 分支是同一入口的两条腿，
+        //   局域网侧同样只提示不发命令——✗ 只挡连接按钮会在失败路径上把主机的设置页弹出来。
+        invoke
+          ? () => {
+              if (window.isLanRuntime()) { window.showLanHostOnlyToast(); return; }
+              invoke("open_bt_settings");
+            }
+          : null
       );
     }
   });
