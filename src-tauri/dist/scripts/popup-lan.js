@@ -4,7 +4,7 @@
  * 依赖：lan-transport.js 的 window.isLanRuntime / lanSetStateListener / lanReconnect，
  *       common.js 的 hideAllContextMenus，i18n.js 的 t()（换文案要过语言包，✗ 不得内联中文）*/
 
-// ── 卡片菜单按钮（唯一实现点）───────────────────────────
+// ── 卡片菜单按钮（唯一实现点）─────────────────────────────
 // ✓ 判据：菜单图标逐个 createElementNS 组装，✗ 不拼 innerHTML。
 // 依据：局域网响应的 CSP 是 `script-src 'self'`，且 innerHTML 会把字符串当结构解析
 //   （同 common.js 的 createChevronIcon，它是纯 createElementNS 形态；createCheckIcon 仍拼了
@@ -58,17 +58,13 @@ window.appendLanMenuButton = function (card, openFn) {
   btn.setAttribute("aria-haspopup", "menu");
   btn.appendChild(makeDotsIcon());
 
-  // ✓ 判据：pointerdown / pointerup / click 三条冒泡一律截断。
-  // 依据：音频卡的 selectDevice 挂在 card 的 click 上、设备名点击（设为默认）挂在同一棵子树，
-  //   document 级 click 又绑着 hideAllContextMenus ⇒ 漏任一条就是「开菜单的同时切了选中项」
-  //   或「菜单刚开就被关掉」。
-  const stop = (e) => e.stopPropagation();
-  btn.addEventListener("pointerdown", stop);
-  btn.addEventListener("pointerup", stop);
+  // ✓ 判据：按钮自身的 click 必须截断冒泡。
+  // 依据：祖先链上有两条真实消费者——音频卡 card 的 click 绑 selectDevice、document 的 click 绑
+  //   hideAllContextMenus ⇒ 漏一条就是「开菜单的同时切了选中设备」或「菜单刚开就被关掉」。
+  // ⚠ 音频卡那条靠 `e.target.tagName !== "BUTTON"` 放行控件，而按钮里的 SVG 图标才是 event target
+  //   （tagName = "svg"），那道守卫拦不住 ⇒ 只能在这里截断。
   btn.addEventListener("click", (e) => {
     e.stopPropagation();
-    // preventDefault 兜住浏览器把点击当默认激活的动作；承重的是上面那两句。
-    e.preventDefault();
     openAnchoredMenu(btn, openFn);
   });
 

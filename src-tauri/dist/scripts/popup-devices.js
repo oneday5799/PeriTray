@@ -577,9 +577,6 @@ function updateDeviceCard(card, dev) {
     fillStatusRow(card.querySelector(".card-tags"), dev);
   }
   syncActionsEl(card);
-  // ✓ 判据：刷新腿同样挂一次按钮（幂等，已存在不重建）。
-  // 依据：syncActionsEl 在无按钮分支里会 remove 整个 .card-actions，只靠建卡那一次会让复用卡丢入口。
-  window.appendLanMenuButton(card, (x, y) => showContextMenu(x, y, card._dev));
 }
 
 // ── 设备列表渲染（分组 section 与组内卡片两级对账）──────
