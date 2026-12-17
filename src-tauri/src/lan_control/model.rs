@@ -118,6 +118,9 @@ pub fn error_key(code: &str) -> &'static str {
         "interface-gone" => "error.lan.interface-gone",
         "interface-enum-failed" => "error.lan.interface-enum-failed",
         "listener-ended" => "error.lan.listener-ended",
+        // ✓ 判据：`actor-gone` 档的文案必须落在「需重启应用」口径——消费任务已死后通道恒不可投递，
+        //   此后任何一次 `set_lan_control_options` 只得 `shutting-down`，✗ 不得承诺界面可自助恢复
+        //   （`listener-ended` 一档 actor 仍在，重新开启确实有效，两档不可共用一套措辞）。
         "actor-gone" => "error.lan.actor-gone",
         "rate-limited" => "error.lan.rate-limited",
         "busy" => "error.lan.busy",

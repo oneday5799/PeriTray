@@ -372,7 +372,7 @@
   "error.lan.interface-gone": "The selected network adapter is unavailable; the service stopped",
   "error.lan.interface-enum-failed": "Unable to read the network adapter list",
   "error.lan.listener-ended": "The LAN service stopped on its own; turn it back on",
-  "error.lan.actor-gone": "The LAN service ended unexpectedly; turn it back on",
+  "error.lan.actor-gone": "The LAN service ended unexpectedly; restart the app to recover",
   "error.lan.rate-limited": "Too many attempts; try again later",
   "error.lan.busy": "The previous action is still running; please wait",
   "error.lan.queue-full": "Too many connected devices; try again later",

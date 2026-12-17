@@ -422,6 +422,8 @@ src-tauri/src/lan_control/model.rs	fn canonical_code	✓	1
 src-tauri/src/lan_control/model.rs	fn empty_args	✓	2
 src-tauri/src/lan_control/model.rs	fn empty_args	✗	2
 src-tauri/src/lan_control/model.rs	fn empty_args impl	✗	1
+src-tauri/src/lan_control/model.rs	fn error_key	✓	1
+src-tauri/src/lan_control/model.rs	fn error_key	✗	1
 src-tauri/src/lan_control/model.rs	fn from_config	✓	4
 src-tauri/src/lan_control/model.rs	fn from_config	✗	4
 src-tauri/src/lan_control/model.rs	fn new	✓	1
@@ -1426,4 +1428,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2657
+# FLOOR	✗+✓ 总数下界	2659
