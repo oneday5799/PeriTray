@@ -305,6 +305,23 @@ impl EventBus {
         }
     }
 
+    /// 判据：整排摘行而**不关总线**——重置访问码要的是「在连的流立刻断、服务还继续接新订阅」，
+    ///   ✗ 不得复用 `shutdown`：那会置位总线级 `closed`，此后 `subscribe` 恒回
+    ///   `SubReject::Closed`、`publish` 直接返回 ⇒ 服务名义上还在跑，事件通道却永久哑了。
+    /// 依据：`closed` 只落在各行自己的 `Slot` 上，与 `subscribe` 顶掉旧行、`close_session`
+    ///   摘单行是同一枚收尾原语（旧流下一轮 poll 见 `Ready(None)`，✗ 不靠「队列空了」隐式收尾）。
+    /// 位置：本方法是「换码但服务照跑」这一档的整排摘行原语，生产侧唯一入口是
+    ///   `Supervisor::rotate_access_code` 的成功腿；发送端在锁区之外析构的判据同 `shutdown`。
+    pub fn close_all_sessions(&self) {
+        let drained: HashMap<String, Subscription> = {
+            let mut table = lock_unpoisoned(&self.shared.table);
+            std::mem::take(&mut *table)
+        };
+        for (_, sub) in drained {
+            sub.slot.closed.store(true, Ordering::Release);
+        }
+    }
+
     /// 判据：当前占用的 SSE 名额数（运行期用它填 `LanStatus::client_count`）。
     pub fn subscriber_count(&self) -> usize {
         lock_unpoisoned(&self.shared.table).len()
@@ -398,9 +415,12 @@ impl Subscriber {
 ///   而 `Cargo.toml` 的 `tokio-stream` 依赖行已声明它。
 /// ✓ 帧序固定为 hello → resync（若标志已置）→ 数据帧：溢出时通道是满的，resync 只能走
 ///   带外标志那一路，先出控制帧才谈得上「让客户端知道要重拉」。
-/// ✓ 全局口径：除 `session_logout` 当场摘行外，撤销（`AuthManager::revoke` / `revoke_all`）与
-///   到期都靠「每轮 poll 复核会话 + 心跳唤醒」收尾——空闲长连接最迟在一个心跳期内归还名额，
-///   数值只取 `Limits::SSE_KEEPALIVE_MS`（✗ 不得在此写第二份秒数）。
+/// ✓ 全局口径：靠「每轮 poll 复核会话 + 心跳唤醒」收尾的只有**不碰订阅表**的那几条腿
+///   （`AuthManager::revoke` 单条撤销与到期）；显式摘行的入口今天有三处——`session_logout`
+///   走 `close_session`、重置访问码走 `close_all_sessions`、关停走 `shutdown`，三处的判据各自
+///   写在实现点，✗ 不得在本类型上复述。
+/// 依据：空闲长连接靠复核收尾时最迟在一个心跳期内归还名额，数值只取
+///   `Limits::SSE_KEEPALIVE_MS`（✗ 不得在此写第二份秒数）。
 /// 位置：`Sse` 的组装与响应头在 `server::events_stream`，本类型只产帧。
 pub struct SubscriberStream {
     bus: EventBus,
@@ -525,6 +545,13 @@ impl EventBusSlot {
     ///   这正是「服务已停却还在往队列里塞事件」的挡板。
     pub fn clear(&self) {
         *lock_unpoisoned(&self.current) = None;
+    }
+
+    /// 判据：运行期层要「摘掉当前代际的订阅行」时必须经本槽位取总线，✗ 不得在调用方另存
+    ///   一枚 `Arc<EventBus>` 绕开代际归属（口径同 `install` / `clear`）。
+    /// 位置：`EventBus::close_all_sessions` 的生产侧包装；未起服务时 `with` 落空即无动作。
+    pub fn close_all(self: &Arc<Self>) {
+        self.with(|bus| bus.close_all_sessions());
     }
 
     /// 判据：在锁外跑 `f`。

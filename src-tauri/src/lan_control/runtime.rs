@@ -364,17 +364,26 @@ impl Supervisor {
         (!code.is_empty()).then_some(code)
     }
 
-    /// 判据：重置 = 换发新码并撤销全部会话，两步在同一动作内完成，唯一实现点是
-    ///   `AuthManager::rotate_access_code`（失败腿「随机源发不出新码则既有会话一律不动」
-    ///   也在那一函数里），✗ 不得在本层再写一枚 `revoke_all`——同一判据两处各写必改一半。
-    /// 依据：重置的动机是踢掉已连着的设备；只换码不撤会话，旧 Cookie 在 TTL 内仍可控制本机，
-    ///   重置就退化成只影响新登录的弱操作。
+    /// 判据：重置 = 换发新码 + 撤销全部会话 + 摘掉本代际订阅行，三步在同一动作内完成；
+    ///   前两步的唯一实现点是 `AuthManager::rotate_access_code`（失败腿「随机源发不出新码
+    ///   则既有会话一律不动」也在那一函数里），✗ 不得在本层再写一枚 `revoke_all`——同一判据
+    ///   两处各写必改一半。
+    /// 依据：重置的动机是踢掉已连着的设备；只换码不撤会话，旧 Cookie 在 TTL 内仍可控制本机；
+    ///   撤了会话却不摘订阅行，空闲长连接要等到下一次心跳（`SSE_KEEPALIVE_MS`）才发现会话已死，
+    ///   这段时间里状态里的 `client_count` 与「已重置」的读值互相矛盾。
+    /// ✓ 摘行只接在成功腿：失败腿返回空串 ⇒ 总线一律不动（失败路径不留半新半旧的状态）。
+    /// ✓ 锁序仍走「取一枚、出临界区、再取下一枚」：摸 `LAN_AUTH` 的守卫随赋值语句释放，
+    ///   `close_all` 里取 `LAN_EVENT_TABLE` 时不再持有前两把锁（`state.rs` 白名单第二节）。
     /// ✓ 三档口径同 `Supervisor::access_code`（①② 回 `None`、③ 回 `Some` 新码）；
     ///   命令层把 `None` 档投成 `busy` 失败（写命令失败腿不得回 `Ok`，纪律 4）。
     pub fn rotate_access_code(&self) -> Option<String> {
         let auth = self.auth_handle()?;
         let fresh = lock_unpoisoned(&auth).rotate_access_code();
-        (!fresh.is_empty()).then_some(fresh)
+        let code = (!fresh.is_empty()).then_some(fresh);
+        if code.is_some() {
+            self.inner.slot.close_all();
+        }
+        code
     }
 
     /// 判据：访问码两条腿与测试面 `Supervisor::auth` 共用的认证器句柄克隆——唯一实现点
@@ -1489,6 +1498,52 @@ mod tests {
         assert!(
             h.sup.access_code().as_deref() == Some(fresh.as_str()),
             "轮换后读腿必须返回新码"
+        );
+    }
+
+    /// 判据：重置访问码必须**当场**摘掉本代际的订阅行——名额计数与旧流的收尾在函数返回的
+    ///   同一时刻就要成立，✗ 不得等下一次心跳；同时服务必须还活着（新订阅能接入、事件照投），
+    ///   ✗ 不得复用 `shutdown` 把总线置成已关（那会让重置退化成停服）。
+    /// 可证伪（注入实测）：删掉成功腿的 `slot.close_all()` ⇒ 计数与旧流两档转红；把
+    ///   `close_all_sessions` 换成 `shutdown` ⇒ 「重置后仍能订阅」一档转红。
+    #[tokio::test(flavor = "current_thread")]
+    async fn rotate_access_code_detaches_subscribers_at_once() {
+        let h = harness(None);
+        let st = h.sup.apply(enable_opts(free_port())).await.unwrap();
+        assert_eq!(st.phase, LanPhase::Running);
+        let bus = {
+            let mut grabbed = None;
+            h.slot.with(|installed| grabbed = Some(installed.clone()));
+            grabbed.expect("成功启动必须把本代际总线装进槽位")
+        };
+        let first = bus.subscribe("dev-a").expect("首格订阅必须拿到名额");
+        let second = bus.subscribe("dev-b").expect("次格订阅必须拿到名额");
+        assert_eq!(bus.subscriber_count(), 2);
+        // ✓ 重置前的名额读值先钉住：否则「重置后为 0」可以是「从来没订上」
+        assert_eq!(h.sup.status().client_count, 2, "重置前两格都要在状态里可见");
+        let fresh = h
+            .sup
+            .rotate_access_code()
+            .expect("起服且随机源可用 ⇒ 重置必须发得出码");
+        assert!(!fresh.is_empty(), "Some 档不得是空串");
+        assert_eq!(bus.subscriber_count(), 0, "重置返回的同一刻订阅表必须已空");
+        assert_eq!(
+            h.sup.status().client_count,
+            0,
+            "名额必须当场归还，✗ 不得等心跳"
+        );
+        assert!(
+            first.is_closed() && second.is_closed(),
+            "两格旧流都要立即结束，✗ 不得只摘表不收尾"
+        );
+        // 总线级判据：服务没被这次重置关掉，新会话照样订得上、事件照样投
+        let third = bus
+            .subscribe("dev-c")
+            .expect("重置只断旧连接，新订阅必须仍能接入");
+        bus.publish(CONFIG_EVENT, serde_json::Value::Null);
+        assert!(
+            third.try_next().is_some(),
+            "总线级 closed 若被误置，publish 会静默返回"
         );
     }
 

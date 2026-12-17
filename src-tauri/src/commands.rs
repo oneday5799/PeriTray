@@ -1581,7 +1581,7 @@ pub fn get_lan_control_access_code(app: tauri::AppHandle) -> Result<String, LanE
     Ok(sup.access_code().unwrap_or_default())
 }
 
-/// 访问码重置：换发新码并连带撤销全部会话（成对语义的判据在 `Supervisor::rotate_access_code`）。
+/// 访问码重置：换发新码并连带撤销全部会话与订阅（成对语义的判据在 `Supervisor::rotate_access_code`）。
 /// ✓ 异步档位由协议 §6 钉死，而旋转腿在锁内同步完成、没有可 await 的一段 ⇒ 形态取宏的
 ///   `async` 臂 + 同步 fn：Tauri 把命令体投给异步运行时 worker 线程执行
 ///   （`tauri-2.11.5/src/ipc/mod.rs:375` 的 `crate::async_runtime::spawn(async move {`）。
