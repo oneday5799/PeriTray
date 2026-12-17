@@ -385,9 +385,12 @@ impl Subscriber {
 /// 手写的流实现：`Sse` 要的正是 `Stream<Item = Result<Event, E>>`。
 /// ✓ 不引 `futures-util` 作直接依赖：`tokio_stream::Stream` 是 `futures_core::Stream` 的再导出
 ///   （tokio-stream-0.1.19 `src/lib.rs:117`，不在任何 feature 门内），
-///   而 `Cargo.toml:18` 已声明 `tokio-stream`。
+///   而 `Cargo.toml` 的 `tokio-stream` 依赖行已声明它。
 /// ✓ 帧序固定为 hello → resync（若标志已置）→ 数据帧：溢出时通道是满的，resync 只能走
 ///   带外标志那一路，先出控制帧才谈得上「让客户端知道要重拉」。
+/// ✓ 全局口径：除 `session_logout` 当场摘行外，撤销（`AuthManager::revoke` / `revoke_all`）与
+///   到期都靠「每轮 poll 复核会话 + 心跳唤醒」收尾——空闲长连接最迟在一个心跳期内归还名额，
+///   数值只取 `Limits::SSE_KEEPALIVE_MS`（✗ 不得在此写第二份秒数）。
 /// 位置：`Sse` 的组装与响应头在 `server::events_stream`，本类型只产帧。
 pub struct SubscriberStream {
     bus: EventBus,
@@ -987,21 +990,30 @@ mod tests {
         assert!(fresh_sub.try_next().is_none(), "摘槽之后不得再有任何投递");
     }
 
-    /// 判据：**调用点钉死**——监听回调体只做「查退出标志 + 载荷解析 + 按事件名选投递入口」，
-    ///   ✗ 不得回查 `CONFIG`（同线程自死锁，纪律 5/7）、✗ 不得 await / sleep / 起任务 /
-    ///   用一次性监听，✗ 配置事件不得绕过投影入口。
+    /// 判据：**调用点钉死**——监听回调体只做「查退出标志 + 载荷解析 + 按事件名选投递入口」。
+    /// ✗ 不得回查 `CONFIG`：回调跑在 `emit` 的调用线程上，那枚锁不可重入 ⇒ 同线程自死锁。
+    /// ✗ 不得 await / sleep / 起任务 / 用一次性监听。
+    /// ✗ 不得落日志：日志入口会写文件，而 emit 的调用线程多数是本机主线程（纪律 6）。
+    /// ✗ 配置事件不得绕过投影入口。
     /// 依据：`install_listeners` 需要真 `AppHandle`，本机无法在单测里构造 ⇒ 只能钉调用点文本
-    ///   （仓内同手法见 `window_material.rs` 的 SWCA 调用点用例）；切片刻意从函数签名起，
-    ///   使函数自身的文档注释（提到 `config::with_config` 等词）不参与判定。
-    /// 可证伪：在回调里加一句 `crate::config::with_config(...)` 或 `.await` ⇒ 对应断言红。
+    ///   （仓内同手法见 `window_material.rs` 的 SWCA 调用点用例）；切片刻意从函数签名起、到该函数
+    ///   自己的闭括号止——函数文档注释（提到 `config::with_config` 等词）与日后插在它与测试模块
+    ///   之间的其它函数都不参与判定。
+    /// 可证伪（注入实测）：在回调里加一句 `crate::config::with_config(...)`（原注入点）或
+    ///   `crate::process::append_log(...)`（日志档）⇒ 本条转红。
     #[test]
     fn listener_callback_body_stays_bounded() {
         let src = include_str!("events.rs");
         let fn_start = src
             .find("pub fn install_listeners")
             .expect("监听安装入口必须还在");
-        let tests_start = src.find("mod tests").expect("测试模块边界必须还在");
-        let body = &src[fn_start..tests_start];
+        // ✓ 终点是本函数自己的收尾 `}`（顶层项的闭括号独占行首）：以「测试模块边界」收口会把
+        //   日后插在两者之间的函数一并卷进判定。
+        let fn_end = src[fn_start..]
+            .find("\n}")
+            .map(|i| fn_start + i + 2)
+            .expect("监听安装入口必须有闭合括号");
+        let body = &src[fn_start..fn_end];
         assert!(body.contains("if is_exiting()"), "回调必须先查退出标志");
         assert!(
             body.contains("app.listen("),
@@ -1019,6 +1031,10 @@ mod tests {
             "spawn",
             "listen_once",
             "emit(",
+            "append_log",
+            "append_verbose_log",
+            "standard_log",
+            "verbose_log",
         ] {
             assert!(
                 !body.contains(banned),

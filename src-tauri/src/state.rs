@@ -19,7 +19,7 @@
 //! | 1 | `DEVICES_CACHE` → `CONFIG` | `tray.rs::build_tooltip_text` | 两条临界区内都只剩纯内存操作（`format!` / 字段读）。落盘已被 移出配置锁、移出调用线程 |
 //! | 2 | `PERSIST_LOCK` → `LAST_CONFIG_CONTENT` | `config.rs::persist_now` | 只在 `peritray-config` 写线程（或队列满时的同步兜底）上执行，不与 UI 线程争抢 |
 //! | 3 | `BT_LOCK` → `BLE_CONN` | `bluetooth.rs::bt_action` → `bt_ble::ble_connect` / `ble_disconnect` | `BT_LOCK` 是蓝牙操作的串行锁，`BLE_CONN` 是连接表。两条临界区内都只剩纯内存操作（查表/摘表/换表）——持锁的 WinRT 调用与日志 I/O 都已收敛到锁外，见「四」 |
-//! | 4 | `LAN_EVENT_TABLE` → tokio 通道内部锁 | `lan_control/events.rs::EventBus::{publish, close_session, detach}` | `mpsc::Sender` 的 `try_send` 与析构都要摸通道自己的锁，绕不开。临界区内只剩一次**有界**入队（无 IO、无 await、满了立即返回）；反向路径不存在——通道实现里永远不会回调本仓代码 |
+//! | 4 | `LAN_EVENT_TABLE` → tokio 通道内部锁 | `lan_control/events.rs::EventBus::{publish, subscribe, close_session, detach}` | `mpsc::Sender` 的 `try_send` 与析构都要摸通道自己的锁，绕不开。临界区内只剩一次**有界**入队（无 IO、无 await、满了立即返回）；反向路径不存在——通道实现里永远不会回调本仓代码 |
 //!
 //! ## 二、禁止的反向边（一旦出现即构成 AB/BA 死锁条件）
 //!

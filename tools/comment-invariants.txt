@@ -348,13 +348,14 @@ src-tauri/src/lan_control/events.rs	fn detach	✗	1
 src-tauri/src/lan_control/events.rs	fn discard_event	✓	1
 src-tauri/src/lan_control/events.rs	fn discard_event	✗	1
 src-tauri/src/lan_control/events.rs	fn drop	✗	1
-src-tauri/src/lan_control/events.rs	fn event_bus_slot_routes_only_to_the_current_bus	✗	3
+src-tauri/src/lan_control/events.rs	fn event_bus_slot_routes_only_to_the_current_bus	✗	5
 src-tauri/src/lan_control/events.rs	fn install_listeners	✓	1
 src-tauri/src/lan_control/events.rs	fn install_listeners	✗	1
-src-tauri/src/lan_control/events.rs	fn into_stream	✓	3
-src-tauri/src/lan_control/events.rs	fn into_stream	✗	2
+src-tauri/src/lan_control/events.rs	fn into_stream	✓	4
+src-tauri/src/lan_control/events.rs	fn into_stream	✗	3
 src-tauri/src/lan_control/events.rs	fn into_stream impl	✓	1
 src-tauri/src/lan_control/events.rs	fn into_stream impl	✗	2
+src-tauri/src/lan_control/events.rs	fn listener_callback_body_stays_bounded	✓	1
 src-tauri/src/lan_control/events.rs	fn live_session	✓	1
 src-tauri/src/lan_control/events.rs	fn new	✓	2
 src-tauri/src/lan_control/events.rs	fn new	✗	4
@@ -465,6 +466,7 @@ src-tauri/src/lan_control/server.rs	fn deny	✓	1
 src-tauri/src/lan_control/server.rs	fn deny	✗	1
 src-tauri/src/lan_control/server.rs	fn drop	✓	8
 src-tauri/src/lan_control/server.rs	fn drop	✗	5
+src-tauri/src/lan_control/server.rs	fn events_endpoint_requires_session	✗	1
 src-tauri/src/lan_control/server.rs	fn events_req	✗	1
 src-tauri/src/lan_control/server.rs	fn events_stream	✗	1
 src-tauri/src/lan_control/server.rs	fn events_stream_delivers_hello_then_bus_events	✓	1
@@ -1309,4 +1311,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2419
+# FLOOR	✗+✓ 总数下界	2425

@@ -658,7 +658,7 @@ fn request_id_ok(id: &str) -> bool {
 ///   `request_id` / `command` / `args` 三键，请求侧没有任何可与之比对的代际字段；
 ///   能力不符只有 `command-blocked` 一枚（命令名不在清单 = `parse_command` 的兜底臂），落 403。
 ///   ⚠ `unsupported` 不属能力档：它是「未知码归一 + 成功载荷序列化失败」那一枚（`model.rs` 的
-///   `canonical_code`、`dispatch.rs` 的 `to_json` 支），走本表 `_` 档即 500。
+///   `canonical_code`、`dispatch.rs` 的 `ok`（成功载荷支），走本表 `_` 档即 500。
 ///   ✗ 不得为凑齐归属表造一条永不触发的 409 分支。
 fn lan_status(err: &LanError) -> StatusCode {
     match err.code.as_str() {
@@ -1040,7 +1040,8 @@ mod tests {
     use axum::body::to_bytes;
     // 逐帧读事件流必须**消费** Body：`Body::into_data_stream` 返回 `BodyDataStream`，
     // 它 impl `futures_core::Stream`（axum-core-0.5.6 `src/body.rs:76`、`:145`）。
-    // ✓ 取件走 `tokio_stream::StreamExt`（`Cargo.toml:18` 的直接依赖；它再导出同一个
+    // ✓ 取件走 `tokio_stream::StreamExt`（`Cargo.toml` 的 `tokio-stream` 依赖行——直接依赖；
+    //   它再导出同一个
     //   `futures_core::Stream`，tokio-stream-0.1.19 `src/lib.rs:117`，并对 `St: Stream`
     //   做了 blanket impl，同文件 `stream_ext.rs:1213`），✗ 不得为测试新增依赖。
     // ⚠ `axum::body::HttpBody` 是 `http_body::Body` 的再导出（axum-0.8.9 `src/body/mod.rs:4`），
@@ -2616,6 +2617,40 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(ok.status(), StatusCode::OK);
+        assert_eq!(state.bus.subscriber_count(), 1, "放行的一档必须真订阅上");
+    }
+
+    /// 判据：事件流的**来源腿**单独成立——网段外的对端带着合法 Cookie 仍然 403，且被挡下的
+    ///   请求不得占走一格名额；同一枚 Cookie 换到网段内必须放行并真的订阅上。
+    /// 依据：Cookie 合法把会话腿整条排除掉，403 就只能来自 `network::peer_allowed` 那一判；
+    ///   ✗ 不带 Cookie 时来源档与会话档叠在同一支上（门先按来源出 403、否则才落 401），
+    ///   这一维的判据就钉不住。对端取 `10.0.0.5`：夹具绑 `192.168.1.10/24`，它与
+    ///   `off_subnet_peer_is_rejected` 同源同判，确定落在网段外。
+    ///   名额那一判同 `events_endpoint_requires_session`——`Limits::MAX_SSE_TOTAL` 是全服务器
+    ///   共用的稀缺额度，挡在门外却已订阅等于白占。
+    /// 可证伪（注入实测）：在门里为 `EVENTS_PATH` 开旁路 ⇒ 本条转红（实测状态 403 → 200，
+    ///   来源腿不再挡；此时订阅已建立，名额那一判随之不成立）。
+    #[tokio::test]
+    async fn off_subnet_peer_cannot_open_the_event_stream() {
+        let (state, code) = state_with_code().await;
+        let cookie = login_cookie(&state, &code).await;
+        let mut off_subnet = req(EVENTS_PATH, "GET", "10.0.0.5", Body::empty());
+        off_subnet
+            .headers_mut()
+            .insert(header::COOKIE, cookie.parse().unwrap());
+        let resp = router(state.clone()).oneshot(off_subnet).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "网段外必须挡在来源腿");
+        assert_eq!(
+            state.bus.subscriber_count(),
+            0,
+            "被来源挡下的请求不得留订阅行"
+        );
+        // 正向钉：缺这一腿则「事件流恒 403」也能全绿。
+        let passed = router(state.clone())
+            .oneshot(events_req(Some(&cookie), EVENTS_PATH))
+            .await
+            .unwrap();
+        assert_eq!(passed.status(), StatusCode::OK, "同网段同样必须放行");
         assert_eq!(state.bus.subscriber_count(), 1, "放行的一档必须真订阅上");
     }
 
