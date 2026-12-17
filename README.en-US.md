@@ -68,6 +68,11 @@ Built with Tauri v2 (Rust backend + plain HTML/CSS/JS frontend), the UI follows 
   - The position can be dragged and is remembered; the "Taskbar window position" option includes an "Auto" mode that finds a gap between existing taskbar icons and follows within about half a second after apps open or close
   - Switch between the two widgets with one click; devices are managed via "Pin to taskbar / Unpin" in the popup's context menu
 
+- **LAN control** (off by default; enable it on the "General" tab in Settings)
+  - Open a control page in a browser on a phone or tablet in the same network — the same layout as the popup window — to adjust volume, mute and switch devices
+  - Sign in with an access code that you can hide, copy or reset at any time; resetting it disconnects every device that is already signed in
+  - Choose which network adapter serves the page, or let the app pick one for you
+
 - **System tray**
   - Left click opens the main window (device info / volume control tabs)
   - Right-click menu with entry points to every feature
@@ -80,6 +85,8 @@ Built with Tauri v2 (Rust backend + plain HTML/CSS/JS frontend), the UI follows 
 
 - **Update check**
   - Checks GitHub for new versions at startup, with a pre-release switch and a manual check
+
+Security note: LAN control runs over unencrypted HTTP, so other devices on the same network segment may be able to read what is transmitted. Only devices on the same local network (subnet) can reach it, and a correct access code is required. The feature is off by default, the access code is kept in memory only — never written to a file or to the log — and it stops working as soon as the feature is turned off or the app quits. Turn it on only on networks you trust (home or office).
 
 ## Screenshots
 
