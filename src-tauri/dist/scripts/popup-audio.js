@@ -63,10 +63,11 @@ registerContextMenu({ get menu() { return activeAudioMenu; }, set menu(v) { acti
 // 依据：滑块每帧派发一次 input，而一次音量写入是一次网络往返（局域网侧走 HTTP，
 //   耗时可远超 100/150ms 的窗口）；两支并发请求到达后端的先后序无人保证，
 //   慢的那支若是旧值就会把新值盖回去——滑条停稳、系统音量却停在半路。
-// ✓ 判据：`.now(...args)` 是离散动作的具名入口——先等在途那笔 settle、丢弃已攒的待发末值，
-//   再占住同一闸门发出本笔，返回「本笔落地」的 Promise（成败都算落地）。
+// ✓ 判据：`.now(...args)` 是离散动作的具名入口——入口即丢弃已攒的待发末值（连同它排下的定时器），
+//   等在途那笔 settle 后占住同一闸门发出本笔，返回「本笔落地」的 Promise（成败都算落地）。
 // 依据：离散动作按定义就是更新的用户意图，待发末值属于更早的拖动帧；本笔落不完，
-//   紧随其后的读回就会把写前音量当现值画回去。
+//   紧随其后的读回就会把写前音量当现值画回去。等待期间不补发拖动值也是同一条判据——
+//   否则连续拖动能把本笔无限延后。
 // ⚠ 返回非 thenable 的 fn 走不到在途分支 ⇒ 与纯定时器节流逐帧等价，同步调用点行为零变化；
 //   `.now` 在这种 fn 上同样同步落地、返回已完成的 Promise。
 // 位置：本函数是本文件节流与在途序的唯一实现点，✗ 音量侧不再另立第二张在途登记表。
@@ -76,10 +77,13 @@ function throttle(fn, delay) {
   let inFlight = false;
   let pending = null;
   let gate = null;
+  // ⚠ 离散腿（`.now`）的排队计数：非零期间 onSettled 不补发待发末值——否则连续拖动会让
+  //   每一次 settle 都立刻排上下一个音量写入，离散腿永远轮不到发。
+  let nowWaiting = 0;
 
   const onSettled = () => {
     inFlight = false;
-    if (!pending || timer) return;
+    if (nowWaiting || !pending || timer) return;
     const wait = delay - (Date.now() - lastCall);
     if (wait > 0) {
       timer = setTimeout(flush, wait);
@@ -127,10 +131,19 @@ function throttle(fn, delay) {
   };
 
   wrapper.now = (...args) => {
+    // ✓ 判据：丢弃待发末值只在入口做一次，并连它排下的定时器一起撤。
+    // 依据：写在重试腿里会把等待期间新到的拖动帧（比本笔更新的值）一并吞掉；定时器留着
+    //   则本笔在途时白触发一次 flush。
+    pending = null;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    nowWaiting += 1;
     const issue = () => {
-      pending = null;
       // onSettled 在 resolve 之前同步跑，这里读到的已是「下一笔在途」的状态。
       if (inFlight) return gate.then(issue);
+      nowWaiting -= 1;
       return invoke(args) || Promise.resolve();
     };
     return issue();
@@ -1194,13 +1207,21 @@ async function toggleDeviceMute(deviceId, volumeWriter) {
       // 依据：回灌读的是后端当时的音量，本笔没落地就会把写前值画回滑条；
       //   绕开 `.now` 直调则与拖动腿并发、旧值可后落地。
       // ⚠ prevVolume 取的是本地 cur.volume——input 帧已同步写过它，`.now` 之前无需再读一次。
-      if (isForceMute) {
-        const intended = forceMutePrevVolume[devName];
-        if (intended != null) {
-          await volumeWriter.now(deviceId, intended);
+      // ✓ 判据：恢复腿失败就地吞掉、继续走读回。
+      // 依据：它有两条失败路径——音量写入的往返 reject、调用点漏传 volumeWriter（TypeError），
+      //   两条都不改变「静音已经切换」这个事实；让它冒到外层 catch 会让卡片停在「没按到的
+      //   静音态」，而紧随的 get_audio_devices 读回才是界面唯一的真相来源。
+      try {
+        if (isForceMute) {
+          const intended = forceMutePrevVolume[devName];
+          if (intended != null) {
+            await volumeWriter.now(deviceId, intended);
+          }
+        } else {
+          await volumeWriter.now(deviceId, prevVolume != null ? prevVolume : 0);
         }
-      } else {
-        await volumeWriter.now(deviceId, prevVolume != null ? prevVolume : 0);
+      } catch (e) {
+        console.error("Failed to restore volume after mute toggle:", e);
       }
     }
     const devices = await invoke("get_audio_devices");

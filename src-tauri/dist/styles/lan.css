@@ -172,7 +172,8 @@
 }
 
 .lan-logout:active {
-  background: var(--control-bg-hover);
+  background: var(--control-bg-pressed);
+  color: var(--pressed-text);
 }
 
 /* ── 断线只读态 ─────────────────────────────────────── */
@@ -228,14 +229,19 @@
 }
 
 /* ⚠ 触屏没有真正的悬停：点过一次后 `:hover` 会粘在按钮上，这里只把它重置回常态。
- * ✓ 判据：本段 ✗ 不得改 display / opacity——靠悬停才现身的入口在手机上永远点不到。 */
+ * ✓ 判据：本段只复位底色与字色。
+ * ✗ 不得改 display / opacity——靠悬停才现身的入口在手机上永远点不到。
+ * ✓ 判据：复位选择器必须写成 `:hover:not(:active)`。
+ * 依据：`:hover` 与 `:active` 特异度同为 (0,2,0)，按下瞬间两者同时命中 ⇒ 裸 `:hover`
+ *   按源码序盖掉写在它之前的 `:active`，两枚按钮的按压反馈在触屏上归零；`:not(:active)`
+ *   让两条规则互斥，不依赖书写顺序。 */
 @media (hover: none) {
-  .lan-menu-btn:hover {
+  .lan-menu-btn:hover:not(:active) {
     background: transparent;
     color: var(--icon-color);
   }
 
-  .lan-logout:hover {
+  .lan-logout:hover:not(:active) {
     background: var(--control-bg);
   }
 }
