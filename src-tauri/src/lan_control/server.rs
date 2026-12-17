@@ -1,8 +1,9 @@
-//! 局域网控制的 HTTP 层：来源门、路径白名单、公共响应头、静态资产分发与四个协议端点。
+//! 局域网控制的 HTTP 层：来源门、路径白名单、公共响应头、静态资产分发与五个协议端点。
 //!
 //! 依赖：`assets::ASSETS`（可服务路径的唯一口径）、
 //!       `auth::{AuthManager, CSRF_HEADER, SESSION_COOKIE}`、
 //!       `dispatch::{ALLOWED_COMMANDS, execute, is_mutation, parse_command, Executor}`、
+//!       `events::{EventBus, Subscriber}`、
 //!       `model::{BootstrapInfo, CommandRequest, CommandResponse, LanInterface, Limits,
 //!       REMOTE_PROTOCOL_VERSION}`、`network` 的三个纯判定函数、
 //!       `commands::get_locale_pack`、`process::append_verbose_log`、`state::lock_unpoisoned`
@@ -23,7 +24,8 @@ use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
 use axum::http::HeaderValue;
 use axum::http::{header, HeaderMap, HeaderName, Method, StatusCode};
 use axum::middleware::Next;
-use axum::response::Response;
+use axum::response::sse::{KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Extension;
 use axum::Router;
@@ -34,6 +36,7 @@ use crate::commands::get_locale_pack;
 use crate::lan_control::assets::{self, ASSETS, POPUP_PATH};
 use crate::lan_control::auth::{AuthManager, CSRF_HEADER, SESSION_COOKIE};
 use crate::lan_control::dispatch::{self, Executor};
+use crate::lan_control::events::{EventBus, SubscriberStream};
 use crate::lan_control::model::{
     BootstrapInfo, CommandRequest, CommandResponse, LanError, LanInterface, Limits,
     REMOTE_PROTOCOL_VERSION,
@@ -56,6 +59,10 @@ const BOOTSTRAP_PATH: &str = "/api/v1/bootstrap";
 const SESSION_PATH: &str = "/api/v1/session";
 /// 命令端点：读写两通道共用的唯一入口（分类见 `dispatch::is_mutation`）。
 const COMMAND_PATH: &str = "/api/v1/command";
+/// 事件流端点：只答 `GET` 的 SSE 长连接（协议 §7 的会话档）。
+/// ✓ 秘密不入 query：认证信息只从 `Cookie` 头取，✗ 不得开 `?token=` 一类的地址栏后门
+///   （URL 会进浏览器历史、代理日志与 `Referer`）。
+const EVENTS_PATH: &str = "/api/v1/events";
 /// 需要会话的页面：popup 是控制面本体，根路径给它同一份内容。
 const SESSION_PAGES: &[&str] = &["/", POPUP_PATH];
 /// 需要会话、但会话失败要回 401（而非 302）的 API 路径。
@@ -63,8 +70,9 @@ const SESSION_PAGES: &[&str] = &["/", POPUP_PATH];
 ///   只有**出口形态**不同：页面档要跳转、API 档要状态码。
 /// 依据：协议 §7 把「无会话 / 已过期」归给门（401），「缺 CSRF」归给端点（403）；
 ///   API 档若也回 302，`fetch` 跟随后拿到的是登录页 HTML，前端无从区分「掉线」与「命令失败」。
-/// ✗ 事件流接线时同批登记进来（它是第三档 API，同一枚原语，✗ 不得另开第三份会话判定）。
-const SESSION_APIS: &[&str] = &[COMMAND_PATH];
+/// ✓ 事件流与命令通道同批登记在本表：它是第三档 API，复用同一枚原语，
+///   ✗ 不得为它另开第三份会话判定（存活期的复核在流里，不在门里，判据见 `gate` 的会话腿）。
+const SESSION_APIS: &[&str] = &[COMMAND_PATH, EVENTS_PATH];
 /// 写请求的同源指纹头：值恒为 `1`。
 /// ✓ 与 `auth::CSRF_HEADER` 是两件事：这一枚只证明「请求由能设自定义头的脚本发出」，
 ///   CSRF 头才是与会话配对的那份秘密。
@@ -212,6 +220,13 @@ impl Drop for FreshGuard {
 pub struct AppState {
     /// 会话与失败预算的唯一持有者。
     pub auth: Arc<Mutex<AuthManager>>,
+    /// 本代际的事件总线（SSE 订阅表与序号轴）；`/api/v1/events` 与退出登录共用这一枚。
+    /// ✓ 必须与 `generation` 同源构造（`EventBus::new(generation)` 取同一个数）：代际号有两处
+    ///   消费者（封套里的 `generation` 供前端判弃、`LanStatus` 供界面比对），两把尺就会
+    ///   出现「前端按封套弃掉当前代事件」。
+    /// 依据：总线本体是 `Arc<Shared>` 的克隆，随 `AppState` 一起传给中间件与端点 ⇒
+    ///   ✗ 不得在端点里现造总线（那会让订阅表按请求重建，一条流都连不上）。
+    pub bus: Arc<EventBus>,
     /// 命令执行器。
     /// ✓ 生产构造点注入 `Executor::Live { app }`（运行期启停层），测试构造点注入
     ///   `Executor::recording()` 得到的那一枚，用同批返回的句柄断言「落没落到本机」。
@@ -250,6 +265,9 @@ pub fn router(state: AppState) -> Router {
         .route(BOOTSTRAP_PATH, get(bootstrap))
         .route(SESSION_PATH, post(session_login).delete(session_logout))
         .route(COMMAND_PATH, post(command))
+        // ✓ 事件流只答 GET：`EventSource` 只能发 GET，而 HEAD 走写通道校验（`is_safe` 只认
+        //   GET）⇒ 挂 `get(...)` 连带登记的 HEAD 在门里就要 Origin 与配对头，不会白建订阅。
+        .route(EVENTS_PATH, get(events_stream))
         .fallback(serve_asset)
         // ✓ 这一支的兜底必须挂在路由登记**之后**：`method_not_allowed_fallback` 只替换调用前
         //   已登记的 MethodRouter（axum 0.8.9 `routing/mod.rs:374` → `routing/path_router.rs:116`
@@ -390,8 +408,8 @@ async fn session_login(
 ///   （401 那一档），`verify` 判「CSRF 配不配对」（403 那一档），两枚都在认证层。
 /// 依据：§7 把本路径标为「会话+CSRF」，而它在门里属公开档（`public_path`）⇒ 会话存在性在
 ///   这条链上**只在此处**判，不与门的会话腿重复（对照 `gate` 的 `SESSION_APIS` 分岔）。
-/// ⚠ §7 还要求「关闭该会话的 SSE」：事件流未接线 ⇒ 撤销不含关 SSE，关闭动作必须随
-///   事件流路由同批落地（✗ 不得让撤销只停在本端点的会话腿）。
+/// ✓ §7 的「关闭该会话的 SSE」随本端点落地：撤销会话后必须调 `events::EventBus::close_session`，
+///   ✗ 不得只撤会话留一条孤儿流（认证层已不认识这枚 token，流却还在往外吐本机状态）。
 async fn session_logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let token = cookie_value(&headers, SESSION_COOKIE).unwrap_or_default();
     let (paired, live) = {
@@ -413,6 +431,12 @@ async fn session_logout(State(state): State<AppState>, headers: HeaderMap) -> Re
     }
     // ✓ 先撤销、后发删除 Cookie：反过来的中间态是一条谁也带不回来的活会话（白占 §5 的 16 个名额）。
     lock_unpoisoned(&state.auth).revoke(&token);
+    // ✓ 撤销会话必须同批关掉它的事件流（§7 的退出语义）：只撤会话不断流，老连接要在剩余
+    //   期限内继续收本机事件——它带着一枚认证层已不再认识的 token，却还能读到设备清单。
+    // 依据：本调用摘掉订阅行 ⇒ 行里的发送端析构，挂在 `poll_recv` 上的流被唤醒后按
+    //   `closed` / 通道结束两档之一收尾（不必等 15 秒心跳把挂起的 poll 叫醒）。
+    // 位置：关流的唯一入口是 `events::EventBus::close_session`，✗ 本端点不得自己摸订阅表。
+    state.bus.close_session(&token);
     let mut resp = deny(StatusCode::NO_CONTENT);
     insert_session_cookie(&mut resp, "", 0);
     resp
@@ -587,6 +611,27 @@ async fn run_fresh(
     outcome
 }
 
+/// `GET /api/v1/events`：事件流（协议 §7 的会话档，只带 Cookie）。
+/// ✓ 认证只在门里判一次（`cookie_session_ok` → `session_is_live`）：✗ 本端点不得再补一档
+///   401 出状态码（判据见 `gate` 的会话腿），✗ 也不得改用 `verify`——`EventSource` 设不了
+///   自定义头，那一判在这条链上恒假（原语选择见 `auth::AuthManager::session_is_live` 的头注释）。
+/// ✓ 「不只握手」那一档落在流的每一轮 poll（`events::SubscriberStream::poll_next` 每轮先复核
+///   会话）：撤销与到期都在那里断流，✗ 不得把长连接的存活判定推回门里（门只在这条请求上跑一次）。
+/// 依据：§9 明文「会话期限必须在长连接存活期间复核，不能只在握手校验」；订阅成功即占
+///   §5 的一格名额，直到流析构（`events::SubscriberStream::drop` 摘行）才归还。
+/// ✓ 订阅被拒（总额 16 已满）⇒ 走 `deny(429)` 空体，与门的其他拒绝同一形态；
+///   ✗ 不得挤掉别的会话的连接腾名额（会话归属归认证层裁决，本层只管额度）。
+/// 位置：Cookie 缺席这一支今天不可达（门先挡），仍按 fail-closed 取空串——空 token 订阅到的
+///   流在第一轮 poll 因 `session_is_live("")` 为假即结束；✗ 不得改成 `expect`（panic 会把
+///   整条连接崩掉，且那条链上没有可上报的调用方）。
+async fn events_stream(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let token = cookie_value(&headers, SESSION_COOKIE).unwrap_or_default();
+    let Ok(subscriber) = state.bus.subscribe(&token) else {
+        return deny(StatusCode::TOO_MANY_REQUESTS);
+    };
+    sse_build(subscriber.into_stream(state.auth.clone()))
+}
+
 /// 判据：`request_id` = 1..=64 个 ASCII 字母数字 / `_` / `-`（§7 原文）。
 /// 依据：它要原样回带进响应正文并可能落日志 ⇒ 放开控制字符等于让远端在 JSON 里塞任意串、
 ///   在日志里伪造 `[模块]` 前缀（`append_verbose_log` 的行格式约定）。
@@ -608,6 +653,10 @@ fn request_id_ok(id: &str) -> bool {
 ///   是服务端错，不是调用方错；`port-in-use` / `interface-*` 落 503——服务级前提不满足，
 ///   请求本身没错（今天这三枚只由运行期启停层产生，走 `LanStatus` 上屏，不经本映射，
 ///   列全是为了让本表对码表穷尽）。
+/// ⚠ §5 归属表里的 409「代际或能力不满足」在本服务**没有服务端落点**，故本表不列它：
+///   代际不符由**客户端**判弃（§9「重连后收到先前代际事件必须丢弃」，服务器从不按代际拒请求），
+///   能力不符落 `unsupported`（命令名不在清单）与 `command-blocked`（命令在清单但被本机挡）
+///   两枚既有码。✗ 不得为凑齐归属表造一条永不触发的 409 分支。
 fn lan_status(err: &LanError) -> StatusCode {
     match err.code.as_str() {
         "unauthorized" => StatusCode::UNAUTHORIZED,
@@ -741,6 +790,10 @@ async fn gate(State(state): State<AppState>, req: Request<Body>, next: Next) -> 
     // ✗ 本档判过会话的路径（页面 + `SESSION_APIS`）端点不得再补一次 `session_is_live` 复核：
     //   写通道要的秘密配对走 `verify`（它的存在性腿不另出状态码）。`DELETE /api/v1/session`
     //   在门里属公开档，它的存在性与配对两判都落在那一端——同一条链仍只判一遍（判据见那里）。
+    //   ⚠ 事件流是这条判据的**唯一例外形态**，且例外不落在端点上：一条连接要活过多次门判定，
+    //   §9 要求「期限在长连接存活期间复核」，那一复核在 `events::SubscriberStream::poll_next`
+    //   每一轮里做（✗ 不得把「每轮复核」理解成端点里再加一次判定后另出状态码——握手那一判
+    //   仍然只此一次，两条链各管各的时间尺度）。
     if !cookie_session_ok(&state, &req) {
         return if SESSION_APIS.contains(&path.as_str()) {
             deny(StatusCode::UNAUTHORIZED)
@@ -792,9 +845,12 @@ fn write_ok(req: &Request<Body>, state: &AppState, method: &Method) -> bool {
 
 /// 判据：只有 Cookie 的会话档——从 `Cookie` 取 token，一次锁内调用 `session_is_live` 判活。
 /// ✓ 不读 CSRF 头：顶层导航与 `EventSource` 都设不了自定义头，加这一判那两档永远不可达。
-/// ✓ 三类消费（会话页面、`SESSION_APIS`、今后的事件流）共用同一枚原语，都从本函数过。
-/// ⚠ 事件流尚未接线，那一档随路由同批复用本函数；页面档与 API 档今天都在这里判，
-///   差别只在失败出口（302 / 401），见 `gate` 的会话腿。
+/// ✓ 三类消费（会话页面、`SESSION_APIS` 的命令通道与事件流）共用同一枚原语，都从本函数过。
+/// 依据：§7 把事件流定为「会话档 + 只带 Cookie」，与顶层导航同一形态；`EventSource` 设不了
+///   自定义头 ⇒ 写通道那枚 `verify` 在这条链上恒假，✗ 不得拿它当事件流的握手判定。
+/// ⚠ 本函数只管**握手**那一判；事件流存活期的复核在 `events::SubscriberStream::poll_next`
+///   每一轮里做（判据见 `gate` 会话腿的例外条目），✗ 不得据此省掉每轮复核，也不得把
+///   复核挪回门里（门在这条请求上只跑一次）。
 /// ✗ 不得为事件流再开第三档会话判定。
 /// 位置：存在性与期限的判定原语在 `auth::AuthManager::session_is_live`（成对判定在
 ///   `auth::AuthManager::verify`，落点是写通道端点），门里只**选原语**。
@@ -818,8 +874,9 @@ fn cookie_session_ok(state: &AppState, req: &Request<Body>) -> bool {
 ///   （`dist/scripts/popup-audio.js:821`），去掉后远端页面一律画不出图标。
 /// ✗ 不得写成「与 tauri.conf 逐字对齐」：两边只差上面那两枚，抄成一样反而把 IPC 源放给远端。
 /// 位置：本机 webview 的口径在 `tauri.conf.json`，本函数是远端口径的唯一实现点。
-/// ⚠ 无人直接调用它：整条链是 `build` → `response_headers` → 本函数；留 `pub` 是给未接线端点
-///   复用同一口径，今天拿不到它也不会漏挂头（`build` 是出口唯一位置）。
+/// ⚠ 无人直接调用它：整条链是 `build` / `sse_build` → `apply_common_headers` →
+///   `response_headers` → 本函数；留 `pub` 是给未接线端点复用同一口径，今天拿不到它也不会
+///   漏挂头（公共头只在 `apply_common_headers` 一处挂上）。
 #[allow(dead_code)]
 pub fn csp_header() -> String {
     "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'"
@@ -827,11 +884,11 @@ pub fn csp_header() -> String {
 }
 
 /// 公共响应头清单：CSP + `nosniff` + `no-referrer`。
-/// ✓ 三个缺一不可，且必须挂在**每一个**响应上（403 / 404 / 302 也不例外）——错误响应同样是
-///   浏览器会渲染的内容，漏 CSP 就等于给被拒请求开一份无约束渲染。
+/// ✓ 三个缺一不可，且必须挂在**每一个**响应上（403 / 404 / 302 / 事件流也不例外）——错误响应
+///   同样是浏览器会渲染的内容，漏 CSP 就等于给被拒请求开一份无约束渲染。
 /// 位置：CSP 串的唯一生成点是 `csp_header`，此处不重抄一遍。
-/// ⚠ 无人直接调用它：唯一入口是 `build`（每一个响应都从那里出头），留 `pub` 是给未接线端点
-///   自查头清单形状，取值仍以本函数为唯一口径。
+/// ⚠ 无人直接调用它：唯一入口是 `apply_common_headers`（`build` 与 `sse_build` 两枚出口共用），
+///   留 `pub` 是给未接线端点自查头清单形状，取值仍以本函数为唯一口径。
 #[allow(dead_code)]
 pub fn response_headers() -> Vec<(&'static str, String)> {
     vec![
@@ -844,8 +901,10 @@ pub fn response_headers() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// 判据：本服务的每一个响应都必须经这里出头。
-/// ✗ 不得出现「裸 `Response::new`」的第二条出口路径——那会绕开公共头清单。
+/// 判据：本服务的每一个响应都必须经**公共头出口**出头——普通响应走 `build`，事件流走
+///   `sse_build`，两枚共用 `apply_common_headers`。
+/// ✗ 不得出现「裸 `Response::new`」或「上游 `IntoResponse` 直接返回」的第三条出口路径——
+///   那会绕开公共头清单。
 fn build(status: StatusCode, content_type: Option<&'static str>, body: Body) -> Response {
     let mut resp = Response::new(body);
     *resp.status_mut() = status;
@@ -853,6 +912,14 @@ fn build(status: StatusCode, content_type: Option<&'static str>, body: Body) -> 
         resp.headers_mut()
             .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
     }
+    apply_common_headers(&mut resp);
+    resp
+}
+
+/// 判据：公共头清单的挂载动作只在这一处——`build` 与 `sse_build` 都从它过。
+/// 位置：清单取值口径在 `response_headers`；✗ 任何出口不得自己 insert 那三枚头（两处各写
+///   一份必然改一半，而 CSP 接错的是「被拒请求也照样渲染」这一整档）。
+fn apply_common_headers(resp: &mut Response) {
     for (name, value) in response_headers() {
         // ✓ 头名与取值全是本仓常量（ASCII、无换行）⇒ 换算不可能失败；真失败要 panic 而不是
         //   静默漏挂，漏挂 CSP 比崩更糟。
@@ -861,6 +928,25 @@ fn build(status: StatusCode, content_type: Option<&'static str>, body: Body) -> 
         let name = HeaderName::from_static(name);
         resp.headers_mut().insert(name, value);
     }
+}
+
+/// 判据：事件流响应的唯一构造点（长连接专用出口，仍挂公共头清单）。
+/// ✓ 不重抄 `content-type` 与 `cache-control`：`Sse` 的 `IntoResponse` 自带
+///   `text/event-stream` + `no-cache`（axum-0.8.9 `src/response/sse.rs:97-98`）。
+/// ✓ `X-Accel-Buffering: no` 必须挂：反代（nginx 一族）默认缓冲响应，事件会被攒着整批下发，
+///   §5 的实时性承诺直接失效；该头不在反代后面时被忽略，挂了无害。
+/// ✓ 心跳间隔从 `Limits::SSE_KEEPALIVE_MS` 取：`KeepAlive::default()` 的 15 秒是上游写死的
+///   另一枚数字（同文件 527），限额数值的唯一来源必须是 `model::Limits`（AGENTS 限额纪律）。
+/// 位置：✗ 不得把这条出口并进 `build`——`Sse` 的 body 是它自己的封装类型，套 `build` 的签名
+///   要先把事件流手工编成字节，等于把 SSE 的分帧口径抄第二份。
+fn sse_build(stream: SubscriberStream) -> Response {
+    let keep_alive = KeepAlive::default().interval(Duration::from_millis(Limits::SSE_KEEPALIVE_MS));
+    let mut resp = Sse::new(stream).keep_alive(keep_alive).into_response();
+    apply_common_headers(&mut resp);
+    resp.headers_mut().insert(
+        HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
     resp
 }
 
@@ -949,8 +1035,18 @@ mod tests {
     use crate::lan_control::auth::{AuthLimits, AuthManager, MonotonicClock};
     use crate::lan_control::model::ERROR_CODES;
     use axum::body::to_bytes;
+    // 逐帧读事件流必须**消费** Body：`Body::into_data_stream` 返回 `BodyDataStream`，
+    // 它 impl `futures_core::Stream`（axum-core-0.5.6 `src/body.rs:76`、`:145`）。
+    // ✓ 取件走 `tokio_stream::StreamExt`（`Cargo.toml:18` 的直接依赖；它再导出同一个
+    //   `futures_core::Stream`，tokio-stream-0.1.19 `src/lib.rs:117`，并对 `St: Stream`
+    //   做了 blanket impl，同文件 `stream_ext.rs:1213`），✗ 不得为测试新增依赖。
+    // ⚠ `axum::body::HttpBody` 是 `http_body::Body` 的再导出（axum-0.8.9 `src/body/mod.rs:4`），
+    //   该 trait 只有 `poll_frame`，**没有** `data()`（http-body-1.1.0 `src/lib.rs:38`）——
+    //   `data()` 属 `http_body_util::BodyExt`，✗ 不得引用。
+    use axum::body::BodyDataStream;
     use std::sync::{Arc, Mutex};
     use tokio::task::yield_now;
+    use tokio_stream::StreamExt;
     use tower::ServiceExt;
 
     /// 读全响应体。`usize::MAX` 是**测试侧**的读取上限，与本服务的 `Limits::MAX_BODY`
@@ -972,6 +1068,9 @@ mod tests {
                 AuthLimits::test_default(),
                 Arc::new(MonotonicClock),
             ))),
+            // ✓ 与下面的 `generation` 取同一个数（判据见 `AppState::bus`）：夹具若错开两枚，
+            //   「前端按封套代际判弃」这条链在用例里就与生产不同形。
+            bus: Arc::new(EventBus::new(1)),
             executor: Executor::Recording(Arc::new(Mutex::new(Vec::new()))),
             admission: Arc::new(Admission::new()),
             bound: LanInterface {
@@ -2408,5 +2507,308 @@ mod tests {
                 "码 {code} 的归属不对"
             );
         }
+    }
+
+    // ── 事件流端点 ──────────────────────────────────────
+
+    /// 打事件流端点。
+    /// 依据：`EventSource` 只能带 Cookie、设不了自定义头（这正是它区别于命令通道的认证形态，
+    ///   §7），夹具按同一形态构造，✗ 不得顺手加指纹头——加了就测不到「只靠 Cookie」这一档。
+    /// ✓ 对端取 `192.168.1.42`：夹具的绑定网卡是 `192.168.1.10/24`，来源门先于会话腿，
+    ///   网段外的对端一律 403，事件流的会话档与额度两判就全都不可达。
+    fn events_req(cookie: Option<&str>, uri: &str) -> Request<Body> {
+        let mut r = req(uri, "GET", "192.168.1.42", Body::empty());
+        if let Some(cookie) = cookie {
+            r.headers_mut()
+                .insert(header::COOKIE, cookie.parse().unwrap());
+        }
+        r
+    }
+
+    /// 把响应体换成**可逐帧取**的数据流（一个响应只换一次，之后反复从这条流取帧）。
+    /// 依据：`into_data_stream(self)` 按值消费 Body（axum-core-0.5.6 `src/body.rs:76`），
+    ///   ✗ 不得在取帧函数内部就地换体——第二次换到的是空体，之后的帧一律读不到。
+    fn frame_stream(resp: &mut Response) -> BodyDataStream {
+        std::mem::replace(resp.body_mut(), Body::empty()).into_data_stream()
+    }
+
+    /// 逐帧读事件流（带首轮兜底时限）。
+    /// ✓ 长连接必须逐帧取：`body_of` 走 `to_bytes` 读尽整条流，对无限体就是永久等待。
+    /// ✓ 时限只把「挂住」变成可报告的失败——本模块的每一帧都在首轮 poll 给出结论，
+    ///   ✗ 不得拿它代替时序判定（要等才出现的结果 = 接线有缺陷，不是等得不够久）。
+    /// 位置：数据流的来历与 trait 选择见测试头 import 注释。
+    async fn frame_of(stream: &mut BodyDataStream) -> Option<String> {
+        match tokio::time::timeout(Duration::from_millis(200), stream.next()).await {
+            Ok(Some(Ok(bytes))) => {
+                Some(String::from_utf8(bytes.to_vec()).expect("SSE 帧必须是 UTF-8"))
+            }
+            Ok(Some(Err(err))) => panic!("事件流帧必须可读: {err}"),
+            Ok(None) => None,
+            Err(_) => panic!("帧必须在首轮 poll 给出结论"),
+        }
+    }
+
+    /// 剥 `data: ` 前缀取帧内 JSON。
+    /// 依据：axum 的 `Event` 字段私有、没有 getter（axum-0.8.9 `sse.rs:449`），序列化产物只有
+    ///   `event:` / `data:` 行形态；本模块每帧都是一条 `data:`（载荷里的换行已被
+    ///   `serde_json` 转义），故剥前缀比正则稳。
+    fn sse_json(frame: &str) -> serde_json::Value {
+        let raw = frame
+            .strip_prefix("data: ")
+            .expect("业务帧必须以 `data: ` 起头");
+        serde_json::from_str(raw.trim()).expect("帧内必须是合法 JSON")
+    }
+
+    /// 判据：事件流走门里的**会话腿**——无 Cookie 落 401，且被挡下的请求不得占走一格名额。
+    /// 依据：§7 给 `/api/v1/events` 定「会话」档，与命令通道同表同判（`SESSION_APIS`）；
+    ///   `MAX_SSE_TOTAL` 是全服务器共用的稀缺额度，挡在门外却已订阅 = 白占，攒够 16 条就
+    ///   把后来者全关在门外。
+    /// ✗ 秘密不入 URL：把合法 token 挪进 query 也不算凭证（判据见 `EVENTS_PATH`）。
+    /// 可证伪（注入实测）：摘掉 `SESSION_APIS` 里的 `EVENTS_PATH` ⇒ 第一条转红（路径不再
+    ///   登记，落 404，且名额断言连带转红）；把门改成本用例「缺 Cookie 也放行」⇒ 状态码变
+    ///   200、名额断言转红（空 token 白占一格）。
+    #[tokio::test]
+    async fn events_endpoint_requires_session() {
+        let (state, code) = state_with_code().await;
+        let app = router(state.clone());
+        let resp = app
+            .clone()
+            .oneshot(events_req(None, EVENTS_PATH))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "无会话必须 401");
+        assert_eq!(
+            state.bus.subscriber_count(),
+            0,
+            "被挡下的请求不得占走 SSE 名额"
+        );
+        // 同一枚 token 换到 query 上：门只认 Cookie。
+        let token = session_cookie(&state)
+            .split_once('=')
+            .expect("夹具必须是 `名字=token` 形态")
+            .1
+            .to_string();
+        let bypass = app
+            .clone()
+            .oneshot(events_req(
+                None,
+                &format!("{EVENTS_PATH}?{SESSION_COOKIE}={token}"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            bypass.status(),
+            StatusCode::UNAUTHORIZED,
+            "token 进 query 不算会话凭证"
+        );
+        assert_eq!(state.bus.subscriber_count(), 0, "后门档同样不得留行");
+        // 正面档：同一枚路径配活会话必须放行并真的订阅上（缺这一腿则「恒 401」也能全绿）。
+        let cookie = login_cookie(&state, &code).await;
+        let ok = app
+            .oneshot(events_req(Some(&cookie), EVENTS_PATH))
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert_eq!(state.bus.subscriber_count(), 1, "放行的一档必须真订阅上");
+    }
+
+    /// 判据：事件流响应带齐 SSE 契约头与三个公共头，一枚都不能少。
+    /// 依据：`cache-control: no-cache` 与 `content-type: text/event-stream` 由 `Sse::into_response`
+    ///   给出（axum-0.8.9 `sse.rs:97-98`），`x-accel-buffering: no` 是本仓自己补的（反代缓冲会把
+    ///   长连接攒成一批）；三枚公共头是 `sse_build` 走公共头出口的证据——不走出口时这里先红。
+    /// 可证伪：把 `sse_build` 里的 `apply_common_headers` 删掉 ⇒ 后三条断言转红；
+    ///   删掉 `x-accel-buffering` 那一行 ⇒ 第三条转红。
+    #[tokio::test]
+    async fn events_stream_response_carries_the_stream_headers() {
+        let (state, code) = state_with_code().await;
+        let cookie = login_cookie(&state, &code).await;
+        let resp = router(state)
+            .oneshot(events_req(Some(&cookie), EVENTS_PATH))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let headers = resp.headers();
+        assert_eq!(headers[header::CONTENT_TYPE], "text/event-stream");
+        assert_eq!(headers[header::CACHE_CONTROL], "no-cache");
+        assert_eq!(headers["x-accel-buffering"], "no");
+        assert!(headers.contains_key(header::CONTENT_SECURITY_POLICY));
+        assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+    }
+
+    /// 判据：帧序为 hello → 数据帧，封套是 §9 的四键同序形状，且帧内不得出现会话 token。
+    /// 依据：hello 由流自己合成（不占序号，`sequence` 取订阅时的基线），事件号从 1 起；
+    ///   「代际」封套字段与 `AppState::generation` 同源，客户端靠它判断是否换了服务周期。
+    /// 可证伪（注入实测）：把流的帧序改成「先 `rx.poll_recv` 再补 hello」⇒ 首帧断言转红；
+    ///   把 `EventEnvelope` 的字段声明序打乱 ⇒ 线格式键序断言转红；给封套多挂一枚键 ⇒ 键集
+    ///   断言转红；把 token 塞进载荷 ⇒ 末条转红。
+    #[tokio::test]
+    async fn events_stream_delivers_hello_then_bus_events() {
+        let (state, code) = state_with_code().await;
+        let cookie = login_cookie(&state, &code).await;
+        let token = cookie
+            .split_once('=')
+            .expect("夹具必须是 `名字=token` 形态")
+            .1
+            .to_string();
+        let mut resp = router(state.clone())
+            .oneshot(events_req(Some(&cookie), EVENTS_PATH))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let mut frames = frame_stream(&mut resp);
+        let hello = sse_json(&frame_of(&mut frames).await.expect("首帧必须到"));
+        assert_eq!(hello["name"], "hello");
+        assert_eq!(hello["generation"], 1, "封套代际必须取总线代际");
+        assert_eq!(hello["sequence"], 0, "hello 不占序号");
+        assert!(hello["payload"].is_null(), "hello 是控制帧，不带载荷");
+        state.bus.publish(
+            "volume-changed",
+            serde_json::json!({"id": "Default", "percent": 40}),
+        );
+        let frame = frame_of(&mut frames).await.expect("总线事件必须成帧");
+        let data = sse_json(&frame);
+        let mut keys: Vec<&str> = data
+            .as_object()
+            .expect("封套必须是对象")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["generation", "name", "payload", "sequence"],
+            "封套的键集必须恰是 §9 的四枚，不多一枚（多一枚 = 少一道过滤）"
+        );
+        // ✓ 键序只能从**帧原文**上判：`serde_json::Value` 的对象是按键名排序的映射，
+        //   解析一次就把声明序洗掉了（实测解析后为 generation/name/payload/sequence）。
+        let positions: Vec<usize> = ["generation", "sequence", "name", "payload"]
+            .iter()
+            .map(|key| {
+                frame
+                    .find(&format!("\"{key}\""))
+                    .expect("§9 的键必须出现在帧里")
+            })
+            .collect();
+        let mut ascending = positions.clone();
+        ascending.sort_unstable();
+        assert_eq!(
+            positions, ascending,
+            "线格式里的键序必须与 §9 的声明序逐字一致"
+        );
+        assert_eq!(data["name"], "volume-changed");
+        assert_eq!(data["sequence"], 1, "第一条事件号从 1 起");
+        assert_eq!(data["payload"]["percent"], 40);
+        assert!(!frame.contains(&token), "帧内不得出现会话 token");
+    }
+
+    /// 判据：退出登录必须**当场**关掉已建立的事件流并归还名额（§7「撤销本会话、关闭 SSE」）。
+    /// 依据：`session_logout` 在 `revoke` 之后调 `bus.close_session`——只靠「下一轮 poll 复核
+    ///   会话」也能收尾，但那一轮要等 15 秒心跳唤醒，且订阅行会一直占着额度。
+    /// 可证伪：删掉 `session_logout` 里的 `close_session` ⇒ 名额断言转红（流结束那一腿仍绿，
+    ///   两条分工不同：一条管「当场归还额度」，一条管「客户端看得见连接结束」）。
+    #[tokio::test]
+    async fn logout_closes_the_live_event_stream() {
+        let (state, code) = state_with_code().await;
+        let cookie = login_cookie(&state, &code).await;
+        let mut resp = router(state.clone())
+            .oneshot(events_req(Some(&cookie), EVENTS_PATH))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let mut frames = frame_stream(&mut resp);
+        assert_eq!(
+            sse_json(&frame_of(&mut frames).await.expect("首帧必须到"))["name"],
+            "hello"
+        );
+        assert_eq!(state.bus.subscriber_count(), 1, "订阅必须已建立");
+        let csrf = csrf_of(&state, &cookie).await;
+        let out = router(state.clone())
+            .oneshot(delete_session(&cookie, Some(&csrf)))
+            .await
+            .unwrap();
+        assert_eq!(out.status(), StatusCode::NO_CONTENT);
+        assert_eq!(state.bus.subscriber_count(), 0, "退出必须当场归还 SSE 名额");
+        assert!(frame_of(&mut frames).await.is_none(), "已建立的流必须结束");
+    }
+
+    /// 判据：同一会话的第二条连接顶掉第一条（§5「每会话 1 条」），总额度不被自己吃掉。
+    /// 依据：`EventBus::subscribe` 的替换腿；若端点每来一条就新增一行，第二档会占走两格。
+    /// 可证伪：把 `subscribe` 改成「同 token 再来一律 `Err`」⇒ 第二档状态码转红（429）；
+    ///   改成「直接插行不摘旧行」⇒ 名额断言转红。
+    #[tokio::test]
+    async fn second_connection_from_one_session_ends_the_first() {
+        let (state, code) = state_with_code().await;
+        let cookie = login_cookie(&state, &code).await;
+        let mut first = router(state.clone())
+            .oneshot(events_req(Some(&cookie), EVENTS_PATH))
+            .await
+            .unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        let mut second = router(state.clone())
+            .oneshot(events_req(Some(&cookie), EVENTS_PATH))
+            .await
+            .unwrap();
+        assert_eq!(second.status(), StatusCode::OK);
+        assert_eq!(state.bus.subscriber_count(), 1, "同一会话不得占两格总额度");
+        // 旧流的结束走替换腿：旧行 `closed` 置位后首轮 poll 即 `Ready(None)`。
+        let mut first_frames = frame_stream(&mut first);
+        let mut second_frames = frame_stream(&mut second);
+        assert!(frame_of(&mut first_frames).await.is_none(), "旧流必须结束");
+        assert_eq!(
+            sse_json(&frame_of(&mut second_frames).await.expect("新流首帧必须到"))["name"],
+            "hello"
+        );
+    }
+
+    /// 判据：总额度满时新会话拿 429 + 空体，且满额不影响本会话重连（§5 两档限额的归属）。
+    /// 依据：`Limits::MAX_SSE_TOTAL` = 16；429 走 `deny`，与命令通道的 `queue-full` 同一出口，
+    ///   所以公共头齐全是这一档的硬要求（浏览器会渲染它）。
+    /// 可证伪（注入实测）：删 `subscribe` 的额度判定 ⇒ 429 断言转红（多出第 17 条连接）；
+    ///   把判定改成「不分 token，满即拒」⇒ 本会话重连那一档转红（落 429）。
+    #[tokio::test]
+    async fn events_stream_respects_the_total_cap() {
+        let (state, code) = state_with_code().await;
+        let cookie = login_cookie(&state, &code).await;
+        let mut first = router(state.clone())
+            .oneshot(events_req(Some(&cookie), EVENTS_PATH))
+            .await
+            .unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        // 其余名额用别的会话 token 占满（`subscribe` 的键是 token，值任意即可占位）。
+        for i in 0..(Limits::MAX_SSE_TOTAL - 1) {
+            state
+                .bus
+                .subscribe(&format!("filler-session-{i}"))
+                .expect("夹具必须占得住名额");
+        }
+        assert_eq!(state.bus.subscriber_count(), Limits::MAX_SSE_TOTAL);
+        let other = login_cookie(&state, &code).await;
+        let rejected = router(state.clone())
+            .oneshot(events_req(Some(&other), EVENTS_PATH))
+            .await
+            .unwrap();
+        assert_eq!(
+            rejected.status(),
+            StatusCode::TOO_MANY_REQUESTS,
+            "满额下的新会话必须被拒"
+        );
+        assert_eq!(
+            state.bus.subscriber_count(),
+            Limits::MAX_SSE_TOTAL,
+            "被拒的一档不得留行"
+        );
+        // 重连是「换掉自己那一格」，不占新额度 ⇒ 满额下仍放行。
+        let again = router(state.clone())
+            .oneshot(events_req(Some(&cookie), EVENTS_PATH))
+            .await
+            .unwrap();
+        assert_eq!(again.status(), StatusCode::OK, "本会话重连不得被额度挡掉");
+        assert_eq!(state.bus.subscriber_count(), Limits::MAX_SSE_TOTAL);
+        let mut first_frames = frame_stream(&mut first);
+        assert!(
+            frame_of(&mut first_frames).await.is_none(),
+            "重连后旧流不得继续占线"
+        );
     }
 }

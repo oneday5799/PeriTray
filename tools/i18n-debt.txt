@@ -39,6 +39,7 @@ src-tauri/src/i18n.rs	0
 src-tauri/src/lan_control/assets.rs	0
 src-tauri/src/lan_control/auth.rs	0
 src-tauri/src/lan_control/dispatch.rs	0
+src-tauri/src/lan_control/events.rs	1
 src-tauri/src/lan_control/mod.rs	0
 src-tauri/src/lan_control/model.rs	0
 src-tauri/src/lan_control/network.rs	0

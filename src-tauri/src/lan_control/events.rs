@@ -1,0 +1,1027 @@
+//! 局域网控制的事件桥：本机 Tauri 事件 → 每会话一条订阅队列（SSE 端点消费它）。
+//!
+//! 依赖：`auth::AuthManager`（长连接存活期的会话复核原语）、`model::{Limits, RemoteConfig}`、
+//!       `state::lock_unpoisoned`、`process::is_exiting`、`tauri::{AppHandle, Listener}`
+//! 提供：`FORWARDED_EVENTS` / `EventEnvelope` / `EventBus` / `Subscriber` / `SubscriberStream` /
+//!       `EventBusSlot` / `install_listeners`
+//!
+//! ✗ 本文件不碰 HTTP、不碰网络、不起任务：它只把「一条本机事件」变成「若干条有界内存队列里的
+//!   封套」。路由与响应形态在 `server`，启停与换代在运行期层。
+//! ✓ 每一次投递都是有界的：入队只用 `try_send`（满即置 resync），✗ 不得改成会等待的
+//!   `send().await`——回调跑在 `emit` 的调用线程上（多数是本机主线程），等通道等于让主线程
+//!   等一个远端读者。
+
+// ✓ 死代码豁免只能逐条挂在条目上（口径见 `model` 文件头）。
+//   位置：回收线 = 运行期起线后逐条回收，✗ 不得改成整文件豁免。
+
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+
+use axum::response::sse::Event as SseEvent;
+use serde::Serialize;
+use tauri::{AppHandle, Event as HostEvent, Listener};
+use tokio::sync::mpsc;
+
+use crate::lan_control::auth::AuthManager;
+use crate::lan_control::model::{Limits, RemoteConfig};
+use crate::process::is_exiting;
+use crate::state::lock_unpoisoned;
+
+// ── 转发清单 ────────────────────────────────────────────
+
+/// 判据：转发给远端的**全部**事件名（协议 §9 的唯一清单）；表外事件一律不出本机。
+/// 依据：这八枚是全仓 `app.emit` 里「远端页面确实订阅、且载荷只含可外显状态」的并集
+///   （`grep -rn 'app.emit(' src-tauri/src` 的事件名逐个对过）。
+/// ✗ `switch-tab` 不转发：每个客户端的导航各自独立，推过去等于让主机替远端切页。
+/// ✗ `shortcut-recorded` 不转发：快捷键是主机键盘的属性，远端页面根本不构造录制器。
+/// ✗ `update-available` 一类状态事件不转发：载荷含本机路径与更新入口信息。
+/// 位置：清单只在此处；`install_listeners` 与用例都从本表取，✗ 不得各写一份事件名。
+pub const FORWARDED_EVENTS: &[&str] = &[
+    "24g-battery-updated",
+    "bt-battery-updated",
+    "devices-changed",
+    "audio-devices-changed",
+    "volume-changed",
+    "a2dp-changed",
+    "config-changed",
+    "locale-changed",
+];
+
+/// 需要投影的那一枚事件名：载荷是整份 `Config` 的序列化结果，✗ 不得原样转发。
+/// ✓ 它必须同时是 `FORWARDED_EVENTS` 的成员（该不变量由
+///   `forwarded_list_is_the_protocol_nine_set` 钉住）。
+const CONFIG_EVENT: &str = "config-changed";
+
+/// 控制事件名：新连接的首帧，带本流所属代际与入队时的序号基线。
+/// 依据：协议 §9「新连接先订阅队列，再发 hello/resync」——订阅（建通道）在前、首帧在后，
+///   两者之间发生的事件会排在 hello 之后，客户端按 hello 的序号基线判缺口即可。
+const HELLO_EVENT: &str = "hello";
+
+/// 控制事件名：命令客户端做一次完整的状态刷新（防抖由前端负责）。
+/// ✓ 它不带新数据，`payload` 恒为 `null`；序号取当前分配点，✗ 不得回绕成 0
+///   （前端按「序号不回退」判缺口的逻辑要能对全部帧成立）。
+const RESYNC_EVENT: &str = "resync";
+
+// ── 事件封套 ────────────────────────────────────────────
+
+/// 判据：一条下发事件的载荷 = `{generation, sequence, name, payload}`（协议 §9 的四键形状）。
+/// ✓ 字段序与 §9 逐字一致：serde 按声明序出键，前端与验收脚本都按这四个键名取值。
+/// ✓ `sequence` 由总线在**入队之前**分配：被溢出丢掉的那些号照样被消耗掉，缺口才是
+///   「要重拉」的唯一可见信号（✗ 不得改成投递时才编号，那会把丢过的痕迹一并抹掉）。
+/// 位置：`name` 保持既有事件名，前端适配为现有 handler 的 `{payload}`（§9），✗ 本层不改名。
+#[derive(Clone, Debug, Serialize)]
+pub struct EventEnvelope {
+    pub generation: u64,
+    pub sequence: u64,
+    pub name: &'static str,
+    pub payload: serde_json::Value,
+}
+
+// ── 订阅表 ──────────────────────────────────────────────
+
+/// 一路订阅的运行期状态。
+/// ✓ `closed` 与 `resync` 是原子量而不是 `Mutex<bool>` 里的字段：`publish` 持订阅表锁写它们、
+///   流侧不持锁读它们，改成加锁读会让流的 poll 依赖总线锁（clippy `mutex_atomic` 同向）。
+/// 依据：`rx` 裹在 `Mutex<Option<..>>` 里，是为了让「按 `&self` 取件的订阅者」与「按值持有
+///   接收端的流」共用同一个槽，而不会同时存在两个读者。
+struct Slot {
+    /// 接收端；被 `into_stream` 取走后为 `None`。
+    rx: Mutex<Option<mpsc::Receiver<EventEnvelope>>>,
+    /// 被同会话的新连接顶掉 / 会话撤销 / 总线关停——三种「本流该结束」的合一信号。
+    closed: AtomicBool,
+    /// 「需要客户端重拉」的带外标志：队列满时通道里塞不进去，只能走这一路。
+    resync: AtomicBool,
+}
+
+/// 订阅表的一行：发送端 + 该订阅者的状态。
+/// ✓ `tx` 的唯一持有者就是这张表：`publish` 靠它入队，行被摘掉即 `tx` 析构，
+///   流侧的 `poll_recv` 随之结束（不必另发关闭信号）。
+struct Subscription {
+    tx: mpsc::Sender<EventEnvelope>,
+    slot: Arc<Slot>,
+}
+
+/// 总线的可变部分；放进 `Arc` 才能既被总线、又被订阅者与流共享同一张表。
+/// 依据：流析构时要回到这张表里摘掉自己那一行 ⇒ 表不能只挂在 `EventBus` 的 `&self` 上。
+struct Shared {
+    /// 全局序号分配器：全体订阅者共用一条序号轴。
+    /// 依据：八枚转发事件对每个订阅者都是同一份广播，共用一轴才能让「A 溢出」与
+    ///   「A 看到缺口」是同一件事；各订阅者各自一轴时，被丢的号对它自己也不可见。
+    seq: AtomicU64,
+    /// 总线是否已关停（置位后不再入队）。
+    closed: AtomicBool,
+    /// 会话 token → 订阅行：每会话至多一行（§5「每会话 1 条，重复连接替换旧连接」）。
+    /// ✗ token 是秘密：这张表的键不得进日志、事件载荷或任何错误文案。
+    table: Mutex<HashMap<String, Subscription>>,
+}
+
+// ── 事件总线 ────────────────────────────────────────────
+
+/// 一个服务代际的事件总线。
+/// ✓ `generation` 建总线时定死（一次启停一个代际）：跨代事件由前端按这一枚判弃，
+///   ✗ 不得在发布时现取「当前代际」——那会把新代际的号贴到旧代际的流上。
+/// 依据：协议 §9「重连后收到先前代际事件必须丢弃」；换代由 `EventBusSlot` 负责，
+///   本字段负责让每条封套带上可判的代际号。
+#[derive(Clone)]
+pub struct EventBus {
+    generation: u64,
+    shared: Arc<Shared>,
+}
+
+impl EventBus {
+    /// 建一枚空总线（订阅表为空、序号从 0 起）。
+    /// ⚠ 非测试消费点在运行期启停层（与 `server::router` 同批接线）。
+    #[allow(dead_code)]
+    pub fn new(generation: u64) -> Self {
+        Self {
+            generation,
+            shared: Arc::new(Shared {
+                seq: AtomicU64::new(0),
+                closed: AtomicBool::new(false),
+                table: Mutex::new(HashMap::new()),
+            }),
+        }
+    }
+
+    /// 判据：按会话订阅一条流——同一 token 的旧订阅被**顶掉**（旧流必须收到结束信号），
+    ///   ✗ 不得并存两条（那会让一个会话吃掉两格总额度）。
+    /// ✓ 新会话超总额度即拒（`Err(())`，端点折成 429），✗ 不得挤掉别人的连接：会话数上界
+    ///   归认证层管，本层不越权替它决定谁该断线。
+    /// 依据：协议 §5「每会话 1 条，总计最多 16；重复连接替换本会话旧连接」，数值取自
+    ///   `Limits::{MAX_SSE_PER_SESSION, MAX_SSE_TOTAL}`。
+    /// 位置：返回的 `Subscriber` 已占住接收端，`into_stream` 之前事件照样入队——
+    ///   「先订阅队列再发 hello」的次序由此保证（见 `HELLO_EVENT` 依据）。
+    pub fn subscribe(&self, session_token: &str) -> Result<Subscriber, ()> {
+        if self.shared.closed.load(Ordering::Acquire) {
+            return Err(());
+        }
+        let (tx, rx) = mpsc::channel(Limits::EVENT_QUEUE);
+        let slot = Arc::new(Slot {
+            rx: Mutex::new(Some(rx)),
+            closed: AtomicBool::new(false),
+            resync: AtomicBool::new(false),
+        });
+        let mut table = lock_unpoisoned(&self.shared.table);
+        // ✓ 先判额度再改表：满则原地返回，旧行原样保留（失败路径不留半新半旧的状态）。
+        if !table.contains_key(session_token) && table.len() >= Limits::MAX_SSE_TOTAL {
+            return Err(());
+        }
+        let baseline = self.shared.seq.load(Ordering::Acquire);
+        if let Some(replaced) = table.insert(
+            session_token.to_string(),
+            Subscription {
+                tx,
+                slot: slot.clone(),
+            },
+        ) {
+            // 旧行离开表 ⇒ 它的 `tx` 随本次替换析构；`closed` 让旧流下一轮 poll 立即结束，
+            // ✗ 不得只靠「队列空了」隐式收尾（队列里有货时旧流会一直发到发完）。
+            replaced.slot.closed.store(true, Ordering::Release);
+        }
+        drop(table);
+        Ok(Subscriber {
+            bus: self.clone(),
+            slot,
+            token: session_token.to_string(),
+            generation: self.generation,
+            baseline,
+        })
+    }
+
+    /// 判据：广播一条事件——**非阻塞**，满则置该订阅者的 resync 并让它看见序号缺口。
+    /// ✓ 持订阅表锁的区间只做「克隆载荷 + `try_send` + 置标志」三件纯内存动作，
+    ///   ✗ 不得在里面写日志、发网络或等 future（AGENTS 纪律 1）。
+    /// ✓ 序号先于任何订阅者分配：一条事件对全体是同一个号，被丢掉的号照样消耗 ⇒
+    ///   缺口对每个人都可见（判据见 `EventEnvelope::sequence`）。
+    /// 位置：调用线程 = `app.emit` 的调用线程（纪律 5），因此本函数不得 await。
+    pub fn publish(&self, name: &'static str, payload: serde_json::Value) {
+        if self.shared.closed.load(Ordering::Acquire) {
+            return;
+        }
+        let sequence = self.shared.seq.fetch_add(1, Ordering::AcqRel) + 1;
+        let table = lock_unpoisoned(&self.shared.table);
+        for sub in table.values() {
+            if sub.slot.closed.load(Ordering::Acquire) {
+                continue;
+            }
+            let envelope = EventEnvelope {
+                generation: self.generation,
+                sequence,
+                name,
+                payload: payload.clone(),
+            };
+            // `Full`（队列满）与 `Closed`（接收端已随流析构）落同一档：置 resync 而非静默丢。
+            if sub.tx.try_send(envelope).is_err() {
+                sub.slot.resync.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    /// 判据：`config-changed` 的唯一投影入口——payload 是**整份 `Config`** 的序列化结果
+    ///   （`commands.rs` 的 emit 就是这个形状），必须经 `RemoteConfig` 的正向字段清单过滤。
+    /// ✓ 用 `from_value::<RemoteConfig>` 反灌，复用 `model` 那份字段清单：✗ 不得在消费点
+    ///   再抄一份字段名，✗ 更不得回查 `config::with_config` 取真值——回调跑在 `emit` 的调用
+    ///   线程上，而 `CONFIG` 是不可重入的 std Mutex，同线程再取即自死锁（AGENTS 纪律 5/7）。
+    /// 依据：`RemoteConfig` **不带** `deny_unknown_fields`——整份 `Config` 的键远多于清单，
+    ///   未知键必须忽略，加了反序列化必然失败。
+    /// 位置：投不出去（载荷形状不符）走 `discard_event` 留洞，✗ 不得退化成原样转发。
+    pub fn publish_config_filtered(&self, payload: serde_json::Value) {
+        let remote = match serde_json::from_value::<RemoteConfig>(payload) {
+            Ok(remote) => remote,
+            Err(_) => {
+                self.discard_event();
+                return;
+            }
+        };
+        match serde_json::to_value(remote) {
+            Ok(filtered) => self.publish(CONFIG_EVENT, filtered),
+            // 清单里没有不可表示的值（无 `f64` ⇒ 无 NaN），走到这里属编码错误；
+            // 仍然只丢不外发，✗ 不得把未过滤的原始载荷补发出去。
+            Err(_) => self.discard_event(),
+        }
+    }
+
+    /// 判据：一条事件「投不出去」时**必须留下序号空洞并向全体请求重同步**，✗ 不得静默跳过。
+    /// 依据：协议 §9 把「序号跳跃」列为客户端触发完整刷新的第一档；只消耗号而不投递，缺口就在，
+    ///   前端按 §9 自行重拉，本层无需知道是谁掉的。
+    /// 位置：本方法是「丢弃」的唯一落点（投影失败、载荷不可解析都归这里），
+    ///   ✗ 调用点不得自己 `fetch_add` 一遍。
+    pub fn discard_event(&self) {
+        if self.shared.closed.load(Ordering::Acquire) {
+            return;
+        }
+        self.shared.seq.fetch_add(1, Ordering::AcqRel);
+        let table = lock_unpoisoned(&self.shared.table);
+        for sub in table.values() {
+            sub.slot.resync.store(true, Ordering::Release);
+        }
+    }
+
+    /// 判据：撤销某会话的连接（退出登录 / 会话撤销）——摘表 + 置 `closed`，流在下一次 poll 结束。
+    /// ✓ 只摘该会话那一行，✗ 不得顺手清别人的（§7 的退出语义是「撤销本会话」）。
+    /// 位置：会话存在性的判定仍在认证层，本函数只关流，不撤销会话。
+    pub fn close_session(&self, session_token: &str) {
+        if let Some(sub) = lock_unpoisoned(&self.shared.table).remove(session_token) {
+            sub.slot.closed.store(true, Ordering::Release);
+        }
+    }
+
+    /// 判据：总线整体关停（服务停止 / 换代前先关旧门）——置位后不再入队，在飞的流在
+    ///   下一次 poll 因 `closed` 结束。
+    /// ✓ 先置总线 `closed`、再摘各行：反过来的话，一个已摘行但尚未置 `closed` 的订阅者
+    ///   会被并发的 `publish` 重新看见（协议 §5「优雅停止先关闭认证与 SSE」的次序）。
+    /// 位置：`SubscriberStream::drop` 之后仍会尝试摘自己那一行，表已空 ⇒ 按指针比对落空。
+    /// ⚠ 消费点在运行期启停层（换代与停服都要先关旧门），与 `server::router` 同批接线。
+    #[allow(dead_code)]
+    pub fn shutdown(&self) {
+        self.shared.closed.store(true, Ordering::Release);
+        let drained: HashMap<String, Subscription> = {
+            let mut table = lock_unpoisoned(&self.shared.table);
+            std::mem::take(&mut *table)
+        };
+        // 发送端在本锁区**之外**析构：`Sender` 落进 `Drop` 要摸通道自己的内部锁，把它收进
+        // 订阅表锁里没有收益（表越大、锁越久）。该嵌套本身是登记过的边，见 `state.rs` 白名单
+        // 第 4 条；`publish` 的 `try_send` 走同一枚边。
+        for (_, sub) in drained {
+            sub.slot.closed.store(true, Ordering::Release);
+        }
+    }
+
+    /// 判据：当前占用的 SSE 名额数（运行期用它填 `LanStatus::client_count`）。
+    /// ⚠ 非测试消费点在运行期启停层，与 `server::router` 同批接线。
+    #[allow(dead_code)]
+    pub fn subscriber_count(&self) -> usize {
+        lock_unpoisoned(&self.shared.table).len()
+    }
+
+    /// 判据：流析构时只摘**自己那一行**——按 `Arc` 指针比对。
+    /// 依据：同会话重连会先把旧行换成新行，旧流的 `Drop` 若无条件按 token 删除，就会把刚
+    ///   接上的新连接踢掉（表现为「刷新一次页面后事件再也不来」）。
+    /// 位置：与 `server` 的在途航班清槽同一手法（指针比对，✗ 不按 token 盲删）。
+    fn detach(&self, session_token: &str, slot: &Arc<Slot>) {
+        let mut table = lock_unpoisoned(&self.shared.table);
+        if table
+            .get(session_token)
+            .is_some_and(|cur| Arc::ptr_eq(&cur.slot, slot))
+        {
+            table.remove(session_token);
+        }
+    }
+}
+
+// ── 订阅者 ──────────────────────────────────────────────
+
+/// 一次订阅的句柄：生产路径只用 `into_stream()`，其余三枚方法是**测试可见面**（`#[cfg(test)]`）。
+/// ✓ 它不持有发送端：只有订阅表持有 `tx`，所以「行被摘掉」就是「这条流再也收不到东西」的
+///   充分条件，✗ 不得在这里再存一枚 `Sender`（那会让顶掉与撤销都不起作用）。
+pub struct Subscriber {
+    bus: EventBus,
+    slot: Arc<Slot>,
+    token: String,
+    generation: u64,
+    baseline: u64,
+}
+
+impl Subscriber {
+    /// 判据：本订阅是否已被顶掉 / 撤销 / 关停。
+    #[cfg(test)]
+    pub fn is_closed(&self) -> bool {
+        self.slot.closed.load(Ordering::Acquire)
+    }
+
+    /// 判据：取走「需要重同步」标志（读一次清一次，对应「一条 resync 帧只发一次」）。
+    #[cfg(test)]
+    pub fn take_resync_flag(&self) -> bool {
+        self.slot.resync.swap(false, Ordering::AcqRel)
+    }
+
+    /// 判据：非阻塞取一条封套（测试与溢出判定用）；已结束或空队列都回 `None`。
+    /// ✗ 不得在生产路径调用：它与 `into_stream` 抢同一个接收端。
+    #[cfg(test)]
+    pub fn try_next(&self) -> Option<EventEnvelope> {
+        if self.slot.closed.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut guard = lock_unpoisoned(&self.slot.rx);
+        let rx = guard.as_mut()?;
+        rx.try_recv().ok()
+    }
+
+    /// 判据：转成 SSE 用的流；`auth` 是会话复核的入口——协议 §9「会话期限必须在长连接存活期间
+    ///   复核，不能只在握手校验」，而该判定的唯一原语是 `auth::AuthManager::session_is_live`。
+    /// ✗ 流里不得另算一遍到期时间（两把尺），✗ 也不得只信握手那次判定。
+    /// 位置：本函数把接收端从 `Slot` 取走，此后按接收端的入口一律落空（判据见 `try_next`）。
+    pub fn into_stream(self, auth: Arc<Mutex<AuthManager>>) -> SubscriberStream {
+        let taken = lock_unpoisoned(&self.slot.rx).take();
+        // ✓ 取不到只可能是「同一订阅被转换两次」，而本函数按值消费 `Subscriber` ⇒ 类型上
+        //   不可能；落空时给一个已关闭的通道，本流按「无数据」正常结束，✗ 不 panic
+        //   （panic 会断掉整条 HTTP 连接，比空流更糟）。
+        let (idle_tx, idle_rx) = mpsc::channel::<EventEnvelope>(1);
+        drop(idle_tx);
+        SubscriberStream {
+            bus: self.bus,
+            slot: self.slot,
+            rx: taken.unwrap_or(idle_rx),
+            auth,
+            token: self.token,
+            hello: Some(EventEnvelope {
+                generation: self.generation,
+                sequence: self.baseline,
+                name: HELLO_EVENT,
+                payload: serde_json::Value::Null,
+            }),
+        }
+    }
+}
+
+// ── 订阅者流 ────────────────────────────────────────────
+
+/// 手写的流实现：`Sse` 要的正是 `Stream<Item = Result<Event, E>>`。
+/// ✓ 不引 `futures-util` 作直接依赖：`tokio_stream::Stream` 是 `futures_core::Stream` 的再导出
+///   （tokio-stream-0.1.19 `src/lib.rs:117`，不在任何 feature 门内），
+///   而 `Cargo.toml:18` 已声明 `tokio-stream`。
+/// ✓ 帧序固定为 hello → resync（若标志已置）→ 数据帧：溢出时通道是满的，resync 只能走
+///   带外标志那一路，先出控制帧才谈得上「让客户端知道要重拉」。
+/// 位置：`Sse` 的组装与响应头在 `server::events_stream`，本类型只产帧。
+pub struct SubscriberStream {
+    bus: EventBus,
+    slot: Arc<Slot>,
+    rx: mpsc::Receiver<EventEnvelope>,
+    auth: Arc<Mutex<AuthManager>>,
+    /// 本流所属会话的 token：只用于向认证层问「还活着吗」，✗ 不得进日志与载荷。
+    token: String,
+    /// 待发的 hello（取走即 `None`）。
+    hello: Option<EventEnvelope>,
+}
+
+impl SubscriberStream {
+    /// 判据：会话是否仍然活着——存在性与绝对期限两腿全走认证层的同一枚原语。
+    /// ✓ 持锁区只做一次查表（纯内存），守卫是本语句的临时量，✗ 不得提到外层跨住后续动作。
+    /// 依据：`auth::AuthManager::session_is_live` 正是为「只带 Cookie、带不了 CSRF 头」的
+    ///   `EventSource` 通道定的那枚判定原语（`verify` 在这一档恒假，✗ 不得用它）。
+    fn session_live(&self) -> bool {
+        lock_unpoisoned(&self.auth).session_is_live(&self.token)
+    }
+
+    /// 判据：控制帧（hello / resync）的唯一构造点。
+    /// 依据：载荷只有整型、常量事件名与 `null`，`serde_json` 对这类值不可能失败（无 `f64`
+    ///   ⇒ 无 NaN 一档）⇒ 这里的 `expect` 不是吞错，而是把「不可能的编码错误」按 panic 处理，
+    ///   与 `server::build` 对公共头的同一口径。
+    fn control_frame(generation: u64, sequence: u64, name: &'static str) -> SseEvent {
+        let envelope = EventEnvelope {
+            generation,
+            sequence,
+            name,
+            payload: serde_json::Value::Null,
+        };
+        SseEvent::default().data(serde_json::to_string(&envelope).expect("控制帧必须可序列化"))
+    }
+
+    /// 判据：数据帧编码——超过 `Limits::MAX_EVENT_BYTES` 的一律不发（协议 §5「每条事件最大
+    ///   256 KiB」），由调用侧置 resync；✗ 不得截断后发送（截断的 JSON 前端解析失败，
+    ///   比「知道要重拉」更糟）。
+    /// 依据：`Event::data` 只在「同一 Event 已写过 data」时 panic（axum-0.8.9
+    ///   `src/response/sse.rs:231-233`），本模块每帧新建 Event ⇒ 只写一次；换行不会踩 panic——
+    ///   它被拆成多条 `data:` 行（同文件 178-187），而 `serde_json` 把字符串里的控制字符
+    ///   一律转义 ⇒ 载荷本身不带裸换行，一帧仍是一条 `data:`。
+    fn encode(&self, envelope: &EventEnvelope) -> Option<SseEvent> {
+        let body = serde_json::to_string(envelope).ok()?;
+        if body.len() > Limits::MAX_EVENT_BYTES {
+            return None;
+        }
+        Some(SseEvent::default().data(body))
+    }
+}
+
+impl tokio_stream::Stream for SubscriberStream {
+    type Item = Result<SseEvent, Infallible>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        loop {
+            // ✓ 每一轮 poll 都先复核会话：到期与撤销都在这一档结束长连接（判据见 `session_live`）。
+            if self.slot.closed.load(Ordering::Acquire) || !self.session_live() {
+                self.slot.closed.store(true, Ordering::Release);
+                return Poll::Ready(None);
+            }
+            if let Some(hello) = self.hello.take() {
+                let frame = Self::control_frame(hello.generation, hello.sequence, HELLO_EVENT);
+                return Poll::Ready(Some(Ok(frame)));
+            }
+            if self.slot.resync.swap(false, Ordering::AcqRel) {
+                let frame = Self::control_frame(
+                    self.bus.generation,
+                    self.bus.shared.seq.load(Ordering::Acquire),
+                    RESYNC_EVENT,
+                );
+                return Poll::Ready(Some(Ok(frame)));
+            }
+            match self.rx.poll_recv(cx) {
+                Poll::Ready(Some(envelope)) => match self.encode(&envelope) {
+                    Some(event) => return Poll::Ready(Some(Ok(event))),
+                    // 事件过大：置标志后回到循环顶部，本轮就把重同步帧发出去。
+                    None => self.slot.resync.store(true, Ordering::Release),
+                },
+                // 发送端随订阅行一起析构（顶掉 / 撤销 / 关停），到这里就是「本流结束」。
+                Poll::Ready(None) => return Poll::Ready(None),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    }
+}
+
+impl Drop for SubscriberStream {
+    /// 判据：连接关闭必须摘掉订阅行（HTTP 层断开不会另行通知总线）。
+    /// 位置：只摘自己那一行的判据见 `EventBus::detach`。
+    fn drop(&mut self) {
+        self.bus.detach(&self.token, &self.slot);
+    }
+}
+
+// ── 代际槽位 ────────────────────────────────────────────
+
+/// 监听回调要用的「当前总线」槽位。
+/// 判据：监听只装一次、事件按「当前 bus」路由——✗ 把 `Arc<EventBus>` 固定进监听闭包会让
+///   换端口/换网卡之后新建的 bus 永远收不到事件（表现为 SSE 从此不再更新）。
+/// 依据：协议 §9「事件监听只安装一次，回调按当前代际把事件投给现在的 bus」。
+pub struct EventBusSlot {
+    current: Mutex<Option<Arc<EventBus>>>,
+}
+
+impl EventBusSlot {
+    /// 建空槽：未起服务时监听已在，但投不到任何 bus 上（`with` 落空即弃）。
+    #[allow(dead_code)]
+    pub fn new() -> Self {
+        Self {
+            current: Mutex::new(None),
+        }
+    }
+
+    /// 判据：新代际进入时整枚替换旧 bus。
+    /// ✓ 旧 bus 的关停由运行期层负责（先装新、后关旧），✗ 不得在槽位里顺手 `shutdown`：
+    ///   这里没有「哪个是旧的」的语义，跨代动作属于启停层。
+    #[allow(dead_code)]
+    pub fn install(&self, bus: Arc<EventBus>) {
+        *lock_unpoisoned(&self.current) = Some(bus);
+    }
+
+    /// 判据：关停时先摘槽、再关流——摘槽之后到达的事件投不到任何 bus（`with` 落空即弃），
+    ///   这正是「服务已停却还在往队列里塞事件」的挡板。
+    #[allow(dead_code)]
+    pub fn clear(&self) {
+        *lock_unpoisoned(&self.current) = None;
+    }
+
+    /// 判据：在锁外跑 `f`。
+    /// ✓ 克隆出的 `Arc<EventBus>` 是局部量、槽锁在调用 `f` 之前已释放：`f` 里要取订阅表锁，
+    ///   两把锁嵌套等于凭空多出一条边（AGENTS 纪律 2）。
+    /// 依据：`Arc` 克隆只是计数 +1，取到句柄后 bus 本体不会被槽的替换释放掉。
+    pub fn with<F: FnOnce(&Arc<EventBus>)>(self: &Arc<Self>, f: F) {
+        let bus = lock_unpoisoned(&self.current).clone();
+        if let Some(bus) = bus {
+            f(&bus);
+        }
+    }
+}
+
+impl Default for EventBusSlot {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// ── 监听安装 ────────────────────────────────────────────
+
+/// 判据：把协议 §9 的转发清单挂成本机监听；**只装一次**，与服务代际无关。
+/// ✓ 用 `listen` 而不是 `once`：转发是长期职责，一次性监听在第一条事件后就失效。
+/// ✓ 回调体只有「退出检查 + 一次有界投递」两件事：无枚举、无网络、无 await、无 sleep
+///   （AGENTS 纪律 15 + 协议 §2「监听回调只做退出检查和有界非阻塞投递」）。
+/// 依据：`app.emit` 在调用线程上同步跑监听器（纪律 5），而多数 emit 点在本机主线程上。
+/// ✓ 不保留返回的 `EventId`（不撤销监听，它与进程同寿命）：换代靠 `EventBusSlot`，
+///   ✗ 不得靠「重挂一次监听」——那会在同一条事件上留下两个投递者。
+/// 位置：`config-changed` 的投影分流在回调里按事件名选入口（`publish_config_filtered`），
+///   字段清单本身仍只有一份（`model::RemoteConfig`）。
+/// ⚠ 本函数在**非测试**编译图里暂无消费点：装配位置在运行期启停层（与 `server::router`
+///   同批接线）。✗ 不得因此改成整块或整文件豁免。
+#[allow(dead_code)]
+pub fn install_listeners(app: &AppHandle, slot: Arc<EventBusSlot>) {
+    for &name in FORWARDED_EVENTS {
+        let slot = slot.clone();
+        app.listen(name.to_string(), move |event: HostEvent| {
+            if is_exiting() {
+                return;
+            }
+            // ✓ 载荷在本线程解析成 `Value`（纯内存）：封套的 `payload` 口径是 JSON 值，
+            //   ✗ 不得把裸字符串塞进去（前端按对象取值）；解析不出来按「投不出去」留洞。
+            let parsed = serde_json::from_str::<serde_json::Value>(event.payload());
+            slot.with(|bus| match parsed {
+                Ok(payload) if name == CONFIG_EVENT => bus.publish_config_filtered(payload),
+                Ok(payload) => bus.publish(name, payload),
+                Err(_) => bus.discard_event(),
+            });
+        });
+    }
+}
+
+// ── 测试 ────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lan_control::auth::{AuthLimits, AuthManager, Clock};
+    use std::task::Waker;
+    // 生产侧刻意全限定写 `impl tokio_stream::Stream`（不把同名 trait 带进模块作用域），
+    // 用例要调 `poll_next` 则必须把它 import 进来。
+    use tokio_stream::Stream;
+
+    /// 可控时钟：会话到期那一档必须能人为越线（真实时钟要等 60 秒，✗ 不得用 sleep 赌时序）。
+    struct TickClock(AtomicU64);
+
+    impl TickClock {
+        fn at(ms: u64) -> Arc<Self> {
+            Arc::new(Self(AtomicU64::new(ms)))
+        }
+
+        fn advance_to(&self, ms: u64) {
+            self.0.store(ms, Ordering::Release);
+        }
+    }
+
+    impl Clock for TickClock {
+        fn now_ms(&self) -> u64 {
+            self.0.load(Ordering::Acquire)
+        }
+    }
+
+    /// 一份带活会话的认证器 + 该会话的 token（订阅表按它索引，与端点取到的 Cookie 同源）。
+    /// ✗ token 是秘密：不得进断言消息与日志。
+    fn live_session(now: &Arc<TickClock>) -> (Arc<Mutex<AuthManager>>, String) {
+        let mut auth = AuthManager::new(AuthLimits::test_default(), now.clone());
+        let code = auth.access_code();
+        let session = auth
+            .try_login("192.0.2.7:54321", &code)
+            .expect("测试内用当前访问码登录必须成功");
+        (Arc::new(Mutex::new(auth)), session.token)
+    }
+
+    /// 手工推进一轮 `poll_next`。
+    /// ✓ 不引 `futures-util` 的 `StreamExt::next` / `futures` 的 `poll!`：本模块的判定只覆盖
+    ///   「有货立刻 Ready」与「无货 Pending」两档，空转 waker 足以判这两档。
+    /// 依据：`poll_recv` 在队列非空时不经唤醒即返回 Ready
+    ///   （tokio-1.53.1 `src/sync/mpsc/bounded.rs:650`），`Waker::noop` 是 std 常量构造。
+    fn poll_frame(stream: Pin<&mut SubscriberStream>) -> Poll<Option<SseEvent>> {
+        let mut cx = Context::from_waker(Waker::noop());
+        match stream.poll_next(&mut cx) {
+            Poll::Ready(Some(Ok(event))) => Poll::Ready(Some(event)),
+            // `Infallible` 无值可构 ⇒ 这一档写出来只为让「流不会失败」是编译期事实。
+            Poll::Ready(Some(Err(e))) => match e {},
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    /// 判据取值：`sse::Event` 的字段全私有且无 getter（axum-0.8.9 `src/response/sse.rs:171`
+    ///   只 derive 了 `Debug`）⇒ 按「帧里带哪枚事件名」判定。
+    /// 依据：hello / resync / 业务事件三档的载荷各自唯一含其事件名，且测试载荷刻意不含
+    ///   `hello` / `resync` 两词 ⇒ 子串判定不会串档。
+    fn frame_carries(event: &SseEvent, name: &str) -> bool {
+        format!("{:?}", event).contains(name)
+    }
+
+    /// 判据：转发白名单 = 协议 §9 的八枚，集合与顺序都定死；`config-changed` 必须在清单内
+    ///   （投影分支挂在这枚事件上）。
+    /// 可证伪：从清单里删任一枚、加 `switch-tab` / `shortcut-recorded` / `update-available`
+    ///   或改成重复项 ⇒ 转红。
+    #[test]
+    fn forwarded_list_is_the_protocol_nine_set() {
+        let expected: &[&str] = &[
+            "24g-battery-updated",
+            "bt-battery-updated",
+            "devices-changed",
+            "audio-devices-changed",
+            "volume-changed",
+            "a2dp-changed",
+            "config-changed",
+            "locale-changed",
+        ];
+        assert_eq!(FORWARDED_EVENTS, expected, "白名单必须与 §9 同项同序");
+        for denied in ["switch-tab", "shortcut-recorded", "update-available"] {
+            assert!(
+                !FORWARDED_EVENTS.contains(&denied),
+                "{denied} 属「最容易被顺手加进来」的一类，必须不转发"
+            );
+        }
+        assert!(
+            FORWARDED_EVENTS.contains(&CONFIG_EVENT),
+            "投影入口只服务清单内的这一枚事件"
+        );
+        let mut uniq = FORWARDED_EVENTS.to_vec();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(uniq.len(), FORWARDED_EVENTS.len(), "清单不得有重复项");
+    }
+
+    /// 判据：订阅者按**会话**唯一；同一会话第二次连接顶掉第一条（旧流必须收到结束信号，
+    /// 不能留下双份连接吃掉 16 个额度）。
+    #[test]
+    fn one_stream_per_session_with_replacement() {
+        let bus = EventBus::new(7);
+        let a1 = bus.subscribe("t1").unwrap();
+        let a2 = bus.subscribe("t1").unwrap();
+        assert!(a1.is_closed(), "旧订阅应被关闭");
+        let n = bus.subscriber_count();
+        assert_eq!(n, 1, "同一会话只占一个 SSE 名额");
+        let _ = a2;
+    }
+
+    /// 判据：总额度满时**新会话被拒**、同会话重连仍被接受；拒掉的订阅不得在表里留半行。
+    /// 依据：§5 的「每会话 1 条」与「总计 16 条」是两档，前者靠顶掉、后者靠拒；
+    ///   ✗ 不得靠挤掉别人的连接腾名额（会话存在性归认证层，本层无裁决权）。
+    /// 可证伪：把 `subscribe` 的额度判定删掉或移到 `insert` 之后 ⇒ 前两断言即红。
+    #[test]
+    fn total_cap_rejects_new_subscription() {
+        let bus = EventBus::new(1);
+        for i in 0..Limits::MAX_SSE_TOTAL {
+            let kept = bus.subscribe(&format!("t{i}")).expect("额度内必须接受");
+            assert!(!kept.is_closed());
+        }
+        assert_eq!(bus.subscriber_count(), Limits::MAX_SSE_TOTAL);
+        let again = bus
+            .subscribe("t0")
+            .expect("满额时的同会话重连必须被接受（顶掉自己那一行）");
+        assert_eq!(bus.subscriber_count(), Limits::MAX_SSE_TOTAL);
+        assert!(bus.subscribe("latecomer").is_err(), "超总额度必须拒");
+        assert_eq!(
+            bus.subscriber_count(),
+            Limits::MAX_SSE_TOTAL,
+            "被拒的订阅不得在表里留行"
+        );
+        let _ = again;
+    }
+
+    /// 判据：队列溢出置 `resync_needed`，✗ 不得静默丢事件（前端只能靠序列号缺口触发重拉，
+    /// 而缺口必须在溢出时**仍然**可见——丢掉序列号就等于「看不出丢了」）。
+    #[test]
+    fn overflow_marks_resync_and_keeps_sequence_monotonic() {
+        let bus = EventBus::new(1);
+        let sub = bus.subscribe("t").unwrap();
+        for i in 0..(Limits::EVENT_QUEUE + 10) {
+            bus.publish("volume-changed", serde_json::json!({"i": i}));
+        }
+        assert!(sub.take_resync_flag(), "溢出后必须请求重同步");
+        let mut last = 0;
+        while let Some(ev) = sub.try_next() {
+            assert!(ev.sequence > last);
+            last = ev.sequence;
+        }
+        assert!(last >= Limits::EVENT_QUEUE as u64, "序列号不得回绕或复用");
+    }
+
+    /// 判据：`discard_event` 是「投不出去」的唯一落点——必须既消耗序号（留洞）又向全体请求
+    ///   重同步，且重同步标志一次只出一帧。
+    /// 可证伪：把 `discard_event` 的 `fetch_add` 删掉 ⇒ 空洞断言红；删掉置标志那一步 ⇒
+    ///   第一条 resync 断言红。
+    #[test]
+    fn discard_event_leaves_a_sequence_hole_and_asks_resync() {
+        let bus = EventBus::new(1);
+        let sub = bus.subscribe("t").unwrap();
+        bus.publish("devices-changed", serde_json::json!({"slot": 1}));
+        bus.discard_event();
+        bus.publish("devices-changed", serde_json::json!({"slot": 2}));
+        let first = sub.try_next().expect("第一条必须入队");
+        let second = sub.try_next().expect("第二条必须入队");
+        assert_eq!(
+            second.sequence - first.sequence,
+            2,
+            "被丢掉的那一条必须留下可见的序号空洞"
+        );
+        assert!(sub.take_resync_flag(), "丢弃必须请求客户端重拉");
+        assert!(!sub.take_resync_flag(), "重同步标志读一次清一次");
+    }
+
+    /// 判据：`config-changed` 的转发必须过**正向字段清单**——这里刻意灌入「整份 Config 当 payload」
+    /// 的来路（真实 emit 就是这个形状），断言出去的事件只剩 RemoteConfig 的键。
+    /// 可证伪：把 `from_value::<RemoteConfig>` 换成原样转发 ⇒ 第二条断言立刻转红。
+    #[test]
+    fn published_config_is_filtered_by_the_allowlist() {
+        let bus = EventBus::new(1);
+        let sub = bus.subscribe("t").unwrap();
+        let mut cfg = crate::config::Config {
+            lan_control_enabled: true,
+            ..Default::default()
+        };
+        cfg.shutdown_volume_devices.insert("k".into(), 0.2);
+        bus.publish_config_filtered(serde_json::to_value(&cfg).unwrap());
+        let ev = sub.try_next().expect("应有事件");
+        let obj = ev.payload.as_object().unwrap();
+        assert!(!obj.contains_key("lan_control_enabled"));
+        assert!(!obj.contains_key("shutdown_volume_devices"));
+        assert!(!obj.contains_key("log_level"));
+        assert!(obj.contains_key("mute_lock"));
+        assert!(obj.contains_key("theme_mode"));
+    }
+
+    /// 判据：投影失败（清单字段形状不符）一律「不发 + 留洞」，✗ 不得退化成原样转发。
+    /// 依据：`RemoteConfig` 忽略未知键但不忽略类型不符的已声明键 ⇒ 灌一个坏 `theme_mode`
+    ///   就能把反序列化逼到 `Err` 支（真实来路是配置结构变更后的旧载荷）。
+    /// 可证伪：把 `publish_config_filtered` 的 `Err` 支改成 `publish(CONFIG_EVENT, payload)`
+    ///   ⇒ 「不得发出任何事件」那条红。
+    #[test]
+    fn unprojectable_config_payload_is_not_forwarded() {
+        let bus = EventBus::new(1);
+        let sub = bus.subscribe("t").unwrap();
+        bus.publish_config_filtered(serde_json::json!({"theme_mode": 5, "mute_lock": "yes"}));
+        assert!(
+            sub.try_next().is_none(),
+            "投影失败不得发出任何事件（未过滤载荷一个键都不许外泄）"
+        );
+        assert!(
+            sub.take_resync_flag(),
+            "投影失败按「投不出去」处理：必须请求重拉"
+        );
+        assert_eq!(bus.subscriber_count(), 1, "失败路径不得摘掉订阅行");
+    }
+
+    /// 判据：撤销只关该会话（§7 的退出语义），留下的会话照常收事件且名额即刻归还。
+    /// 可证伪：`close_session` 改成 `shutdown` ⇒ 「不得牵连其它会话」红；只置标志不摘行
+    ///   ⇒ 名额断言红。
+    #[test]
+    fn close_session_only_closes_that_session() {
+        let bus = EventBus::new(1);
+        let keep = bus.subscribe("keep").unwrap();
+        let gone = bus.subscribe("gone").unwrap();
+        bus.close_session("gone");
+        assert!(gone.is_closed(), "被撤销的订阅必须收到结束信号");
+        assert!(!keep.is_closed(), "撤销不得牵连其它会话");
+        assert_eq!(bus.subscriber_count(), 1, "撤销必须腾出名额");
+        bus.publish("locale-changed", serde_json::json!({"lang": "zh"}));
+        assert!(keep.try_next().is_some(), "留下的会话照常收事件");
+        assert!(gone.try_next().is_none(), "已撤销的订阅不再取件");
+    }
+
+    /// 判据：`shutdown` 后 publish 不投递、订阅流结束；跨代事件在 `EventEnvelope` 层可被前端判弃。
+    #[test]
+    fn shutdown_stops_delivery() {
+        let bus = EventBus::new(3);
+        let sub = bus.subscribe("t").unwrap();
+        bus.shutdown();
+        bus.publish("devices-changed", serde_json::json!(null));
+        assert!(sub.try_next().is_none());
+        assert!(sub.is_closed(), "关停必须让每条在飞的流在下一次 poll 结束");
+        assert_eq!(bus.subscriber_count(), 0, "关停必须清空名额");
+        assert!(
+            bus.subscribe("late").is_err(),
+            "关停后的总线不得再接受新订阅（代际已死）"
+        );
+    }
+
+    /// 判据：每条封套带上建总线时定死的代际号——前端据此丢弃跨代事件（§9）。
+    /// 可证伪：把 `generation` 改成发布时现取某个全局值 ⇒ 两条断言同批红。
+    #[test]
+    fn envelopes_carry_the_bus_generation() {
+        let bus = EventBus::new(42);
+        let sub = bus.subscribe("t").unwrap();
+        bus.publish("devices-changed", serde_json::json!([]));
+        let ev = sub.try_next().expect("应有事件");
+        assert_eq!(ev.generation, 42);
+        let other = EventBus::new(43);
+        let other_sub = other.subscribe("t").unwrap();
+        other.publish("devices-changed", serde_json::json!([]));
+        assert_eq!(other_sub.try_next().expect("应有事件").generation, 43);
+    }
+
+    /// 判据：新连接**先订阅队列、再发 hello**（§9 的次序）——转换前入队的事件仍能在 hello
+    ///   之后取到，hello 携带的是订阅那一刻的序号基线。
+    /// 可证伪：把 hello 改成由 `publish` 侧投递（进通道）⇒ 「首帧是 hello」红
+    ///   （通道里数据帧排在更前）。
+    #[test]
+    fn hello_frame_precedes_queued_data() {
+        let clock = TickClock::at(1_000);
+        let (auth, token) = live_session(&clock);
+        let bus = EventBus::new(9);
+        let sub = bus.subscribe(&token).unwrap();
+        bus.publish("volume-changed", serde_json::json!({"target": 1}));
+        let mut stream = Box::pin(sub.into_stream(auth));
+        let Poll::Ready(Some(first)) = poll_frame(stream.as_mut()) else {
+            panic!("首帧必须是 hello");
+        };
+        assert!(frame_carries(&first, HELLO_EVENT));
+        assert!(
+            !frame_carries(&first, "volume-changed"),
+            "订阅与 hello 之间发生的事件必须排在 hello 之后"
+        );
+        let Poll::Ready(Some(second)) = poll_frame(stream.as_mut()) else {
+            panic!("次帧应是排队中的数据");
+        };
+        assert!(frame_carries(&second, "volume-changed"));
+        assert!(poll_frame(stream.as_mut()).is_pending(), "队列排空后应挂起");
+    }
+
+    /// 判据：撤销会话后本流必须结束——红点只可能来自「每轮 poll 复核会话」这条腿
+    ///   （撤销只动认证层的会话表，完全不碰总线）。
+    /// 可证伪：删掉 `poll_next` 里的 `!self.session_live()` 一档 ⇒ 流会一直挂在 Pending 上，
+    ///   `Ready(None)` 断言红；把复核挪到握手（只判一次）⇒ 同一档红。
+    #[test]
+    fn stream_ends_when_session_revoked() {
+        let clock = TickClock::at(1_000);
+        let (auth, token) = live_session(&clock);
+        let bus = EventBus::new(1);
+        let sub = bus.subscribe(&token).unwrap();
+        let mut stream = Box::pin(sub.into_stream(auth.clone()));
+        assert!(
+            matches!(poll_frame(stream.as_mut()), Poll::Ready(Some(_))),
+            "首帧应是 hello"
+        );
+        assert!(
+            poll_frame(stream.as_mut()).is_pending(),
+            "会话还活着时不得提前结束"
+        );
+        lock_unpoisoned(&auth).revoke(&token);
+        assert!(
+            matches!(poll_frame(stream.as_mut()), Poll::Ready(None)),
+            "撤销后下一轮 poll 必须结束本流"
+        );
+        drop(stream);
+        assert_eq!(bus.subscriber_count(), 0, "流结束必须归还名额");
+    }
+
+    /// 判据：期限越线同样必须断流（§9「会话期限必须在长连接存活期间复核，不能只在握手校验」）。
+    /// 依据：`AuthLimits::test_default()` 的 TTL = 60 秒，假时钟一步越线。
+    /// 可证伪：`session_live` 改成只在建流时判一次（缓存成字段）⇒ 本断言红。
+    #[test]
+    fn stream_ends_when_session_expires() {
+        let clock = TickClock::at(1_000);
+        let (auth, token) = live_session(&clock);
+        let bus = EventBus::new(1);
+        let sub = bus.subscribe(&token).unwrap();
+        let mut stream = Box::pin(sub.into_stream(auth));
+        assert!(matches!(poll_frame(stream.as_mut()), Poll::Ready(Some(_))));
+        assert!(poll_frame(stream.as_mut()).is_pending());
+        let ttl = AuthLimits::test_default().session_ttl_ms;
+        clock.advance_to(1_000 + ttl);
+        assert!(
+            matches!(poll_frame(stream.as_mut()), Poll::Ready(None)),
+            "到期会话的流必须结束"
+        );
+    }
+
+    /// 判据：超过 §5 每条上限的事件**不发出去**，换成一条 resync 帧；✗ 不得截断发送。
+    /// 依据：截断的 JSON 前端解析失败，比「知道要重拉」更糟。
+    /// 可证伪：把 `encode` 的超限分支改成 `Some(...)`（照发）⇒ 「次帧必须是 resync」红。
+    #[test]
+    fn oversize_event_turns_into_resync_frame() {
+        let clock = TickClock::at(1_000);
+        let (auth, token) = live_session(&clock);
+        let bus = EventBus::new(1);
+        let sub = bus.subscribe(&token).unwrap();
+        let blob = "x".repeat(Limits::MAX_EVENT_BYTES);
+        bus.publish("devices-changed", serde_json::json!({"blob": blob}));
+        let mut stream = Box::pin(sub.into_stream(auth));
+        let Poll::Ready(Some(first)) = poll_frame(stream.as_mut()) else {
+            panic!("首帧应是 hello");
+        };
+        assert!(frame_carries(&first, HELLO_EVENT));
+        let Poll::Ready(Some(second)) = poll_frame(stream.as_mut()) else {
+            panic!("超限事件必须换成一条重同步帧");
+        };
+        assert!(frame_carries(&second, RESYNC_EVENT));
+        assert!(
+            !frame_carries(&second, "blob"),
+            "超限载荷的一个字节都不得下发"
+        );
+        assert!(
+            poll_frame(stream.as_mut()).is_pending(),
+            "重同步帧一次只出一帧，不得重复刷屏"
+        );
+    }
+
+    /// 判据：流析构只摘自己那一行——同会话重连后，旧流析构✗ 不得把刚接上的新行删掉。
+    /// 可证伪：把 `detach` 的指针比对删掉（无条件按 token 删）⇒ 「名额应为 1」红，
+    ///   且新流再也收不到事件。
+    #[test]
+    fn drop_stream_frees_slot_without_evicting_replacement() {
+        let clock = TickClock::at(1_000);
+        let (auth, token) = live_session(&clock);
+        let bus = EventBus::new(1);
+        let first = bus.subscribe(&token).unwrap().into_stream(auth.clone());
+        let second = bus.subscribe(&token).unwrap();
+        drop(first);
+        assert_eq!(bus.subscriber_count(), 1, "旧流析构不得摘掉顶替上来的新行");
+        bus.publish("locale-changed", serde_json::json!({"lang": "en"}));
+        assert!(second.try_next().is_some(), "新流必须照常收事件");
+        // 无人顶替时，析构就是摘行（名额归还）。
+        let alone = bus.subscribe(&token).unwrap().into_stream(auth);
+        drop(alone);
+        assert_eq!(bus.subscriber_count(), 0, "没有替身时析构必须摘行");
+    }
+
+    /// 判据：监听按「当前 bus」路由（§9）——换代后事件只落到新 bus，摘槽后一律弃投。
+    /// 可证伪：把 `EventBusSlot::install` 改成只在空槽时写入 ⇒ 换代那条红；
+    ///   `clear` 不落空 ⇒ 末条红。
+    #[test]
+    fn event_bus_slot_routes_only_to_the_current_bus() {
+        let slot = Arc::new(EventBusSlot::new());
+        // 空槽时 `with` 必须静默落空（服务未起 ⇒ 事件无处可投，✗ 不得 panic）。
+        slot.with(|bus| bus.publish("locale-changed", serde_json::json!({"lang": "zh"})));
+        let old = Arc::new(EventBus::new(1));
+        slot.install(old.clone());
+        let old_sub = old.subscribe("t").unwrap();
+        slot.with(|bus| bus.publish("locale-changed", serde_json::json!({"lang": "zh"})));
+        assert!(
+            old_sub.try_next().is_some(),
+            "装进去的 bus 必须收到路由来的事件"
+        );
+        let fresh = Arc::new(EventBus::new(2));
+        let fresh_sub = fresh.subscribe("t").unwrap();
+        slot.install(fresh.clone());
+        slot.with(|bus| bus.publish("locale-changed", serde_json::json!({"lang": "en"})));
+        assert!(fresh_sub.try_next().is_some(), "换代后事件要落到新 bus");
+        assert!(old_sub.try_next().is_none(), "旧 bus 不得再被写入");
+        slot.clear();
+        slot.with(|bus| bus.publish("locale-changed", serde_json::json!({"lang": "fr"})));
+        assert!(fresh_sub.try_next().is_none(), "摘槽之后不得再有任何投递");
+    }
+
+    /// 判据：**调用点钉死**——监听回调体只做「查退出标志 + 载荷解析 + 按事件名选投递入口」，
+    ///   ✗ 不得回查 `CONFIG`（同线程自死锁，纪律 5/7）、✗ 不得 await / sleep / 起任务 /
+    ///   用一次性监听，✗ 配置事件不得绕过投影入口。
+    /// 依据：`install_listeners` 需要真 `AppHandle`，本机无法在单测里构造 ⇒ 只能钉调用点文本
+    ///   （仓内同手法见 `window_material.rs` 的 SWCA 调用点用例）；切片刻意从函数签名起，
+    ///   使函数自身的文档注释（提到 `config::with_config` 等词）不参与判定。
+    /// 可证伪：在回调里加一句 `crate::config::with_config(...)` 或 `.await` ⇒ 对应断言红。
+    #[test]
+    fn listener_callback_body_stays_bounded() {
+        let src = include_str!("events.rs");
+        let fn_start = src
+            .find("pub fn install_listeners")
+            .expect("监听安装入口必须还在");
+        let tests_start = src.find("mod tests").expect("测试模块边界必须还在");
+        let body = &src[fn_start..tests_start];
+        assert!(body.contains("if is_exiting()"), "回调必须先查退出标志");
+        assert!(
+            body.contains("app.listen("),
+            "转发是长期职责，必须用 `app.listen`"
+        );
+        assert!(
+            body.contains("bus.publish_config_filtered(payload)"),
+            "配置事件必须走投影入口"
+        );
+        for banned in [
+            "with_config",
+            "crate::config::",
+            ".await",
+            "sleep(",
+            "spawn",
+            "listen_once",
+            "emit(",
+        ] {
+            assert!(
+                !body.contains(banned),
+                "回调体出现 {banned}：它会在 emit 线程上做重活或回查 CONFIG"
+            );
+        }
+    }
+}

@@ -5,6 +5,7 @@
 pub(crate) mod assets;
 pub(crate) mod auth;
 pub(crate) mod dispatch;
+pub(crate) mod events;
 pub(crate) mod model;
 pub(crate) mod network;
 pub(crate) mod server;

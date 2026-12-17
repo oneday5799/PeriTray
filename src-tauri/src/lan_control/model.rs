@@ -259,8 +259,12 @@ impl LanControlOptions {
 /// ✓ `config-changed` 的远程分支必须用 `from_value::<RemoteConfig>(payload)` 反序列化，
 ///   复用**同一份字段清单**。
 /// ✗ 不得在消费点另写第二份字段清单。
+/// ✓ 反序列化**不带** `deny_unknown_fields`：`config-changed` 的载荷是整份 `Config`，
+///   键数远多于本清单（本机字段 60+ 对清单 16），加严格门则每一次投影都失败。
+/// 依据：正向清单的语义就是「未声明的键不进载荷」，未知键忽略与本机新增字段默认不外泄
+///   是同一件事的两面（见上条 `✗` 负向投影）。
 #[allow(dead_code)]
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RemoteConfig {
     pub hidden_devices: Vec<String>,
     pub hidden_groups: Vec<String>,
