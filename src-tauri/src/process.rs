@@ -770,6 +770,11 @@ unsafe extern "system" fn session_watch_wnd_proc(
         // 先关门再落盘：闸门立刻挡住后续自发投递，flush 保住退出路径的最后几行
         set_exiting();
         append_log("[main] 系统关机/注销：收到 ENDSESSION，进程即将退出");
+        // ✓ 局域网关停必须投在闸门之后、flush 线程之前（判据与「为什么不是仪式」见
+        //   `lan_control::request_shutdown`）：flush 窗口内 tokio 运行时仍活着，actor 还
+        //   能把这枚动作 poll 掉；投在 `exit(0)` 之后就是空投。本函数只有 `hwnd`，
+        //   故走与 `audio_notify` / `a2dp_sink` 同族的无参入口。
+        crate::lan_control::request_shutdown();
         std::thread::spawn(|| {
             flush_log();
             crate::config::flush_persist();

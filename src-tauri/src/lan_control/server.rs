@@ -235,7 +235,7 @@ pub struct AppState {
     /// 监听端口。✓ `Host` 与 `Origin` 的端口比对用它，✗ 不得从 `bound` 推断。
     pub port: u16,
     /// 服务代际：页面与事件流据此丢弃跨代残留。
-    /// ⚠ 本字段只搬运、不消费：跨代判弃在事件载荷里做（`events::Event` 的 `generation` 键），
+    /// ⚠ 本字段只搬运、不消费：跨代判弃在事件载荷里做（`events::EventEnvelope` 的 `generation` 键），
     ///   服务端端点不读它；读点出现前先留位，✗ 不得靠删字段消警告。
     #[allow(dead_code)]
     pub generation: u64,

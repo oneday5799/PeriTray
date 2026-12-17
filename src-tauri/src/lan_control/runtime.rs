@@ -433,6 +433,9 @@ async fn run(inner: Arc<Inner>, mut rx: mpsc::Receiver<Action>) {
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // `interval` 的首跳立即完成，那会儿还没有可复核的服务 ⇒ 跳过它，白跑一次 Win32 枚举没有意义。
     ticker.tick().await;
+    // ✓ 终态只播一次：`Shutdown` 臂里的 `shutdown_now` 已经播过 Stopped，循环尾再走一遍
+    //   就是同一事实两条流（状态广播的唯一投递点是 `Inner::publish`，两条腿共用）。
+    let mut shutdown_done = false;
     loop {
         tokio::select! {
             action = rx.recv() => match action {
@@ -445,6 +448,7 @@ async fn run(inner: Arc<Inner>, mut rx: mpsc::Receiver<Action>) {
                     // ✓ 回执失败只说明调用方已经不在了（无状态后果）；本任务紧接着收尾，
                     //   还在排队的后续动作随通道一起丢弃——那时服务已经停了，没有可谎报的状态。
                     let _ = reply.send(status);
+                    shutdown_done = true;
                     break;
                 }
                 // 所有 `Supervisor` 克隆析构 = actor 不再被任何人持有
@@ -457,7 +461,9 @@ async fn run(inner: Arc<Inner>, mut rx: mpsc::Receiver<Action>) {
     }
     // 收尾：通道断开时也可能还有服务在跑（`Supervisor` 被丢弃而端口还开着）⇒ 走同一套关停，
     // ✗ 不得留一条没人管的监听 socket。
-    inner.shutdown_now().await;
+    if !shutdown_done {
+        inner.shutdown_now().await;
+    }
 }
 
 impl Inner {
@@ -796,6 +802,12 @@ fn bind_failure(err: &std::io::Error) -> LanError {
 /// 依据：只比 `address` 会让「同一块地址换到别的网卡」被判成健康，而服务仍绑在旧网卡上，
 ///   事实就是迁了接口——与「✗ 不迁移到其他接口」同一条判据（`Inner::recheck`）。
 /// ⚠ `prefix_len` 不参与比对：改掩码不改绑定地址，远端准入的口径在 `network::peer_allowed`。
+/// ✓ 放宽方向要写尽：`name` / `metric` / `prefix_len` 三键单独变化都判「仍在」⇒ 不关停。
+/// 依据：正在跑的这一代用的是绑定时的快照行（`AppState::bound`），复核腿即便判失效也只是
+///   停服、不会重绑出新的掩码（判据见 `judge_recheck` 的「✗ 不得顺手重绑一个新代际」）
+///   ⇒ 停机把可达性直接归零，而掩码要刷新只能等用户发起的换代；`metric` 只在默认档选路时
+///   消费（`network::pick_default_interface`），`name` 只作界面显示，两者都碰不到已建立的
+///   监听 socket。
 fn still_bound(rows: &[LanInterface], bound: &LanInterface) -> bool {
     rows.iter()
         .any(|row| row.id == bound.id && row.address == bound.address)
@@ -1172,6 +1184,32 @@ mod tests {
         assert!(
             h.sup.status().desired.enabled,
             "进程退出的关停不得改写用户的开启意图（下次开机仍要按它恢复）"
+        );
+    }
+
+    /// 判据：`apply(disable)` 走的是优雅关停腿（`stop_current` 第 ⑤ 步在 `GRACEFUL_SHUTDOWN_MS`
+    ///   之内自己结束），✗ 不是「等满超时再 `abort`」的兜底腿——通知有没有送达换算成整趟耗时
+    ///   判，✗ 不去读日志、也不给生产腿加计时钩子。
+    /// 可证伪：摘掉 `stop_current` 里的 `notify.notify_one()` ⇒ 优雅腿收不到通知 ⇒ 只能等满
+    ///   上界再 abort ⇒ `timeout` 支转红（此前该腿只被「既不通知又不收尾」的合成注入间接覆盖）。
+    /// 依据：兜底那一档的下界就是常量 `GRACEFUL_SHUTDOWN_MS` = 2000ms，阈值取其一半 ⇒ 慢侧
+    ///   必然 ≥2 倍于阈值、快侧实测 0.2ms 量级远低于阈值，两侧之间不存在负载误判的中间带。
+    /// ⚠ ✗ 不得用 `sleep` 赌它「大概跑完了」；也不得开 `start_delay`（那是给晚到启动结果
+    ///   准备的注入，会让本用例量到的不再是「通知腿」这件事）。
+    #[tokio::test(flavor = "current_thread")]
+    async fn disable_completes_inside_the_graceful_window() {
+        let h = harness(None);
+        h.sup.apply(enable_opts(free_port())).await.unwrap();
+        let graceful = Duration::from_millis(Limits::GRACEFUL_SHUTDOWN_MS);
+        let probe = graceful / 2;
+        let began = std::time::Instant::now();
+        // 断言的是「整趟在阈值内返回」，即 `!elapsed()`：假时钟会让 axum 那条真实 IO 腿
+        // 永不结束，故只挂一层真实计时器包住整趟，不做自动推进。
+        let outcome = tokio::time::timeout(probe, h.sup.apply(disable_opts())).await;
+        let elapsed = began.elapsed();
+        assert!(
+            outcome.is_ok(),
+            "关闭整趟耗时 {elapsed:?}，已越过 {probe:?} ⇒ 优雅腿未被叫醒"
         );
     }
 

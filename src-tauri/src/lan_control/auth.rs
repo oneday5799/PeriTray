@@ -133,7 +133,7 @@ pub struct Session {
     ///   读点出现前先留位，✗ 不得靠删字段消警告。
     #[allow(dead_code)]
     pub peer: String,
-    /// ⚠ 本字段只搬运、不消费：过期判定读会话表的同名条目，不回读这里（`verify` / `is_live`）；
+    /// ⚠ 本字段只搬运、不消费：过期判定读会话表的同名条目，不回读这里（`verify` / `session_is_live`）；
     ///   读点出现前先留位，✗ 不得靠删字段消警告。
     #[allow(dead_code)]
     pub expires_at_ms: u64,

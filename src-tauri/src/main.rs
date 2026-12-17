@@ -1043,7 +1043,7 @@ fn main() {
             std::process::exit(1);
         }
     };
-    app.run(|app_handle, event| match event {
+    app.run(|_app_handle, event| match event {
         RunEvent::ExitRequested { .. } => {
             // 退出竞态闸（判据见 process::EXITING）：正常退出同样要停掉后台自发投递
             crate::process::set_exiting();
@@ -1051,10 +1051,11 @@ fn main() {
             // A2DP 连接由控制器线程收尾（对象析构可能阻塞，不在此同步等）
             crate::a2dp_sink::request_shutdown();
             // 局域网服务关停：投递进 actor 队列即返回，✗ 不在此 await（判据见
-            // lan_control::request_shutdown）。
+            // lan_control::request_shutdown）。✓ 无参形态与同族的 audio_notify / a2dp_sink
+            // 一致，哨兵窗口的关机腿共用同一入口（那里只有 hwnd，拿不到 AppHandle）。
             // ✓ 次序判据：必须在 set_exiting 之后——闸先立起来，关停链里的自发广播才会
             // 一律被拦（纪律 15）；反过来投在闸前，退出途中还会再叫醒一次主线程泵。
-            crate::lan_control::request_shutdown(app_handle);
+            crate::lan_control::request_shutdown();
         }
         // 兜底 flush：`RunEvent::Exit` 是所有正常退出路径（含托盘菜单 `app.exit`）
         // 的必经点，在此等日志队列排空，避免丢掉关停路径的最后几行——
