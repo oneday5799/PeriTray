@@ -1169,7 +1169,7 @@ mod tests {
             "前端 EXPECTED_PROTOCOL 未随 model::REMOTE_PROTOCOL_VERSION 同步"
         );
 
-        // 组 5（轻量）：状态条宿主节点——HTML 与脚本唯一一处「HTML ↔ JS」接缝。
+        // 组 5（轻量）：局域网宿主节点（状态条 + 退出入口）——HTML 与脚本唯一一处「HTML ↔ JS」接缝。
         for id in [
             "lan-status-bar",
             "lan-status-text",
@@ -1178,11 +1178,11 @@ mod tests {
         ] {
             assert!(
                 POPUP_LAN_JS.contains(&format!("getElementById(\"{id}\")")),
-                "状态条脚本不再按 {id} 取宿主节点（见 popup-lan.js 宿主节点段）"
+                "LAN 宿主脚本不再按 {id} 取宿主节点（见 popup-lan.js 宿主节点段）"
             );
             assert!(
                 POPUP_HTML.contains(&format!("id=\"{id}\"")),
-                "popup.html 的宿主节点 id {id} 已改名：状态条会静默失效"
+                "popup.html 的宿主节点 id {id} 已改名：状态条或退出入口会静默失效"
             );
         }
     }
