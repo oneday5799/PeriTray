@@ -17,9 +17,9 @@
 //!   主机键盘与主线程事件循环，远程化的风险换不来收益。
 //!
 //! ✓ 死代码豁免逐条挂（口径同 `model` 文件头）：只挂**本文件内也没有消费点**的项
-//!   ——`READ_COMMANDS` / `ALLOWED_COMMANDS` / `is_mutation` / `Executor` 及其构造器 /
-//!   `execute`，它们的真实消费者是尚未接线的 HTTP 端点层。
-//!   位置：回收条件 = 端点接线后逐条摘除豁免，✗ 不得改成整文件豁免。
+//!   ——`READ_COMMANDS`（端点只引 `is_mutation` 与 `ALLOWED_COMMANDS`，读清单今天只作
+//!   对账数据）与 `Executor` 及其构造器（生产变体 `Live` 的构造点在运行期启停层）。
+//!   位置：回收条件 = 对应消费点接线后逐条摘除豁免，✗ 不得改成整文件豁免。
 //! ⚠ 被已豁免项引用到的条目（`parse_command` / `RemoteCommand` / `GROUP_CATEGORIES` 等）
 //!   不会再单独报 never used，多挂一层只是给将来留账（逐条试摘后 check 与 clippy 零警告）。
 
@@ -82,7 +82,7 @@ const WRITE_COMMANDS: [&str; 19] = [
 /// 远程可执行的全部命令名（读 ∪ 写 = 32 条）。
 /// ✓ 与上面两表的并集必须逐项一致（测试 `whitelist_equals_read_plus_write_lists` 钉住），
 ///   ✗ 不得再抄第三份（手抄两份必然漂移）。
-#[allow(dead_code)]
+/// 位置：bootstrap 的 `capabilities` 直接引这里，✗ 前端不得另存一份命令清单。
 pub const ALLOWED_COMMANDS: [&str; 32] = [
     "get_devices",
     "get_devices_fresh",
@@ -129,7 +129,6 @@ const GROUP_CATEGORIES: [&str; 5] = ["Audio", "Usb", "Battery", "Monitor", "Othe
 /// 依据：一次蓝牙链路查询若进串行写队列，能阻塞全部音量/静音操作数十到数百毫秒，
 ///   而它不改变任何状态（测试 `read_commands_stay_out_of_the_mutation_queue`）。
 /// 位置：读写分类只在此判定，✗ 调用点不得自带清单。
-#[allow(dead_code)]
 pub fn is_mutation(name: &str) -> bool {
     name != "check_bt_connection" && WRITE_COMMANDS.contains(&name)
 }
@@ -749,6 +748,10 @@ pub fn parse_command(name: &str, args: &Value) -> Result<RemoteCommand, LanError
 
 /// 执行器用 enum 而不是 trait + dyn：实现只有两种且都要 `Send`，
 /// `async fn` 进 trait 要引 `async-trait` 或手写 `Pin<Box<dyn Future>>`，两者都不值得。
+/// ✓ `Clone` 是 `AppState` 需要的形态（路由的每个 handler 各持一份状态克隆）：`Live` 里的
+///   `AppHandle` 与 `Recording` 里的 `Arc` 本身就是廉价克隆句柄，✗ 不得改成按 `&Executor`
+///   传引用再把整份 `AppState` 塞进 `Arc` 之外另建一层。
+#[derive(Clone)]
 #[allow(dead_code)]
 pub enum Executor {
     /// 生产路径：按变体调用 crate 既有实现（线程口径见 `run_live`）。
@@ -1312,7 +1315,7 @@ async fn run_live(app: &tauri::AppHandle, cmd: RemoteCommand) -> Result<Value, L
 /// 校验 + 执行的**唯一**入口（先 parse 再 run）。
 /// ✓ HTTP 端点只准调本函数：`parse_command` 与 `Executor::run` 拆开只为可测；
 ///   绕开解析直呼 `run` = 未校验命令进入本机副作用。
-#[allow(dead_code)]
+/// 位置：唯一生产消费点是 `server` 的命令端点（额度准入之内）。
 pub async fn execute(exec: &Executor, name: &str, args: &Value) -> Result<Value, LanError> {
     exec.run(parse_command(name, args)?).await
 }

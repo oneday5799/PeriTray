@@ -26,11 +26,9 @@ use crate::lan_control::model::{LanError, Limits};
 /// 会话 Cookie 名。
 /// ✓ 端点层与前端只能引用这里。
 /// ✗ 不得各写字面量（改名会留下第二份口径）。
-#[allow(dead_code)]
 pub const SESSION_COOKIE: &str = "peritray_lan_session";
 
 /// 写请求的 CSRF 头名（HTTP 头名大小写不敏感，此处存小写形态供按名取值）。
-#[allow(dead_code)]
 pub const CSRF_HEADER: &str = "x-peritray-csrf";
 
 /// 访问码随机段长度 = 12 字节。
@@ -380,7 +378,8 @@ impl AuthManager {
     ///   只在握手判一次会让期限对已建立的连接形同虚设。
     /// ⚠ `now_required = false` 只跳过期复核，存在性与 CSRF 照判；认证判定路径
     ///   ✗ 不得传 false（首版无合法消费点，接线时若确无需要连同该参数一并回收）。
-    #[allow(dead_code)]
+    /// 位置：写通道端点的 CSRF 成对判定唯一落点在 `server`（命令与退出登录两支），
+    ///   门里那一档只用 `session_is_live`。
     pub fn verify(&self, token: &str, csrf: &str, now_required: bool) -> Option<Session> {
         let slot = self.sessions.get(token)?;
         if !constant_time_eq(csrf.as_bytes(), slot.csrf.as_bytes()) {
@@ -416,9 +415,22 @@ impl AuthManager {
         self.clock.now_ms() < slot.expires_at_ms
     }
 
+    /// 判据：给「已认证但只带着 Cookie 回来的浏览器」取回它会话的 CSRF——只在会话活着时给，
+    ///   存在性与期限两条腿**一律走 `session_is_live`**（到期那一瞬即 `None`）。
+    /// 依据：协议 §7 把 CSRF 的发放点定在 bootstrap 与 session 成功响应两处；页面重载后只带
+    ///   Cookie，而 `verify` 的入参就要 CSRF ⇒ 走 `verify` 是循环。
+    ///   ✗ 不得在这里另写一遍期限比较（会话期限就变成两把尺），✗ 也不得并进 `session_is_live`：
+    ///   那枚返回 bool 的原语正是「token-only 那一档拿不到秘密」的防线（判据见它自己的注释）。
+    /// 位置：CSRF 的出口只有本函数与 `try_login` 两处，✗ 端点不得自己摸会话表。
+    pub fn csrf_for(&self, token: &str) -> Option<String> {
+        if !self.session_is_live(token) {
+            return None;
+        }
+        self.sessions.get(token).map(|slot| slot.csrf.clone())
+    }
+
     /// 撤销单个会话（退出登录 / 关闭该会话的 SSE）。
     /// ✓ 只删会话，不动失败预算：撤销是正常收尾动作，与「谁在爆破」无关。
-    #[allow(dead_code)]
     pub fn revoke(&mut self, token: &str) {
         self.sessions.remove(token);
     }
@@ -777,6 +789,28 @@ mod tests {
         assert!(!a.session_is_live(&s.token), "跨到期的那一瞬即判假");
         a.revoke(&s.token);
         assert!(!a.session_is_live(&s.token), "撤销后的 token 判假");
+    }
+
+    /// 判据：`csrf_for` 只在「会话还活着」时交回 CSRF，且交回的就是 `try_login` 给的那一枚。
+    /// 依据：它是 bootstrap 档取回 CSRF 的唯一出口——把过期也放行等于给已死会话续期，
+    ///   返回别的字符串等于前端拿不到配对值（写请求全数 403）。
+    /// 可证伪：删掉 `session_is_live` 里的期限比较 ⇒ 第三条断言（跨到期的那一瞬）转红；把返回值
+    ///   换成一枚固定串 ⇒ 第一条断言转红；把存在性那一腿（`session_is_live` 的 `sessions.get`）
+    ///   改成命中失败也回值 ⇒ 第二条断言（拿 CSRF 串当 token 问）与第四条（撤销后）转红。
+    #[test]
+    fn csrf_for_answers_only_for_a_live_session() {
+        let now = clock_at(1_000);
+        let mut a = auth_at(now.clone());
+        let code = a.access_code();
+        let s = a.try_login("192.168.1.50", &code).unwrap();
+        let ttl = a.limits().session_ttl_ms;
+        assert_eq!(a.csrf_for(&s.token).as_deref(), Some(s.csrf.as_str()));
+        assert_eq!(a.csrf_for(&s.csrf), None, "CSRF 不是会话键");
+        now.0.store(1_000 + ttl, Ordering::Relaxed);
+        assert_eq!(a.csrf_for(&s.token), None, "跨到期的那一瞬即无 CSRF 可给");
+        now.0.store(1_000, Ordering::Relaxed);
+        a.revoke(&s.token);
+        assert_eq!(a.csrf_for(&s.token), None, "撤销后不得再交回秘密");
     }
 
     /// 判据：全局预算管住「多来源轮流试」——每来源都没到线，累计到线照样限流；

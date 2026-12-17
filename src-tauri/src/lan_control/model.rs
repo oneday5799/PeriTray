@@ -3,7 +3,8 @@
 //! 依赖：`config::Config`（本机意图）、`serde`（HTTP 载荷）、`i18n`（错误文案）
 //! 提供：`LanControlOptions` / `LanPhase` / `LanError` / `LanStatus` / `LanInterface` /
 //!       `error_key` / `ERROR_CODES` / `Limits` / 端口三常量 / `REMOTE_PROTOCOL_VERSION` /
-//!       `RemoteConfig` / `project_remote_config`
+//!       `RemoteConfig` / `project_remote_config` / HTTP 四型（`BootstrapInfo` /
+//!       `CommandRequest` / `CommandResponse`，错误体即 `LanError`）
 //!
 //! ✗ 本文件只做纯数据与纯判定：跨线程动作、网络收发、系统调用一律不得落在这里。
 
@@ -302,6 +303,91 @@ pub fn project_remote_config(c: &crate::config::Config) -> RemoteConfig {
         enable_spatial_sound: c.enable_spatial_sound,
         simplify_device_names: c.simplify_device_names,
         theme_mode: c.theme_mode.clone(),
+    }
+}
+
+/// `GET /api/v1/bootstrap` 的载荷（协议 §7）。
+/// ✓ 未认证只填前四项：`csrf_token` 与 `capabilities` **缺席**就是「未认证」的信号，
+///   ✗ 不得回空串 / 空数组占位——那会让前端把「字段在但没值」读成「已认证却拿不到 CSRF」，
+///   而 §7 的归属是「已认证额外返回这两项」。
+/// 依据：`strings` 未认证也给——§7 明文允许整包文案（内容是界面词、非机密）；登录页此刻没有
+///   已认证通道，另立一份登录专用翻译就是第二个源。
+/// 位置：文案与语言码的唯一来源是 `commands::get_locale_pack`，✗ 本结构不得自己内嵌一份包。
+#[derive(Serialize)]
+pub struct BootstrapInfo {
+    /// 协议版本：前端不匹配即拒绝继续（防新旧页面混用）。
+    pub protocol_version: u32,
+    /// 本次请求带来的 Cookie 是否对应一个活会话。
+    pub authenticated: bool,
+    /// 当前语言码（与 `locale_codes()` 同一口径）。
+    pub locale: String,
+    /// 当前语言的整包文案。
+    pub strings: serde_json::Value,
+    /// 已认证才有：写请求要带的 CSRF 头值（页面只在内存持有）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub csrf_token: Option<String>,
+    /// 已认证才有：远程白名单命令名，取自 `dispatch::ALLOWED_COMMANDS`。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Vec<&'static str>>,
+}
+
+/// `POST /api/v1/command` 的请求载荷（协议 §7 的命令载荷）。
+/// ✓ 顶层三键固定、禁止未知字段：拼错键名要 400，✗ 不得静默忽略（静默 = 客户端以为发了）。
+/// 依据：`args` 保持原始 `Value` 交给 `dispatch::parse_command` 校验——参数级判据（含
+///   `deny_unknown_fields` 与空值语义表）全在 dispatch，端点再拆一遍就是第二个校验点。
+/// 位置：`request_id` 的形状判定在 `server::request_id_ok`，此处只管能不能反序列化出来。
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandRequest {
+    pub request_id: String,
+    pub command: String,
+    /// 缺省按空对象：§8 的参数结构体把「缺参数」判成 `bad-argument`，端点不代判。
+    #[serde(default = "empty_args")]
+    pub args: serde_json::Value,
+}
+
+/// `CommandRequest.args` 缺省值。
+/// 依据：`dispatch::args_typed` 对 `Null` 一律判 `bad-argument`（空对象才是「无参数」的形态），
+///   写 `Null` 会让合法省略变成一条假的用户错误。
+fn empty_args() -> serde_json::Value {
+    serde_json::Value::Object(serde_json::Map::new())
+}
+
+/// 命令应答：成功 `{request_id, ok:true, data}`，失败 `{request_id, ok:false, error}`（协议 §7）。
+/// ✓ 错误体直接复用 `LanError`——它的序列化形态就是 §7 那个 `{code, message}`，
+///   ✗ 不得再定义一份同形结构（两个源必然改一半：码表在一处、字段在另一处）。
+/// ✓ `ok` 恒在、`data` 与 `error` 互斥且缺席不是 null：失败时 ✗ 不得带 `data` 冒充部分成功。
+#[derive(Serialize)]
+pub struct CommandResponse {
+    /// 原样回带；形状不合法或体根本没解析出来时回空串（未校验的远端字节不得写进响应正文）。
+    pub request_id: String,
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<LanError>,
+}
+
+impl CommandResponse {
+    /// 成功支：`data` 可以是执行器给的 `Null`（那是「无返回值」的命令的合法载荷），
+    /// ✗ 不得把 `Null` 折成「字段缺席」——前端就靠这一档区分「执行了但没数据」与「没执行」。
+    pub fn succeeded(request_id: String, data: serde_json::Value) -> Self {
+        Self {
+            request_id,
+            ok: true,
+            data: Some(data),
+            error: None,
+        }
+    }
+
+    /// 失败支：状态码由 `server::lan_status` 从 `error.code` 派生，此处不带状态。
+    pub fn failed(request_id: String, error: LanError) -> Self {
+        Self {
+            request_id,
+            ok: false,
+            data: None,
+            error: Some(error),
+        }
     }
 }
 
