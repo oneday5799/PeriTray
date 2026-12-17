@@ -78,8 +78,10 @@ fn public_path(path: &str) -> bool {
 }
 
 /// 判据：只有 `GET` 算「不改状态」，其余方法一律走写通道校验。
-/// 依据：`HEAD` 在本骨架没有登记（资产只按 GET 分发），把它归到写通道是 fail-closed 方向；
-///   「浏览器省略 Origin 的顶层导航」只可能落在 GET 上，这条界线一划才不会两边打架。
+/// 依据：`get(...)` 登记的路由**也答** HEAD（axum 0.8.9 `routing/method_routing.rs:1386` 的
+///   `get_accepts_head`），故 HEAD 真能打到页面与资产；把它归到写通道是 fail-closed 方向 ⇒
+///   HEAD 拿不到 `Origin` 即 403。「浏览器省略 Origin 的顶层导航」只可能落在 GET 上，这条界线
+///   一划才不会两边打架。
 fn is_safe(method: &Method) -> bool {
     *method == Method::GET
 }
@@ -100,7 +102,7 @@ pub struct AppState {
     /// 监听端口。✓ `Host` 与 `Origin` 的端口比对用它，✗ 不得从 `bound` 推断。
     pub port: u16,
     /// 服务代际：页面与事件流据此丢弃跨代残留。
-    /// ⚠ 本任务只搬运、不消费（消费点在运行期启停层）。
+    /// ⚠ 本字段只搬运、不消费：消费点在运行期启停层。
     #[allow(dead_code)]
     pub generation: u64,
     /// ✓ 只允许测试构造点置真（放行回环对端与无 `ConnectInfo` 的形态）。
@@ -112,14 +114,25 @@ pub struct AppState {
 
 /// 组装路由：页面与资产分发 + body 限额 + 来源门。
 /// ✓ 只挂已实现的分发：✗ 不得预留尚未接线端点的路由（路由表与端点必须同批出现）。
+/// ✓ 路径命中而方法不匹配的一支也要有兜底 handler，否则它绕开公共响应头清单。
 /// 依据：`.layer` 后加者在外，故门在最外、限额在内 ⇒ 被来源挡掉的需求不到体，
 ///   过了门的请求才受 `Limits::MAX_BODY` 约束。
+/// ⚠ 限额只在端点**读体**时才生效：本骨架无人读体 ⇒ 413 那一档今天拿不出可证伪用例，
+///   那条判据随读体的端点同批补。
+/// ⚠ 本函数尚无消费点：装配在运行期启停层，那里才起 TCP 并挂 `ConnectInfo`。
 #[allow(dead_code)]
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(popup_page))
         .route(POPUP_PATH, get(popup_page))
         .fallback(serve_asset)
+        // ✓ 这一支的兜底必须挂在路由登记**之后**：`method_not_allowed_fallback` 只替换调用前
+        //   已登记的 MethodRouter（axum 0.8.9 `routing/mod.rs:374` → `routing/path_router.rs:116`
+        //   逐个遍历已插入的 routes），不挂时的默认值是裸 405
+        //   （`routing/method_routing.rs:752`）⇒ 三个公共头整段缺席。
+        // ⚠ `Allow` 头不必自己补：`routing/route.rs:178` 只在响应尚无该头时插入，取值是该路径
+        //   登记过的方法集（`get()` 连带登记 HEAD ⇒ `GET,HEAD`）。
+        .method_not_allowed_fallback(method_not_allowed)
         .layer(DefaultBodyLimit::max(Limits::MAX_BODY))
         .layer(axum::middleware::from_fn_with_state(state.clone(), gate))
         .with_state(state)
@@ -146,6 +159,13 @@ async fn serve_asset(req: Request<Body>) -> Response {
         Some((_, mime, body)) => build(StatusCode::OK, Some(mime), Body::from(*body)),
         None => deny(StatusCode::NOT_FOUND),
     }
+}
+
+/// 方法不匹配（路径命中、方法未登记）的唯一响应形态：405 + 空体 + 公共头。
+/// ✓ 只从 `deny` 出头：本服务没有第二条出响应的位置（判据见 `build`）。
+/// 依据：不挂这枚兜底时走的是 axum 自带的裸 405，CSP / `nosniff` / `no-referrer` 全部缺席。
+async fn method_not_allowed() -> Response {
+    deny(StatusCode::METHOD_NOT_ALLOWED)
 }
 
 // ── 来源门 ──────────────────────────────────────────────
@@ -175,6 +195,20 @@ async fn gate(State(state): State<AppState>, req: Request<Body>, next: Next) -> 
     if !known_path(&path) {
         return deny(StatusCode::NOT_FOUND);
     }
+    // ✓ `Origin` 头**在场**就必须精确同源，方法安全与否都一样；缺席才按方法分流（写侧在 `write_ok`）。
+    // 依据：协议 §7「有 Origin 则必须精确匹配」是无条件的，唯一豁免是「GET 允许浏览器省略
+    //   Origin」——省略 ≠ 带错。拆分与比对口径仍在 `network::origin_allowed`，此处只多加一腿判定。
+    // ✗ 在场与否不得用 `header_of` 判定：它把非 ASCII 取值折成空串，会让「在场但非法」与
+    //   「缺席」混同，那一档就从 fail-closed 掉进安全方法的豁免里。
+    if req.headers().get(header::ORIGIN).is_some()
+        && !network::origin_allowed(
+            header_of(&req, header::ORIGIN.as_str()),
+            &state.bound.address,
+            state.port,
+        )
+    {
+        return deny(StatusCode::FORBIDDEN);
+    }
     if !is_safe(&method) && !write_ok(&req, &state, &method) {
         return deny(StatusCode::FORBIDDEN);
     }
@@ -188,6 +222,10 @@ async fn gate(State(state): State<AppState>, req: Request<Body>, next: Next) -> 
     //   ——写通道上那一档永不可达；会话归属也要按载荷里的会话 id 判（同一会话可能 A 机拿码、
     //   B 机控制），那是端点才知道的信息。
     // ✗ 门里不得代做写通道准入，也不得为写请求内联比对 CSRF——那会把 401 那一档吃掉。
+    // ⚠ 非公开路径仍分两档出口：页面档会话失败 ⇒ 302（顶层导航要的是跳转），API 档 ⇒ 401
+    //   （协议 §7 把「无会话 / 已过期」归门给，端点只判 CSRF 成对 ⇒ 403）。今天只落了页面档
+    //   ——命令与事件流两条路径都尚无路由，接线时在本条会话腿上按路径形态分岔。
+    // ✗ 分岔不得复用 `public_path` 这一判：它的判据句是「无需会话即可访问」，套到 API 档即谎报。
     if !cookie_session_ok(&state, &req) {
         return redirect_to_login();
     }
@@ -212,6 +250,8 @@ fn peer_of(state: &AppState, req: &Request<Body>) -> Option<IpAddr> {
 /// 判据：写请求的四条同源指纹——`Origin` 精确、`Content-Type` 是 application/json、
 ///   `X-PeriTray-Request: 1`、`Sec-Fetch-Site` 不是 cross-site，缺一即 403。
 /// ✓ `Origin` 缺席也按拒绝：写请求没有「浏览器省略 Origin」的合法形态。
+/// ⚠ 在场那一档由 `gate` 对所有方法先判（含非 ASCII 取值），本函数只管**缺席** ⇒ 两腿各占
+///   一种形态，删任一都会放过一类请求（带错 Origin 的安全方法、缺 Origin 的写请求）。
 /// ✓ `DELETE` 不判 `Content-Type`：协议里退出登录就是无体 DELETE，要求它带 JSON 类型
 ///   只会逼调用方塞一个假类型头。
 /// 位置：Origin 的拆分与比对口径全在 `network::origin_allowed`，✗ 此处不再拆一遍 scheme /
@@ -234,6 +274,7 @@ fn write_ok(req: &Request<Body>, state: &AppState, method: &Method) -> bool {
 /// 判据：只有 Cookie 的会话档——从 `Cookie` 取 token，一次锁内调用 `session_is_live` 判活。
 /// ✓ 不读 CSRF 头：顶层导航与 `EventSource` 都设不了自定义头，加这一判那两档永远不可达。
 /// ✓ 两档消费（会话页面、事件流）共用同一枚原语，都从本函数过。
+/// ⚠ 今天只有页面档真的调到这里：事件流与写通道端点都还没有路由，上面那枚原语的分工随接线生效。
 /// ✗ 不得为事件流再开第三档会话判定。
 /// 位置：存在性与期限的判定原语在 `auth::AuthManager::session_is_live`（成对判定在
 ///   `auth::AuthManager::verify`，落点是写通道端点），门里只**选原语**。
@@ -257,6 +298,8 @@ fn cookie_session_ok(state: &AppState, req: &Request<Body>) -> bool {
 ///   （`dist/scripts/popup-audio.js:821`），去掉后远端页面一律画不出图标。
 /// ✗ 不得写成「与 tauri.conf 逐字对齐」：两边只差上面那两枚，抄成一样反而把 IPC 源放给远端。
 /// 位置：本机 webview 的口径在 `tauri.conf.json`，本函数是远端口径的唯一实现点。
+/// ⚠ 无人直接调用它：整条链是 `build` → `response_headers` → 本函数；留 `pub` 是给未接线端点
+///   复用同一口径，今天拿不到它也不会漏挂头（`build` 是出口唯一位置）。
 #[allow(dead_code)]
 pub fn csp_header() -> String {
     "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'"
@@ -267,6 +310,8 @@ pub fn csp_header() -> String {
 /// ✓ 三个缺一不可，且必须挂在**每一个**响应上（403 / 404 / 302 也不例外）——错误响应同样是
 ///   浏览器会渲染的内容，漏 CSP 就等于给被拒请求开一份无约束渲染。
 /// 位置：CSP 串的唯一生成点是 `csp_header`，此处不重抄一遍。
+/// ⚠ 无人直接调用它：唯一入口是 `build`（每一个响应都从那里出头），留 `pub` 是给未接线端点
+///   自查头清单形状，取值仍以本函数为唯一口径。
 #[allow(dead_code)]
 pub fn response_headers() -> Vec<(&'static str, String)> {
     vec![
@@ -661,6 +706,15 @@ mod tests {
         r
     }
 
+    /// 组装一条只带 `Cookie` 头的请求（`cookie_value` 是门与端点共用的唯一取径）。
+    fn cookie_req(raw: &str) -> Request<Body> {
+        Request::builder()
+            .uri("/")
+            .header(header::COOKIE, raw)
+            .body(Body::empty())
+            .unwrap()
+    }
+
     /// 判据：写请求缺 `Origin` 即 403，四条齐全才进得了路由。
     /// 可证伪：删掉 `write_ok` 的 Origin 判定 ⇒ 第一条转红（那一条其余三条都给齐了，
     ///   只有 Origin 那一判挡得住）；把 `application/json` 判成不容 `; charset=` 的精确
@@ -684,6 +738,39 @@ mod tests {
         assert_eq!(full.status(), StatusCode::METHOD_NOT_ALLOWED);
     }
 
+    /// 判据：`GET` 带**不匹配的** `Origin` 一律 403；同源带上或干脆省略都照原路径走到底。
+    /// 依据：协议 §7「有 Origin 则必须精确匹配」无条件，唯一豁免是「浏览器省略 Origin」——
+    ///   省略 ≠ 带错。`http://192.168.1.10:1` 是「同 IP 跨端口」形态，`évil` 是非 ASCII 取值。
+    /// 可证伪：删掉 `gate` 里「`Origin` 在场 ⇒ 必须同源」那一腿 ⇒ 前三条断言转红（公开资产的
+    ///   GET 一路 200）；把在场判定换成 `header_of`（非 ASCII 折成空串）⇒ 第三条单独转红。
+    #[tokio::test]
+    async fn get_with_a_foreign_origin_is_rejected() {
+        let app = router(test_state().await);
+        for origin in [
+            "http://evil.example",
+            "http://192.168.1.10:1",
+            "http://évil.example",
+        ] {
+            let mut r = req("/styles/popup.css", "GET", "192.168.1.42", Body::empty());
+            r.headers_mut()
+                .insert(header::ORIGIN, origin.parse().unwrap());
+            let resp = app.clone().oneshot(r).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{origin} 不应放行");
+        }
+        let mut allowed = req("/styles/popup.css", "GET", "192.168.1.42", Body::empty());
+        allowed
+            .headers_mut()
+            .insert(header::ORIGIN, "http://192.168.1.10:17890".parse().unwrap());
+        let same_origin = app.clone().oneshot(allowed).await.unwrap();
+        assert_eq!(same_origin.status(), StatusCode::OK, "精确同源不得被挡");
+        // 新腿不得误伤「浏览器省略 Origin」那一档豁免：顶层导航仍走到会话腿。
+        let omitted = app
+            .oneshot(req(POPUP_PATH, "GET", "192.168.1.42", Body::empty()))
+            .await
+            .unwrap();
+        assert_eq!(omitted.status(), StatusCode::FOUND);
+    }
+
     /// 判据：写请求带 `Sec-Fetch-Site: cross-site` 一律 403，其余四条齐全也一样；
     ///   `same-origin` 形态不受影响。
     /// 可证伪：删掉 `write_ok` 末尾那一判 ⇒ 第一条转红；把它写成「该头非空即拒」⇒
@@ -702,6 +789,36 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(same.status(), StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    /// 判据：`DELETE` 免 `Content-Type` —— 协议里退出登录就是无体 DELETE，四条指纹只剩三条。
+    /// 可证伪：删掉 `write_ok` 里 `*method == Method::DELETE` 那一支 ⇒ 本条转红（落 403）；
+    ///   把这一支改成「写方法一律免类型」⇒ 第二条断言转红（POST 无类型也能过门）。
+    #[tokio::test]
+    async fn delete_without_the_content_type_passes_the_gate() {
+        let app = router(test_state().await);
+        let mut r = req(SESSION_PATH, "DELETE", "192.168.1.42", Body::empty());
+        {
+            let h = r.headers_mut();
+            h.insert(header::ORIGIN, "http://192.168.1.10:17890".parse().unwrap());
+            h.insert(REQUEST_HEADER, REQUEST_HEADER_VALUE.parse().unwrap());
+        }
+        // 过门但该端点还没有路由 ⇒ 落资产分发，被「只认 GET」那一闸挡下（不是 403）。
+        assert_eq!(
+            app.clone().oneshot(r).await.unwrap().status(),
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+
+        let mut post = req(SESSION_PATH, "POST", "192.168.1.42", Body::from("{}"));
+        {
+            let h = post.headers_mut();
+            h.insert(header::ORIGIN, "http://192.168.1.10:17890".parse().unwrap());
+            h.insert(REQUEST_HEADER, REQUEST_HEADER_VALUE.parse().unwrap());
+        }
+        assert_eq!(
+            app.oneshot(post).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
     }
 
     /// 判据：活会话的 Cookie **单独**就能拿到 popup，且拿到的是**注入标记后**的内容。
@@ -767,6 +884,9 @@ mod tests {
 
     /// 判据：被拒响应同样带齐三个公共头（错误页也是浏览器会渲染的内容）。
     /// 可证伪：让 `deny` 直接 `Response::new(Body::empty())` 而不走 `build` ⇒ 转红。
+    /// ⚠ 本条只挡「路径未命中」那一支（门里 404 / `.fallback` 支）；「路径命中而方法不匹配」
+    ///   走的是 MethodRouter 的兜底，由 `method_mismatch_responses_still_carry_the_common_headers`
+    ///   单独钉 —— 两支来源不同，合成一条就有一支没人看。
     #[tokio::test]
     async fn rejected_responses_still_carry_the_common_headers() {
         let app = router(test_state().await);
@@ -786,5 +906,48 @@ mod tests {
         assert!(headers.contains_key(header::CONTENT_SECURITY_POLICY));
         assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
         assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+    }
+
+    /// 判据：路径命中而方法不匹配的 405 也带齐三个公共头（这一支不经资产分发）。
+    /// 依据：`/popup.html` 登记了路由，`POST` 没有 ⇒ 落 MethodRouter 的兜底；不挂
+    ///   `.method_not_allowed_fallback` 时那一支是 axum 自带的裸 405（见 `router` 的那段依据）。
+    /// 可证伪：删掉 `router` 里的 `.method_not_allowed_fallback(...)` ⇒ 三条头断言全转红，
+    ///   状态码仍是 405（所以必须点头，不能只判状态）；`rejected_responses_...` 那条仍绿。
+    #[tokio::test]
+    async fn method_mismatch_responses_still_carry_the_common_headers() {
+        let state = test_state().await;
+        let cookie = session_cookie(&state);
+        let mut r = req(POPUP_PATH, "POST", "192.168.1.42", Body::from("{}"));
+        {
+            let h = r.headers_mut();
+            h.insert(header::ORIGIN, "http://192.168.1.10:17890".parse().unwrap());
+            h.insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+            h.insert(REQUEST_HEADER, REQUEST_HEADER_VALUE.parse().unwrap());
+            h.insert(header::COOKIE, cookie.parse().unwrap());
+        }
+        let resp = router(state).oneshot(r).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
+        let headers = resp.headers();
+        assert!(headers.contains_key(header::CONTENT_SECURITY_POLICY));
+        assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+        // `Allow` 由 axum 在响应尚无该头时补（`routing/route.rs:178`），取值 = 该路径登记过的
+        // 方法集；本兜底 handler 不自己写 `Allow`，写了就会把 axum 那一枚顶掉。
+        assert_eq!(headers[header::ALLOW], "GET,HEAD");
+    }
+
+    /// 判据：`Cookie` 只在**首个**等号处切分、同名多枚取**首枚**，键不命中即 `None`。
+    /// 依据：会话 token 是 Base64，值里可带 `=` 填充；按末个等号切会把值截断（`tok=1=2` 的
+    ///   值是 `1=2`）。同名只可能来自手搓请求——浏览器不给同一 host/path 发重名 Cookie。
+    /// 可证伪：把 `split_once('=')` 换成 `rsplit_once` ⇒ 第一条转红（键变成 `tok=1`，取不到值）；
+    ///   把 `find_map` 换成收集后取末枚 ⇒ 第二条转红。
+    #[test]
+    fn cookie_value_splits_at_the_first_equals_sign() {
+        let padded = cookie_req("tok=1=2");
+        assert_eq!(cookie_value(&padded, "tok").as_deref(), Some("1=2"));
+        let duplicated = cookie_req("tok=first; tok=second");
+        assert_eq!(cookie_value(&duplicated, "tok").as_deref(), Some("first"));
+        let absent = cookie_req("other=1");
+        assert_eq!(cookie_value(&absent, "tok"), None);
     }
 }

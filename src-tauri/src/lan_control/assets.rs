@@ -6,7 +6,8 @@
 //!       `render_popup_html` / `mime_of`
 //!
 //! ✓ 白名单即「编译期内嵌的文件清单」：新增 popup 依赖必须同批登记，漏登记会在真机上表现为
-//!   控制台 404 而页面半瞎（闸门看不见——`check.mjs` 只查磁盘与 HTML 引用一致）。
+//!   控制台 404 而页面半瞎（`check.mjs` 只查磁盘与 HTML 引用一致，运行期那一档看不见）。
+//!   引用集 ↔ 登记集的双向对账由本文件末尾两条用例兜。
 //! ✗ 不得改成「按请求路径读磁盘」：安装目录在 MSIX 下只读且 frontendDist 已编译期内嵌
 //!   （见 AGENTS「开发与调试」），运行时读盘 = 发布件必然 404。
 
@@ -18,8 +19,10 @@
 pub const POPUP_HTML: &str = include_str!("../../dist/popup.html");
 
 /// popup 的两条样式与五条脚本 = `dist/popup.html:7-8` 与 `:68-72` 的实测引用清单。
-/// ✓ 顺序与 `<script>` 加载序一致：popup 顶层代码隐式依赖 `common.js` 先执行（见 AGENTS
-///   「前端架构备忘」），跨文件加载序闸门查不到，表序错了真机才报 `ReferenceError`。
+/// ⚠ 行序按引用序排，纯为读表对齐：`ASSETS` 是按键查表的常量表，浏览器里的执行序只由 HTML
+///   的标签序决定（popup 顶层代码隐式依赖 `common.js` 先执行，见 AGENTS「前端架构备忘」），
+///   表序对运行期零影响。引用集与登记集的互相覆盖由两条测试对账：
+///   `every_popup_reference_is_registered` 与 `no_registered_asset_goes_unreferenced`。
 pub const BASE_CSS: &str = include_str!("../../dist/styles/base.css");
 pub const POPUP_CSS: &str = include_str!("../../dist/styles/popup.css");
 pub const I18N_JS: &str = include_str!("../../dist/scripts/i18n.js");
@@ -83,6 +86,8 @@ pub const ASSETS: &[(&str, &str, &str)] = &[
 ///   浏览器按 CP1252 解中文界面文案即成乱码。
 /// 位置：已登记资产的 MIME 以 `ASSETS` 行内字面量为准，本函数是「后缀口径」的一侧，
 ///   两侧一致性由测试 `asset_table_mimes_agree_with_mime_of` 对账。
+/// ⚠ 生产侧今天只有一处取用它（页面分发按 popup 路径现算 MIME），表内其余行写的是字面量；
+///   留 `pub` 是给登录页与尚未登记的资产复用同一后缀口径，不是第二份 MIME 来源。
 #[allow(dead_code)]
 pub fn mime_of(path: &str) -> &'static str {
     if path.ends_with(".html") {
@@ -166,6 +171,68 @@ mod tests {
                 *body,
                 on_disk.as_str(),
                 "资产 {path} 的内嵌正文与磁盘文件不一致"
+            );
+        }
+    }
+
+    /// 判据（测试侧口径）：从 HTML 取 `src="…"` / `href="…"` 的属性值，只留**本地**形态，
+    ///   并按页面的挂载位置补成绝对路径。
+    /// 依据：popup 的引用全是无斜杠开头的相对路径，而页面同时挂在 `/popup.html` 与 `/` 下 ⇒
+    ///   两种挂载位置的解析结果同为 `/styles/…` 与 `/scripts/…`，与 `ASSETS` 的行同形可比。
+    ///   外链 / `data:` / 片段形态一律跳过：它们本来就不该进白名单（取值含 `:` 即这两类之一）。
+    /// ⚠ 本函数只读 HTML、不查表 ⇒ 才能作为「登记集」之外的独立一侧。
+    fn local_refs(html: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for attr in ["src=\"", "href=\""] {
+            let mut rest = html;
+            while let Some(at) = rest.find(attr) {
+                let tail = &rest[at + attr.len()..];
+                let Some(end) = tail.find('"') else { break };
+                let value = &tail[..end];
+                rest = &tail[end..];
+                let local = !value.is_empty() && !value.contains(':') && !value.starts_with('#');
+                if local {
+                    let trimmed = value.trim_start_matches("./").trim_start_matches('/');
+                    out.push(format!("/{trimmed}"));
+                }
+            }
+        }
+        out
+    }
+
+    /// 判据：`popup.html` 引用的每一条本地资产都必须登记在 `ASSETS` 里。
+    /// 依据：漏登记在真机上表现为该条引用 404、页面半瞎；而按表自证的三条用例（分发命中、
+    ///   MIME 对账、磁盘对账）与 `check.mjs` 都只比对表自身 ↔ 磁盘，看不出「表少了 popup 要的那行」。
+    /// 可证伪：删掉 `("/scripts/i18n.js", …)` 那一行 ⇒ 本条单独转红（注入实测）。
+    #[test]
+    fn every_popup_reference_is_registered() {
+        let refs = local_refs(POPUP_HTML);
+        assert!(!refs.is_empty(), "一条引用都没提到 ⇒ 本条恒绿，判据失效");
+        for path in &refs {
+            assert!(
+                ASSETS.iter().any(|(p, ..)| *p == path.as_str()),
+                "popup 引用未登记进白名单: {path}"
+            );
+        }
+    }
+
+    /// 判据：`ASSETS` 里不得有 popup 用不到的登记项（多登记 = 把未引用资产摆上局域网）。
+    /// ✗ 不得为了消掉假红把比对放宽成子串 / 前缀匹配 —— 放宽后本条与上一条同时失效。
+    /// 可证伪：加一行 `("/scripts/settings.js", "text/javascript; charset=utf-8", …)`——正文取
+    ///   该文件的磁盘真身（`include_str!`），免把「正文 ↔ 磁盘」那一判混进红集合 ⇒ 本条与
+    ///   `server` 侧「白名单外路径 404」那一判同时转红（注入实测）。
+    #[test]
+    fn no_registered_asset_goes_unreferenced() {
+        // 逐条例外：`POPUP_PATH` 是页面本体，HTML 不会自引用它，它由页面路由分发而非资产分发。
+        let exceptions: &[&str] = &[POPUP_PATH];
+        let refs = local_refs(POPUP_HTML);
+        for (path, ..) in ASSETS {
+            if exceptions.contains(path) {
+                continue;
+            }
+            assert!(
+                refs.iter().any(|r| r == path),
+                "登记了 popup 未引用的资产: {path}"
             );
         }
     }

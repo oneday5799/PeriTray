@@ -404,6 +404,9 @@ impl AuthManager {
     /// ✓ 期限每次调用都按当前时钟复核（口径同 `verify` 的 `now_required = true` 那一支）。
     /// 依据：Cookie 是 `HttpOnly + SameSite=Strict`（规格 §7），跨站请求根本不带它 ⇒
     ///   这两档的跨站伪造面由 SameSite 挡，CSRF 头那一档留给写通道。
+    /// ⚠ 同站 ≠ 同源：SameSite 的站点键是 scheme + host、**不含端口**，故本机其他端口上的页面
+    ///   属同站、Cookie 会随行 —— 跨端口那一档由 `network` 的 Origin / Host 精确匹配兜住。
+    /// ✗ 不得把 SameSite 当同源隔离用（它连端口都不参与判定）。
     /// ✗ 调用点不得自建会话表、手解期限字段或内联比对——存在性与期限两条腿都只在原语里判。
     /// 位置：会话存在性与期限的唯一判定仍在本文件，调用点只**选原语**。
     pub fn session_is_live(&self, token: &str) -> bool {
