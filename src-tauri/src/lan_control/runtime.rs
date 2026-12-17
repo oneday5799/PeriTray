@@ -183,8 +183,8 @@ struct Runtime {
     ///   「状态位谎报运行中」只剩读路径看得见。
     /// 位置：判定口径在 `Runtime::actor_needs_flagging`，落账在 `Inner::peek` 的改判支。
     /// ⚠ 生产里本句柄只有 actor panic 才会完成：`run` 的两条正常收尾腿（`Shutdown` 臂 / 通道
-    ///   断开）之后相位都已在终态，而通道断开还要等 `SUPERVISOR`（`mod.rs:33` 的进程级
-    ///   `OnceLock`）析构 ⇒ 改判支是异常兜底，✗ 不得当成常规收尾路径接活。
+    ///   断开）之后相位都已在终态，而通道断开还要等 `mod.rs` 的进程级
+    ///   `static SUPERVISOR`（`OnceLock`）析构 ⇒ 改判支是异常兜底，✗ 不得当成常规收尾路径接活。
     actor: Option<JoinHandle<()>>,
 }
 
@@ -758,7 +758,8 @@ impl Inner {
     }
 
     /// 测试注入面：把 `Runtime::serve` 换成一枚已经跑完的空任务，并取消原监听任务。
-    /// 依据：原任务不取消就会继续占着那枚 socket，用例里「端口已释放」断言判的就不再是对账腿。
+    /// 依据：取消原任务只是让哨兵不把端口占住，端口事实不由这支钉——不取消 ⇒ 用例尾部
+    ///   那条断言恒红，取消 ⇒ 恒绿，两档都判不到对账腿（口径见尾断言旁的说明）。
     /// ⚠ 只在测试编译图里存在：生产侧这一格由 axum 的 serve future 自己返回来填。
     #[cfg(test)]
     async fn inject_finished_serve(&self) {
@@ -771,7 +772,8 @@ impl Inner {
         }
         let finished = spawn_loop(async {});
         // ✗ 不得 await 这枚哨兵句柄：完成后再被 `stop_current` 的收尾腿 poll 一次即 panic
-        //   （tokio 的 `JoinHandle` 禁止「完成后重复 poll」，core.rs:427）。
+        //   （tokio 的 `JoinHandle` 禁止「完成后重复 poll」，
+        //   tokio-1.53.1/src/runtime/task/core.rs:427）。
         // 依据：current_thread 运行时上 `yield_now` 一次就把已排队的空任务轮到跑完。
         let mut spins = 0;
         while !finished.inner().is_finished() && spins < 8 {
@@ -1438,7 +1440,7 @@ mod tests {
     }
 
     /// 判据：监听任务自灭（把手已完成而绑定行还在）⇒ tick 的对账腿落 `failed("listener-ended")`、
-    ///   清空地址、摘槽、名额归零并释放端口，✗ 不得停留在 Running、
+    ///   清空地址、摘槽、名额归零，✗ 不得停留在 Running、
     ///   ✗ 不得改写用户的开启意图。
     /// 可证伪：把 `Inner::reconcile_serve` 的判定改成恒早退 ⇒ 相位与错误码两条断言转红；
     ///   tick 分支漏接这枚对账由末尾的**调用点文本**断言兜住——上界
@@ -1485,6 +1487,11 @@ mod tests {
         let mut installed = false;
         h.slot.with(|_| installed = true);
         assert!(!installed, "对账关停同样要先摘槽");
+        // ⚠ 本句钉的是注入器的卫生（哨兵没占着端口、真任务确实落地），不是对账腿的覆盖：
+        //   `inject_finished_serve` 在 `reconcile_serve()` 之前就把真监听任务摘走并 abort
+        //   落地，socket 早于对账腿释放。
+        // ✗ 不得据此判「对账腿释放了端口」——端口事实只在
+        //   `recheck_stops_the_bound_row_disappears` 那支钉（那里的句柄一直留在 `rt.serve` 里）。
         assert!(
             TcpStream::connect(addr.as_str()).is_err(),
             "对账后端口必须释放：{addr}"

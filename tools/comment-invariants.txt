@@ -536,7 +536,7 @@ src-tauri/src/lan_control/runtime.rs	fn still_bound	✗	2
 src-tauri/src/lan_control/runtime.rs	fn stop_current	✓	5
 src-tauri/src/lan_control/runtime.rs	fn stop_current	✗	2
 src-tauri/src/lan_control/runtime.rs	fn tick_reconciles_a_self_terminated_serve_task	✓	1
-src-tauri/src/lan_control/runtime.rs	fn tick_reconciles_a_self_terminated_serve_task	✗	3
+src-tauri/src/lan_control/runtime.rs	fn tick_reconciles_a_self_terminated_serve_task	✗	4
 src-tauri/src/lan_control/runtime.rs	fn write_headers	✓	1
 src-tauri/src/lan_control/server.rs	<file>	✓	1
 src-tauri/src/lan_control/server.rs	<file>	✗	1
@@ -1426,4 +1426,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2656
+# FLOOR	✗+✓ 总数下界	2657
