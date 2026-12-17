@@ -1501,7 +1501,10 @@ mod tests {
     ///   互翻语言），故「切换即时生效」拆成两个机械点合盖：「槽位按 `Locale` 分持」+
     ///   「选择器每次现读」；`set` 本身是 `AtomicU8::store`，归 `i18n` 结构评审兜。
     /// 可证伪：把 `parsed_pack` 两槽合成一枚（后取的语言返回先填的缓存）⇒ `assert_ne!`
-    ///   转红；把 `get_locale_pack` 的语言参数写死 zh-CN ⇒ 两条字面期望断言转红。
+    ///   转红；把 `get_locale_pack` 的语言参数写死 zh-CN ⇒ 「locale 字面 = en-US」与
+    ///   「strings = 英文包」两条同批转红。⚠ 方向性只到此为止：写死 `EnUs` 与编译期默认值
+    ///   同形，这两条测不到；那一向靠「选择器每次现读」的行结构（`current()` 就在函数第一
+    ///   行）与「测试期禁翻 `CURRENT`」的纪律兜，✗ 不得声称「写死任一语言即红」。
     #[test]
     fn pack_cache_is_per_locale_not_call_ordered() {
         let zh = parsed_pack(Locale::ZhCn);

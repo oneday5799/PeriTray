@@ -106,6 +106,7 @@ src-tauri/src/commands.rs	fn toggle_taskbar_device_pin	✗	3
 src-tauri/src/commands.rs	fn ttl_decides_between_cache_and_live_query	✓	1
 src-tauri/src/commands.rs	fn update_config	✓	2
 src-tauri/src/commands.rs	fn update_config	✗	2
+src-tauri/src/commands.rs	mod tests	✗	1
 src-tauri/src/config.rs	const CONFIG_LOAD_ERROR	✗	1
 src-tauri/src/config.rs	const VALID_LANGUAGES	✗	1
 src-tauri/src/config.rs	const VALID_THEME_MODES	✓	1
@@ -356,7 +357,7 @@ src-tauri/src/lan_control/events.rs	fn into_stream impl	✓	1
 src-tauri/src/lan_control/events.rs	fn into_stream impl	✗	2
 src-tauri/src/lan_control/events.rs	fn live_session	✓	1
 src-tauri/src/lan_control/events.rs	fn new	✓	2
-src-tauri/src/lan_control/events.rs	fn new	✗	3
+src-tauri/src/lan_control/events.rs	fn new	✗	4
 src-tauri/src/lan_control/events.rs	fn now_ms	✗	1
 src-tauri/src/lan_control/events.rs	fn one_stream_per_session_with_replacement	✗	1
 src-tauri/src/lan_control/events.rs	fn oversize_event_turns_into_resync_frame	✗	1
@@ -394,7 +395,7 @@ src-tauri/src/lan_control/model.rs	fn project_remote_config	✓	2
 src-tauri/src/lan_control/model.rs	fn project_remote_config	✗	3
 src-tauri/src/lan_control/model.rs	fn stopped	✗	1
 src-tauri/src/lan_control/network.rs	<file>	✓	3
-src-tauri/src/lan_control/network.rs	<file>	✗	3
+src-tauri/src/lan_control/network.rs	<file>	✗	4
 src-tauri/src/lan_control/network.rs	const ENUM_BUF_TRIES	✗	1
 src-tauri/src/lan_control/network.rs	fn ansi_name_without_terminator_drops_the_row	✗	1
 src-tauri/src/lan_control/network.rs	fn ansi_to_string	✓	2
@@ -1308,4 +1309,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2416
+# FLOOR	✗+✓ 总数下界	2419

@@ -654,9 +654,12 @@ fn request_id_ok(id: &str) -> bool {
 ///   请求本身没错（今天这三枚只由运行期启停层产生，走 `LanStatus` 上屏，不经本映射，
 ///   列全是为了让本表对码表穷尽）。
 /// ⚠ §5 归属表里的 409「代际或能力不满足」在本服务**没有服务端落点**，故本表不列它：
-///   代际不符由**客户端**判弃（§9「重连后收到先前代际事件必须丢弃」，服务器从不按代际拒请求），
-///   能力不符落 `unsupported`（命令名不在清单）与 `command-blocked`（命令在清单但被本机挡）
-///   两枚既有码。✗ 不得为凑齐归属表造一条永不触发的 409 分支。
+///   代际不符由**客户端**判弃（§9「重连后收到先前代际事件必须丢弃」）——`CommandRequest` 只有
+///   `request_id` / `command` / `args` 三键，请求侧没有任何可与之比对的代际字段；
+///   能力不符只有 `command-blocked` 一枚（命令名不在清单 = `parse_command` 的兜底臂），落 403。
+///   ⚠ `unsupported` 不属能力档：它是「未知码归一 + 成功载荷序列化失败」那一枚（`model.rs` 的
+///   `canonical_code`、`dispatch.rs` 的 `to_json` 支），走本表 `_` 档即 500。
+///   ✗ 不得为凑齐归属表造一条永不触发的 409 分支。
 fn lan_status(err: &LanError) -> StatusCode {
     match err.code.as_str() {
         "unauthorized" => StatusCode::UNAUTHORIZED,
@@ -1951,8 +1954,9 @@ mod tests {
     ///   204（双判通过）三档出口各要独立断言，少一档对应那一判就无机械防线；
     ///   「会话未被撤销」用随后一条**配对齐全**的命令仍 200 来判——没有这一腿，
     ///   403 支与「撤销后拒绝」塌成同一档，红了也分不清撤销与否。
-    /// 可证伪（三档各钉一判，注入实测）：删 `if !paired { deny(FORBIDDEN) }` ⇒ 缺头档
-    ///   转红（落 204）且其后的「200 未撤销」断言连带转红；删 `if !live { deny(UNAUTHORIZED) }`
+    /// 可证伪（三档各钉一判，注入实测）：删 `if !paired { deny(FORBIDDEN) }` ⇒ 缺头档**首条即红**
+    ///   （落 204；断言 panic 中止后其后的「200 未撤销」断言不再执行，「连带」只是机制推演）；
+    ///   删 `if !live { deny(UNAUTHORIZED) }`
     ///   ⇒ 陌生 token 档转红（401 变 403，两判次序在此显式钉住）；删 `revoke` ⇒ 末条
     ///   断言转红（退出后命令仍 200）；删除值写成非零 `Max-Age` ⇒ Cookie 断言转红。
     #[tokio::test]
@@ -2330,8 +2334,11 @@ mod tests {
     /// 判据：lead 执行**失败**时失败结果同样被共享——等待者拿同一条 503 `shutting-down`，
     ///   ✗ 不得在首枚失败后各自再打一次链路（那正是本条要根除的形态）。
     /// 依据：闸门 `close()` 把停在闸口的 lead 折成失败，失败值经 `SetOnce` 分发给挂槽者。
-    /// 可证伪：删掉合流 ⇒ 三条响应仍是 503（各撞闭闸），但「执行记录 = 1 条」转红
-    ///   （变 3 条）——计数断言才是本条的承重判据，✗ 不得只留状态码断言冒充可证伪。
+    /// 可证伪（注入形态具名）：摘掉**登记腿**——后到者不再合流、各自走执行通道 ⇒ 三条响应
+    ///   仍是 503（各撞闭闸），但「执行记录 = 1 条」转红（1 变 3）。⚠ 只摘**等待腿**（后到者
+    ///   当场回 busy，不再共享 lead 的终值）不会让计数转红，那一档由状态码断言与
+    ///   `abandoned_lead_hands_waiters_shared_busy` 兜。计数断言才是本条的承重判据，
+    ///   ✗ 不得只留状态码断言冒充可证伪。
     #[tokio::test]
     async fn a_failed_fresh_run_is_shared_not_retried() {
         let (state, code, calls, gate) = state_with_gated().await;

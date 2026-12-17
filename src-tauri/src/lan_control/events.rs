@@ -151,8 +151,10 @@ impl EventBus {
     ///   ✗ 不得并存两条（那会让一个会话吃掉两格总额度）。
     /// ✓ 新会话超总额度即拒（`Err(())`，端点折成 429），✗ 不得挤掉别人的连接：会话数上界
     ///   归认证层管，本层不越权替它决定谁该断线。
-    /// 依据：协议 §5「每会话 1 条，总计最多 16；重复连接替换本会话旧连接」，数值取自
-    ///   `Limits::{MAX_SSE_PER_SESSION, MAX_SSE_TOTAL}`。
+    /// 依据：协议 §5「每会话 1 条，总计最多 16；重复连接替换本会话旧连接」。本函数真正判的
+    ///   限额只有总额度一枚，数值取自 `Limits::MAX_SSE_TOTAL`；「每会话 1 条」由「表按 token
+    ///   一行 + 插入即顶替」的结构保证，✗ 不得另写一支数 `Limits::MAX_SSE_PER_SESSION` 的分支
+    ///   ——那枚常量是口径声明，在本层没有判据地位（无消费点）。
     /// 位置：返回的 `Subscriber` 已占住接收端，`into_stream` 之前事件照样入队——
     ///   「先订阅队列再发 hello」的次序由此保证（见 `HELLO_EVENT` 依据）。
     pub fn subscribe(&self, session_token: &str) -> Result<Subscriber, ()> {
