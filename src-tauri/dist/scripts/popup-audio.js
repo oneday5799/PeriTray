@@ -1182,7 +1182,7 @@ async function setDeviceVolume(deviceId, volume) {
     if (volumeWriteFaulted.has(deviceId)) return;
     volumeWriteFaulted.add(deviceId);
     showToast(tf("popup.volume.set-volume-failed", { detail: errDetail(e) }), null, true);
-    await rollbackDeviceVolume(invoke, deviceId);
+    await rollbackDeviceVolume(invoke, deviceId, volume);
   }
 }
 
@@ -1190,10 +1190,14 @@ async function setDeviceVolume(deviceId, volume) {
 // ✓ 判据：回滚只读服务端真值，
 // ✗ 不得改回「本轮拖动前的本地值」——滑块 input 已把乐观值写进
 //   `audioDevices`，本地链上没有任何一格存过可信的写前值。
-// 依据：后端没改音量就不会发 `volume-changed` / `audio-devices-changed`（两条回灌腿都不会到），
+// ✓ 判据：反向补偿只在模型里仍是本笔留下的乐观值时才落地（实参 `volume` = 本笔的目标值），
+// ✗ 不得无条件盖真值——从写失败到 `get_audio_devices` 往返之间，滑块 `input` 腿还能把更晚的
+//   乐观值写进模型，无条件回滚等于让更早那次失败的真值顶掉更晚的用户意图。
+// 依据：`throttle` 的 `inFlight` 只串行写腿、不保护模型层（模型格在 input 帧同步改写）；
+//   后端没改音量就不会发 `volume-changed` / `audio-devices-changed`（两条回灌腿都不会到），
 //   所以界面唯一的真相来源是再读一次 `get_audio_devices`（与 `setDeviceMute` 成功腿同一形状）。
 // 位置：音量乐观写的反向补偿只在这一支；节流与在途串行仍在 `throttle`，✗ 不在这里另立。
-async function rollbackDeviceVolume(invoke, deviceId) {
+async function rollbackDeviceVolume(invoke, deviceId, volume) {
   let devices;
   try {
     devices = await invoke("get_audio_devices");
@@ -1205,6 +1209,9 @@ async function rollbackDeviceVolume(invoke, deviceId) {
   }
   const fresh = devices.find(d => d.id === deviceId);
   const cur = audioDevices.find(d => d.id === deviceId);
+  // ⚠ 不等 = 往返窗口里已有更晚的意图进模型 ⇒ 本笔回滚作废：不动模型也不上屏
+  //   （判据见函数头），屏幕上继续留那条更晚的乐观值。
+  if (cur && cur.volume !== volume) return;
   if (fresh && cur) cur.volume = fresh.volume;
   // 拖动中的滑块由 `updateSliderValue` 的 `_isDragging` 守卫挡下回写（唯一写点），
   // 拇指松开后 `change` 腿的读回才把真值画上——本处不需要额外判拖动。
