@@ -34,7 +34,8 @@ const FORBIDDEN_KEYS = ["lan_control_enabled", "log_level", "shutdown_volume_dev
 // ✓ 判据：断言只吃「装配后的观测」，装配器只吃「与真腿同形的原始件」——
 //   状态码 / 头表 / 体串 / SSE 帧 / connect 错误码。
 // 依据：桩一旦与被替腿不同形，`--selftest` 就在证明桩而不是证明服务（本仓真发生过同类漏检）。
-// 位置：原始件 → 观测的唯一装配点全在本节，✗ 断言函数里不得再摸 `res.headers`。
+// 位置：原始件 → 观测的唯一装配点全在本节。
+// ✗ 断言函数里不得再摸 `res.headers`。
 
 const OBS = {
   redirect: (res) => ({ status: res.status, location: String(res.headers.location ?? "") }),

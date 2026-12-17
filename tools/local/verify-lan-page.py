@@ -8,8 +8,9 @@
 用法：python tools/local/verify-lan-page.py [--url http://<ip>:<port>] [--code <访问码>]
       python tools/local/verify-lan-page.py --selftest
 退出码：0 全绿 / 1 有断言红 / 2 前置条件缺席 / 3 脚本自身出错
-判据（定位口径）：浏览器窗口只按**类名 + 自己起的进程 PID** 认领，✗ 绝不按用户可见文案
-      `FindWindow`——界面翻成英文后那批脚本会静默跳过而不是红（闸门第 10 类兜这一点）。
+判据（定位口径）：浏览器窗口只按**类名 + 自己起的进程 PID** 认领。
+      ✗ 绝不按用户可见文案 `FindWindow`——界面翻成英文后那批脚本会静默跳过而不是红
+      （闸门第 10 类兜这一点）。
 依赖：标准库 only（ctypes / subprocess / json / urllib / socket / base64 / hashlib）。
       ✗ 不引第三方（本仓工具语言分工：Python 只走标准库 FFI 与 Win32）。
 """
@@ -546,7 +547,8 @@ def check_of(cid):
     raise RuntimeError("未登记的断言类 %s" % cid)
 
 
-# 判据：原始件 → 观测的装配器与 `CHECKS` 同表登记，✗ 不得在两处各写一份映射。
+# 判据：原始件 → 观测的装配器与 `CHECKS` 同表登记。
+# ✗ 不得在两处各写一份映射。
 ASSEMBLERS = {
     "P1": obs_buttons,
     "P2": obs_height,
