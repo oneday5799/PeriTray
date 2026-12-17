@@ -459,9 +459,10 @@ impl Supervisor {
 
 // ── 消费任务 ────────────────────────────────────────────
 
-/// actor 主循环：动作腿 + 复核腿。
+/// actor 主循环：动作腿 + tick 腿（对账 → 网卡复核）。
 /// ✓ 两条腿在同一个任务里 `select!`，✗ 不得为复核另起一个任务（那会有第二份「当前代际」视图）。
-/// 位置：本函数是周期复核的唯一驱动点，复核内容在 `Inner::recheck`。
+/// 位置：本函数是 tick 腿的唯一驱动点，tick 依次跑 `Inner::reconcile_serve`（对账）与
+///   `Inner::recheck`（网卡复核）。
 async fn run(inner: Arc<Inner>, mut rx: mpsc::Receiver<Action>) {
     let mut ticker = tokio::time::interval(Duration::from_millis(Limits::INTERFACE_RECHECK_MS));
     // ✓ 漏跳按 Delay 顺延：一次枚举被 `spawn_blocking` 拖慢时，✗ 不得让后续 tick 补偿式连发
@@ -491,6 +492,8 @@ async fn run(inner: Arc<Inner>, mut rx: mpsc::Receiver<Action>) {
                 None => break,
             },
             _ = ticker.tick() => {
+                // ✓ 对账排在枚举之前：监听任务都没了，再花一次无超时的 Win32 枚举去判网卡毫无收益。
+                inner.reconcile_serve().await;
                 inner.recheck().await;
             }
         }
@@ -674,15 +677,64 @@ impl Inner {
         })
     }
 
-    /// 判据：启动失败的落账 = 只写 phase 与 error，✗ 不动 `desired`、不动配置、不消耗代际号、
-    ///   不留总线与监听句柄（失败路径上这些压根还没创建，取件写法见 `stop_current`）。
-    /// 位置：`port-in-use` / `interface-gone` / `interface-enum-failed` 三枚码在本层的唯一构造点。
+    /// 判据：失败落账 = 只写 phase 与 error，✗ 不动 `desired`、不动配置、不消耗代际号、
+    ///   不留总线与监听句柄（启动失败路径上这些压根还没创建，取件写法见 `stop_current`）。
+    /// 位置：`LanPhase::Failed` 在本层的唯一落账点，启动失败腿与 `reconcile_serve` 对账腿共用。
     fn fail(&self, err: LanError) -> LanStatus {
-        append_log(&format!("[lan] 启动失败: {}", err.code));
+        append_log(&format!("[lan] 落失败态: {}", err.code));
         self.publish(|rt| {
             rt.phase = LanPhase::Failed;
             rt.error = Some(err);
         })
+    }
+
+    /// 判据：对账腿——监听任务已经结束而状态里还留着绑定行 ⇒ 走同一套关停并落 `failed`。
+    /// 依据：`JoinHandle::is_finished` 只读任务自身的完成标志，不阻塞、不取本仓任何锁
+    ///   ⇒ 在 `LAN_RUNTIME` 锁内判它仍是纯内存操作（纪律 1），锁序表不新增边（见 `state.rs`）。
+    ///   判据用「有绑定行」而不是 `phase` 字段：`bound` 与监听把手在 `start` 的同一批落账、
+    ///   在 `stop_current` 的同一趟取件里成对清空，故它等价于「这一代还在跑」。
+    /// ✗ 不得顺手重启服务：那是用户没要求过的动作（口径同 `Inner::start` 的「不自动换端口重绑」）。
+    /// ✗ 不得改写用户的开启意图：监听任务自灭不是「用户关掉了服务」，下次开机仍按原意图恢复。
+    /// 位置：tick 腿的对账只在此处，唯一调用点是 `run` 的 ticker 分支。
+    async fn reconcile_serve(&self) {
+        let dead = {
+            let rt = lock_unpoisoned(&self.runtime);
+            rt.bound.is_some()
+                && rt
+                    .serve
+                    .as_ref()
+                    .is_some_and(|handle| handle.inner().is_finished())
+        };
+        if !dead {
+            return;
+        }
+        self.stop_current("监听任务结束").await;
+        self.fail(LanError::new("listener-ended"));
+    }
+
+    /// 测试注入面：把 `Runtime::serve` 换成一枚已经跑完的空任务，并取消原监听任务。
+    /// 依据：原任务不取消就会继续占着那枚 socket，用例里「端口已释放」断言判的就不再是对账腿。
+    /// ⚠ 只在测试编译图里存在：生产侧这一格由 axum 的 serve future 自己返回来填。
+    #[cfg(test)]
+    async fn inject_finished_serve(&self) {
+        let taken = lock_unpoisoned(&self.runtime).serve.take();
+        if let Some(handle) = taken {
+            handle.abort();
+            // ✓ 忽略 `JoinError` 安全（无状态后果）：abort 之后只有「已取消」一种结局，
+            //   await 只为等 socket 随任务析构真正释放。
+            let _ = handle.await;
+        }
+        let finished = spawn_loop(async {});
+        // ✗ 不得 await 这枚哨兵句柄：完成后再被 `stop_current` 的收尾腿 poll 一次即 panic
+        //   （tokio 的 `JoinHandle` 禁止「完成后重复 poll」，core.rs:427）。
+        // 依据：current_thread 运行时上 `yield_now` 一次就把已排队的空任务轮到跑完。
+        let mut spins = 0;
+        while !finished.inner().is_finished() && spins < 8 {
+            tokio::task::yield_now().await;
+            spins += 1;
+        }
+        assert!(finished.inner().is_finished(), "哨兵任务未落地 ⇒ 注入无效");
+        lock_unpoisoned(&self.runtime).serve = Some(finished);
     }
 
     /// 判据：一次完整复核 = 先在锁内看有没有在跑的服务（纯内存），有才去取表（运行时外的
@@ -691,7 +743,8 @@ impl Inner {
     ///   而且改不了任何判定——没有绑定行就没有「失效」可言。
     /// ⚠ 枚举失败不判失效：一次瞬时的 `GetAdaptersAddresses` 失败不该踢掉正在用的服务，
     ///   真正的接口消失会在下一轮以「地址不在表里」出现。
-    /// 位置：本函数只取数，复核规则在 `judge_recheck`（用例直接喂表，不依赖机器有几块网卡）。
+    /// 位置：本函数只取数，复核规则在 `judge_recheck`（用例直接喂表，不依赖机器有几块网卡）；
+    ///   服务自灭的对账是另一条腿，见 `reconcile_serve`。
     async fn recheck(&self) {
         let Some(bound) = self.running_bound() else {
             return;
@@ -1298,6 +1351,67 @@ mod tests {
         let mut installed = false;
         h.slot.with(|_| installed = true);
         assert!(!installed, "复核关停同样要先摘槽");
+    }
+
+    /// 判据：监听任务自灭（把手已完成而绑定行还在）⇒ tick 的对账腿落 `failed("listener-ended")`、
+    ///   清空地址、摘槽、名额归零并释放端口，✗ 不得停留在 Running、✗ 不得改写用户的开启意图。
+    /// 可证伪：把 `Inner::reconcile_serve` 的判定改成恒早退 ⇒ 相位与错误码两条断言转红；
+    ///   tick 分支漏接这枚对账由末尾的**调用点文本**断言兜住——上界
+    ///   `Limits::INTERFACE_RECHECK_MS` = 5 秒，用例预算内等不到真 tick，只调函数证不了生产跑得到它。
+    /// ⚠ 开头那次「健康态」对账钉的是反向：句柄未完成时对账腿必须什么都不改。
+    #[tokio::test(flavor = "current_thread")]
+    async fn tick_reconciles_a_self_terminated_serve_task() {
+        let port = free_port();
+        let h = harness(None);
+        let st = h.sup.apply(enable_opts(port)).await.unwrap();
+        let addr = st.address.clone().expect("Running 必须给出地址");
+        let actor = Arc::clone(&h.sup.inner);
+        actor.reconcile_serve().await;
+        let alive = h.sup.status();
+        assert_eq!(
+            alive.phase,
+            LanPhase::Running,
+            "监听任务还活着时对账腿不得改状态"
+        );
+        assert_eq!(alive.address.as_deref(), Some(addr.as_str()));
+        // 注入「监听任务已经没了、状态位没人改」这一终态
+        actor.inject_finished_serve().await;
+        actor.reconcile_serve().await;
+        let after = h.sup.status();
+        assert_eq!(
+            after.phase,
+            LanPhase::Failed,
+            "监听任务自灭后必须掉回失败态，实得 {:?}",
+            after.phase
+        );
+        assert_eq!(
+            after.error.as_ref().map(|e| e.code.clone()),
+            Some("listener-ended".to_string()),
+            "自灭档必须是 listener-ended，实得 {:?}",
+            after.error
+        );
+        assert_eq!(after.address, None, "失败态不得再给出可访问地址");
+        assert_eq!(after.generation, st.generation, "对账腿不得消耗代际号");
+        assert!(
+            after.desired.enabled,
+            "监听任务自灭不是用户的关闭动作，意图位必须留着"
+        );
+        assert_eq!(after.client_count, 0, "对账关停必须让名额归零");
+        let mut installed = false;
+        h.slot.with(|_| installed = true);
+        assert!(!installed, "对账关停同样要先摘槽");
+        assert!(
+            TcpStream::connect(addr.as_str()).is_err(),
+            "对账后端口必须释放：{addr}"
+        );
+        // ✓ 调用点文本钉：tick 分支里必须真挂着这枚对账腿（漏接时上面的绿只是用例自己调的功劳）。
+        // 依据：检索串按两段拼出，✗ 不得写成整串字面量——字面量本身就躺在这一行里，
+        //   `include_str!` 会把自己算作命中（注入实测：删掉 tick 里的调用仍然绿）。
+        let wired = concat!("inner.reconcile_serve", "().await;");
+        assert!(
+            include_str!("runtime.rs").contains(wired),
+            "tick 腿漏接对账 ⇒ 生产里这条判定永不运行"
+        );
     }
 
     /// 判据：`bind_failure` 的两档定性——占用与其余错误必须分开。

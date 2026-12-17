@@ -489,8 +489,11 @@ src-tauri/src/lan_control/runtime.rs	fn emit_status	✓	1
 src-tauri/src/lan_control/runtime.rs	fn executor	✓	2
 src-tauri/src/lan_control/runtime.rs	fn executor	✗	3
 src-tauri/src/lan_control/runtime.rs	fn executor impl	✗	1
+src-tauri/src/lan_control/runtime.rs	fn fail	✗	2
 src-tauri/src/lan_control/runtime.rs	fn for_tests	✗	1
 src-tauri/src/lan_control/runtime.rs	fn initial	✗	1
+src-tauri/src/lan_control/runtime.rs	fn inject_finished_serve	✓	1
+src-tauri/src/lan_control/runtime.rs	fn inject_finished_serve	✗	1
 src-tauri/src/lan_control/runtime.rs	fn judge_recheck	✗	1
 src-tauri/src/lan_control/runtime.rs	fn loopback_open	✓	1
 src-tauri/src/lan_control/runtime.rs	fn next_generation	✗	1
@@ -502,10 +505,11 @@ src-tauri/src/lan_control/runtime.rs	fn post_shutdown	✗	2
 src-tauri/src/lan_control/runtime.rs	fn recheck	✗	2
 src-tauri/src/lan_control/runtime.rs	fn recheck_compares_the_same_adapter_not_just_the_address	✓	1
 src-tauri/src/lan_control/runtime.rs	fn recheck_compares_the_same_adapter_not_just_the_address	✗	1
+src-tauri/src/lan_control/runtime.rs	fn recheck_stops_the_service_when_the_bound_row_disappears	✗	1
 src-tauri/src/lan_control/runtime.rs	fn recording impl	✓	1
 src-tauri/src/lan_control/runtime.rs	fn request	✓	1
 src-tauri/src/lan_control/runtime.rs	fn request	✗	2
-src-tauri/src/lan_control/runtime.rs	fn run	✓	3
+src-tauri/src/lan_control/runtime.rs	fn run	✓	4
 src-tauri/src/lan_control/runtime.rs	fn run	✗	2
 src-tauri/src/lan_control/runtime.rs	fn run impl	✓	1
 src-tauri/src/lan_control/runtime.rs	fn running_bound	✗	1
@@ -526,6 +530,8 @@ src-tauri/src/lan_control/runtime.rs	fn still_bound	✓	2
 src-tauri/src/lan_control/runtime.rs	fn still_bound	✗	2
 src-tauri/src/lan_control/runtime.rs	fn stop_current	✓	5
 src-tauri/src/lan_control/runtime.rs	fn stop_current	✗	2
+src-tauri/src/lan_control/runtime.rs	fn tick_reconciles_a_self_terminated_serve_task	✓	1
+src-tauri/src/lan_control/runtime.rs	fn tick_reconciles_a_self_terminated_serve_task	✗	1
 src-tauri/src/lan_control/runtime.rs	fn write_headers	✓	1
 src-tauri/src/lan_control/server.rs	<file>	✓	1
 src-tauri/src/lan_control/server.rs	<file>	✗	1
@@ -1413,4 +1419,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2614
+# FLOOR	✗+✓ 总数下界	2622
