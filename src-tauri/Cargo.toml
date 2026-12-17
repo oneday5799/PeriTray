@@ -13,7 +13,9 @@ tauri-winrt-notification = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = { version = "1", features = ["serde"] }
-tokio = { version = "1", features = ["rt", "time"] }
+tokio = { version = "1", features = ["rt", "time", "net", "sync"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+tokio-stream = { version = "0.1", default-features = false }
 regex = "1"
 wmi = "0.18"
 image = "0.25"
@@ -129,6 +131,8 @@ features = [
 # tokio 的 macros feature 只服务 #[tokio::test]（rt + time 供不了宏）；放生产侧会让
 # 发布构建的编译图多出 proc-macro 依赖 tokio-macros（实测 -e normal 命中数 1 → 0）。
 tokio = { version = "1", features = ["macros"] }
+# axum 路由测试用 `tower::ServiceExt::oneshot`（不起 TCP 也能打路由），只在测试侧出现。
+tower = "0.5"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

@@ -1,0 +1,773 @@
+//! 局域网控制的 HTTP 路由骨架：来源门、路径白名单、公共响应头与静态资产分发。
+//!
+//! 依赖：`assets::ASSETS`（可服务路径的唯一口径）、`auth::{AuthManager, SESSION_COOKIE,
+//!       CSRF_HEADER}`、`model::{LanInterface, Limits}`、`network` 的三个纯判定函数、
+//!       `state::lock_unpoisoned`
+//! 提供：`AppState` / `router` / `csp_header` / `response_headers`
+//!
+//! ✗ 本文件只做「判定 + 分发」：命令解析与执行归端点层，监听与启停归运行期层。
+//! ✓ 本文件不起 TCP、不调 `network::enumerate`：路由测试用 `tower::ServiceExt::oneshot`
+//!   直接打 `router`，真机侧行为由验收脚本兜（见 AGENTS「验收与回归纪律」）。
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::{Arc, Mutex};
+
+use axum::body::Body;
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
+use axum::http::HeaderValue;
+use axum::http::{header, HeaderName, Method, StatusCode};
+use axum::middleware::Next;
+use axum::response::Response;
+use axum::routing::get;
+use axum::Router;
+
+use crate::lan_control::assets::{self, ASSETS, POPUP_PATH};
+use crate::lan_control::auth::{AuthManager, CSRF_HEADER, SESSION_COOKIE};
+use crate::lan_control::model::{LanInterface, Limits};
+use crate::lan_control::network;
+use crate::state::lock_unpoisoned;
+
+// ── 路径口径 ────────────────────────────────────────────
+
+/// 登录页路径：未认证时的跳转目标。
+/// ⚠ 这里只登记**路径**，不登记内容——登录页文件缺席磁盘，登记进 `assets::ASSETS`
+///   会让那一侧编译失败（`include_str!` 的路径必须已存在）。
+const LOGIN_PATH: &str = "/login.html";
+/// 引导端点：无会话即可取「协议版本 + 语言 + 是否已认证」。
+const BOOTSTRAP_PATH: &str = "/api/v1/bootstrap";
+/// 会话端点：换取 / 撤销 Cookie（POST 与 DELETE 同路径）。
+const SESSION_PATH: &str = "/api/v1/session";
+/// 需要会话的页面：popup 是控制面本体，根路径给它同一份内容。
+const SESSION_PAGES: &[&str] = &["/", POPUP_PATH];
+/// 写请求的同源指纹头：值恒为 `1`。
+/// ✓ 与 `CSRF_HEADER` 是两件事：这一枚只证明「请求由能设自定义头的脚本发出」，
+///   CSRF 头才是与会话配对的那份秘密。
+/// 依据：跨站自动携带的请求（表单 POST / `navigator.sendBeacon`）设不了自定义头，而浏览器
+///   跨站发自定义头要先过 CORS 预检，本服务从不发 `Access-Control-Allow-*` ⇒ 预检必败。
+const REQUEST_HEADER: &str = "x-peritray-request";
+/// `REQUEST_HEADER` 的唯一合法值。
+const REQUEST_HEADER_VALUE: &str = "1";
+/// 浏览器自带的取用站点分类头（对端来源之外唯一能自动拿到的一档同源证据）。
+const SEC_FETCH_SITE_HEADER: &str = "sec-fetch-site";
+/// 必须拒绝的那一档取值。
+const CROSS_SITE: &str = "cross-site";
+
+/// 判据：骨架认识的路径 = 已登记资产 ∪ 页面 ∪ 公开端点；表外一律 404。
+/// 依据：目录穿越（`/../Cargo.toml`）与未登记资产（settings 一族）在这一档就被挡掉 ⇒
+///   探测者拿不到「这条路径存在」的信号，登录态不参与判断。
+/// 位置：可读路径清单的唯一来源是 `assets::ASSETS`，✗ 不得在门里另列一份。
+fn known_path(path: &str) -> bool {
+    SESSION_PAGES.contains(&path)
+        || path == LOGIN_PATH
+        || path == BOOTSTRAP_PATH
+        || path == SESSION_PATH
+        || ASSETS.iter().any(|(p, ..)| *p == path)
+}
+
+/// 判据：无需会话即可访问 = 登录页 + 引导/会话端点 + 已登记资产里的**非页面**项。
+/// ✗ `POPUP_PATH` 不在这一档：未认证访问它必须 302 到登录页，且不得泄漏任何内容。
+/// 依据：登录页要在「无会话」状态下就能加载 ⇒ 它引用的样式与脚本必须公开；页面本身承载
+///   控制面结构，不属于这一档。
+fn public_path(path: &str) -> bool {
+    if path == LOGIN_PATH || path == BOOTSTRAP_PATH || path == SESSION_PATH {
+        return true;
+    }
+    !SESSION_PAGES.contains(&path) && ASSETS.iter().any(|(p, ..)| *p == path)
+}
+
+/// 判据：只有 `GET` 算「不改状态」，其余方法一律走写通道校验。
+/// 依据：`HEAD` 在本骨架没有登记（资产只按 GET 分发），把它归到写通道是 fail-closed 方向；
+///   「浏览器省略 Origin 的顶层导航」只可能落在 GET 上，这条界线一划才不会两边打架。
+fn is_safe(method: &Method) -> bool {
+    *method == Method::GET
+}
+
+// ── 状态 ────────────────────────────────────────────────
+
+/// 一份运行中的服务共享的状态。
+/// ✓ 锁只有一把（`auth` 外面这层 `Mutex`）：新增字段不得自带第二把锁，也不得把 `auth`
+///   换成别的同步原语——认证判定与失败预算必须落在同一个互斥区里才原子。
+/// 依据：`AuthManager::try_login` 要 `&mut self`，而中间件与端点各持一份克隆 ⇒
+///   `Arc<Mutex<_>>` 是最小充分形态。
+#[derive(Clone)]
+pub struct AppState {
+    /// 会话与失败预算的唯一持有者。
+    pub auth: Arc<Mutex<AuthManager>>,
+    /// 本机绑定的网卡行：`address` 是比对用的 IP，`prefix_len` 决定同网段判定。
+    pub bound: LanInterface,
+    /// 监听端口。✓ `Host` 与 `Origin` 的端口比对用它，✗ 不得从 `bound` 推断。
+    pub port: u16,
+    /// 服务代际：页面与事件流据此丢弃跨代残留。
+    /// ⚠ 本任务只搬运、不消费（消费点在运行期启停层）。
+    #[allow(dead_code)]
+    pub generation: u64,
+    /// ✓ 只允许测试构造点置真（放行回环对端与无 `ConnectInfo` 的形态）。
+    /// ✗ 生产构造点必须置 false：真机对端不可能是本机回环。
+    pub allow_loopback: bool,
+}
+
+// ── 路由 ────────────────────────────────────────────────
+
+/// 组装路由：页面与资产分发 + body 限额 + 来源门。
+/// ✓ 只挂已实现的分发：✗ 不得预留尚未接线端点的路由（路由表与端点必须同批出现）。
+/// 依据：`.layer` 后加者在外，故门在最外、限额在内 ⇒ 被来源挡掉的需求不到体，
+///   过了门的请求才受 `Limits::MAX_BODY` 约束。
+#[allow(dead_code)]
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/", get(popup_page))
+        .route(POPUP_PATH, get(popup_page))
+        .fallback(serve_asset)
+        .layer(DefaultBodyLimit::max(Limits::MAX_BODY))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), gate))
+        .with_state(state)
+}
+
+/// popup 页面：LAN 标记由服务端注入，磁盘副本保持无标记。
+async fn popup_page() -> Response {
+    build(
+        StatusCode::OK,
+        Some(assets::mime_of(POPUP_PATH)),
+        Body::from(assets::render_popup_html()),
+    )
+}
+
+/// 资产分发：命中 `ASSETS` 才回内容。
+/// ✗ 不得按路径拼磁盘文件（口径见 `assets` 文件头）。
+/// ✓ 只认 `GET`：其余方法即便过了门也拿不到内容。
+async fn serve_asset(req: Request<Body>) -> Response {
+    if !is_safe(req.method()) {
+        return deny(StatusCode::METHOD_NOT_ALLOWED);
+    }
+    let path = req.uri().path();
+    match ASSETS.iter().find(|(p, ..)| *p == path) {
+        Some((_, mime, body)) => build(StatusCode::OK, Some(mime), Body::from(*body)),
+        None => deny(StatusCode::NOT_FOUND),
+    }
+}
+
+// ── 来源门 ──────────────────────────────────────────────
+
+/// 每个请求进路由前的统一门。
+/// ✓ 判定次序不可重排：来源（对端 → Host）先于路径，路径先于登录态——未授权的对端
+///   连「这条路径存在」都探不到。
+/// 依据：`peer_allowed` / `host_allowed` / `origin_allowed` 都是纯函数（`network` 文件头），
+///   无 IO、无锁。
+async fn gate(State(state): State<AppState>, req: Request<Body>, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    let method = req.method().clone();
+
+    let Some(peer) = peer_of(&state, &req) else {
+        return deny(StatusCode::FORBIDDEN);
+    };
+    if !network::peer_allowed(peer, &state.bound, state.allow_loopback) {
+        return deny(StatusCode::FORBIDDEN);
+    }
+    if !network::host_allowed(
+        header_of(&req, header::HOST.as_str()),
+        &state.bound.address,
+        state.port,
+    ) {
+        return deny(StatusCode::FORBIDDEN);
+    }
+    if !known_path(&path) {
+        return deny(StatusCode::NOT_FOUND);
+    }
+    if !is_safe(&method) && !write_ok(&req, &state, &method) {
+        return deny(StatusCode::FORBIDDEN);
+    }
+    if public_path(&path) {
+        return next.run(req).await;
+    }
+    // ✓ 门里的会话判定只管**页面**：写端点的准入按载荷里的会话 id 判（同一会话可能来自
+    //   两台机器：A 机拿码登录、B 机接着控制），读与事件流按 Cookie 的会话 id 判，
+    //   两档都在各自端点里落地，门里 ✗ 不得代做——把 CSRF 与「这条连接是谁」绑成命令授权
+    //   会让写通道永远不可达。
+    if !page_session_ok(&state, &req) {
+        return redirect_to_login();
+    }
+    next.run(req).await
+}
+
+/// 判据：对端地址只从 `ConnectInfo` 取；取不到时**只有**测试注入形态按回环继续。
+/// ✗ 不得「取不到就放行」：那会让忘记 `into_make_service_with_connect_info` 的构造点把
+///   「同网段」这一整套边界静默关掉。
+/// 位置：`allow_loopback` 只由测试置真的判据在 `AppState` 同名字段上。
+fn peer_of(state: &AppState, req: &Request<Body>) -> Option<IpAddr> {
+    req.extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0.ip())
+        .or_else(|| {
+            state
+                .allow_loopback
+                .then_some(IpAddr::V4(Ipv4Addr::LOCALHOST))
+        })
+}
+
+/// 判据：写请求的四条同源指纹——`Origin` 精确、`Content-Type` 是 application/json、
+///   `X-PeriTray-Request: 1`、`Sec-Fetch-Site` 不是 cross-site，缺一即 403。
+/// ✓ `Origin` 缺席也按拒绝：写请求没有「浏览器省略 Origin」的合法形态。
+/// ✓ `DELETE` 不判 `Content-Type`：协议里退出登录就是无体 DELETE，要求它带 JSON 类型
+///   只会逼调用方塞一个假类型头。
+/// 位置：Origin 的拆分与比对口径全在 `network::origin_allowed`，✗ 此处不再拆一遍 scheme /
+///   端口 / 缺省端口（两处各写一份必然改一半）。
+fn write_ok(req: &Request<Body>, state: &AppState, method: &Method) -> bool {
+    if !network::origin_allowed(
+        header_of(req, header::ORIGIN.as_str()),
+        &state.bound.address,
+        state.port,
+    ) {
+        return false;
+    }
+    let json_body = *method == Method::DELETE
+        || header_of(req, header::CONTENT_TYPE.as_str()).starts_with("application/json");
+    json_body
+        && header_of(req, REQUEST_HEADER) == REQUEST_HEADER_VALUE
+        && header_of(req, SEC_FETCH_SITE_HEADER) != CROSS_SITE
+}
+
+/// 判据：页面路径要「Cookie 里的 token + CSRF 头」成对通过 `AuthManager::verify`。
+/// ✓ `now_required` 恒为 true：按当前时钟复核绝对期限（`false` 那一支只跳过期复核，
+///   在认证判定路径上没有合法消费点）。
+/// ✓ 只服务页面路径：写端点的准入见 `dispatch` 的写通道档，事件流见端点自己的 Cookie 绑定，
+///   ✗ 不得把本函数拿去当通用会话闸（判据见 `gate` 内那条）。
+/// 位置：会话存在性与期限的唯一判定在 `auth::AuthManager::verify`，门里 ✗ 不自建会话表。
+fn page_session_ok(state: &AppState, req: &Request<Body>) -> bool {
+    let Some(token) = cookie_value(req, SESSION_COOKIE) else {
+        return false;
+    };
+    let csrf = header_of(req, CSRF_HEADER).to_string();
+    // ✓ 持锁区只做纯内存比对，且守卫是语句内临时量：`verify` 返回即释放，✗ 不得把守卫
+    //   提到外层绑定后再 `next.run`（那会让锁跨越请求处理全程）。
+    lock_unpoisoned(&state.auth)
+        .verify(&token, &csrf, true)
+        .is_some()
+}
+
+// ── 响应构造 ────────────────────────────────────────────
+
+/// 远端页面的 CSP。
+/// ✓ 以 `tauri.conf.json:16` 为基准，但必须去掉 `connect-src` 尾部的 `ipc:` 与
+///   `http://ipc.localhost` 两枚来源——那是 webview 的 IPC 通道，HTTP 页面没有它，
+///   留着等于给远端页面白列一个不可达源。
+/// ✓ `img-src 'self' data:` 的 `data:` 要保留：会话图标走 base64 data URL
+///   （`dist/scripts/popup-audio.js:821`），去掉后远端页面一律画不出图标。
+/// ✗ 不得写成「与 tauri.conf 逐字对齐」：两边只差上面那两枚，抄成一样反而把 IPC 源放给远端。
+/// 位置：本机 webview 的口径在 `tauri.conf.json`，本函数是远端口径的唯一实现点。
+#[allow(dead_code)]
+pub fn csp_header() -> String {
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'"
+        .to_string()
+}
+
+/// 公共响应头清单：CSP + `nosniff` + `no-referrer`。
+/// ✓ 三个缺一不可，且必须挂在**每一个**响应上（403 / 404 / 302 也不例外）——错误响应同样是
+///   浏览器会渲染的内容，漏 CSP 就等于给被拒请求开一份无约束渲染。
+/// 位置：CSP 串的唯一生成点是 `csp_header`，此处不重抄一遍。
+#[allow(dead_code)]
+pub fn response_headers() -> Vec<(&'static str, String)> {
+    vec![
+        (header::CONTENT_SECURITY_POLICY.as_str(), csp_header()),
+        (
+            header::X_CONTENT_TYPE_OPTIONS.as_str(),
+            "nosniff".to_string(),
+        ),
+        (header::REFERRER_POLICY.as_str(), "no-referrer".to_string()),
+    ]
+}
+
+/// 判据：本服务的每一个响应都必须经这里出头。
+/// ✗ 不得出现「裸 `Response::new`」的第二条出口路径——那会绕开公共头清单。
+fn build(status: StatusCode, content_type: Option<&'static str>, body: Body) -> Response {
+    let mut resp = Response::new(body);
+    *resp.status_mut() = status;
+    if let Some(mime) = content_type {
+        resp.headers_mut()
+            .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    }
+    for (name, value) in response_headers() {
+        // ✓ 头名与取值全是本仓常量（ASCII、无换行）⇒ 换算不可能失败；真失败要 panic 而不是
+        //   静默漏挂，漏挂 CSP 比崩更糟。
+        let value = HeaderValue::from_str(&value).expect("公共响应头必须是 ASCII 常量");
+        // `from_static` 对含大写的名字直接 panic —— 正是「宁可崩也不静默漏挂」的方向。
+        let name = HeaderName::from_static(name);
+        resp.headers_mut().insert(name, value);
+    }
+    resp
+}
+
+/// 被拒响应的唯一形态：状态码 + 空体 + 公共头。
+/// ✓ 不带任何正文：✗ 不得把「为什么被拒」写进体里——来源与路径信息正是探测者要的。
+fn deny(status: StatusCode) -> Response {
+    build(status, None, Body::empty())
+}
+
+/// 未登录访问页面 → 302 到登录页。
+/// 依据：顶层导航只有 GET 会走到这里，302 与 303/307 对 GET 的处理一致；取 302 与协议
+///   §7 那张表的说法对齐（✗ 不得改成 307：那要求客户端保留方法与请求体）。
+fn redirect_to_login() -> Response {
+    let mut resp = deny(StatusCode::FOUND);
+    resp.headers_mut()
+        .insert(header::LOCATION, HeaderValue::from_static(LOGIN_PATH));
+    resp
+}
+
+// ── 取头工具 ────────────────────────────────────────────
+
+/// 判据：取不到的头一律按**空串**返回，由调用侧判定 fail-closed。
+/// ✗ 不得在调用点把「头不存在」与「头的值」混成同一个放行方向；非 ASCII 头值（`to_str`
+///   失败）与缺席落到同一个拒绝方向即可。
+fn header_of<'a>(req: &'a Request<Body>, name: &str) -> &'a str {
+    req.headers()
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+}
+
+/// 判据：从 `Cookie` 头按 `name=value` 逐片段取值，只在**首个**等号处切分。
+/// ✗ 不得在调用点再手解一遍 `Cookie` 头——门与端点都复用本函数，两处各写一份必然改一半；
+///   为两枚键引 `cookie` crate 也不划算（多一枚依赖多一处审计面）。
+/// 依据：Cookie 值本身可含 `=`（Base64 填充形态），按最后一个等号切会把值截断；
+///   同名多枚只可能来自手搓请求（浏览器不会给同一 host/path 发重名 Cookie），此处取首枚。
+fn cookie_value(req: &Request<Body>, name: &str) -> Option<String> {
+    let raw = req
+        .headers()
+        .get(header::COOKIE)?
+        .to_str()
+        .ok()?
+        .to_string();
+    raw.split(';').find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        (key.trim() == name).then(|| value.to_string())
+    })
+}
+
+// ── 测试 ────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lan_control::auth::{AuthLimits, AuthManager, MonotonicClock};
+    use axum::body::to_bytes;
+    use std::sync::{Arc, Mutex};
+    use tower::ServiceExt;
+
+    /// 读全响应体。`usize::MAX` 是**测试侧**的读取上限，与本服务的 `Limits::MAX_BODY`
+    /// 无关（内嵌的 popup 依赖合起来远大于那一档）。
+    async fn body_of(resp: Response) -> String {
+        let bytes = to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .expect("响应体必须可读尽");
+        String::from_utf8(bytes.to_vec()).expect("响应必须是 UTF-8")
+    }
+
+    /// 构造绑 192.168.1.10:17890 的 AppState（`allow_loopback = true`，仅测试构造点可置）。
+    /// ✓ 端点层的测试复用这两个夹具，✗ 不得在别处再写一份同源定义。
+    async fn test_state() -> AppState {
+        AppState {
+            auth: Arc::new(Mutex::new(AuthManager::new(
+                AuthLimits::test_default(),
+                Arc::new(MonotonicClock),
+            ))),
+            bound: LanInterface {
+                id: "test".into(),
+                name: "test".into(),
+                address: "192.168.1.10".into(),
+                prefix_len: 24,
+                metric: 25,
+            },
+            port: 17890,
+            generation: 1,
+            allow_loopback: true,
+        }
+    }
+
+    /// ✓ `oneshot` 不会自动带 `ConnectInfo<SocketAddr>`，而 `peer_allowed` 与失败预算键都从它取值
+    ///   ⇒ ✗ 不插 extension 的路由测试只覆盖到「无 peer」这条非生产形态，等于没测同子网判据。
+    fn req(uri: &str, method: &str, peer: &str, body: Body) -> Request<Body> {
+        let mut r = Request::builder()
+            .uri(uri)
+            .method(method)
+            .header("Host", "192.168.1.10:17890")
+            .body(body)
+            .unwrap();
+        r.extensions_mut().insert(ConnectInfo(
+            format!("{peer}:52000")
+                .parse::<std::net::SocketAddr>()
+                .unwrap(),
+        ));
+        r
+    }
+
+    /// 已登录凭证对：(会话 Cookie 头值, CSRF 头值)。
+    /// ✓ 只由认证层直接换取——本任务还没挂登录端点，绕开 HTTP 拿会话是测试侧唯一的构造路径。
+    /// ✗ 返回值的任何一分都不得进断言文案（token 与 CSRF 是秘密）。
+    fn session_pair(state: &AppState) -> (String, String) {
+        let mut auth = lock_unpoisoned(&state.auth);
+        let code = auth.access_code();
+        let session = auth
+            .try_login("192.168.1.10", &code)
+            .expect("正确的访问码必须换到会话");
+        (
+            format!(
+                "{SESSION_COOKIE}={session_token}",
+                session_token = session.token
+            ),
+            session.csrf,
+        )
+    }
+
+    /// 判据：未登录访问控制页要 302 到登录页，且**不得**泄漏任何控制资产内容。
+    #[tokio::test]
+    async fn unauthenticated_page_redirects_to_login() {
+        let app = router(test_state().await);
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/popup.html")
+                    .header("Host", "192.168.1.10:17890")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FOUND);
+        assert_eq!(resp.headers()["location"], "/login.html");
+        assert!(body_of(resp).await.is_empty(), "跳转响应不得带正文");
+    }
+
+    /// 判据：白名单外的路径一律 404 —— settings 资产与目录穿越都进不来。
+    #[tokio::test]
+    async fn assets_outside_the_whitelist_are_not_served() {
+        let app = router(test_state().await);
+        for uri in [
+            "/settings.html",
+            "/scripts/settings.js",
+            "/styles/settings.css",
+            "/../Cargo.toml",
+            "/scripts/",
+            "/nonexistent.js",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header("Host", "192.168.1.10:17890")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{uri} 不应可访问");
+        }
+    }
+
+    /// 判据：`ASSETS` 的每一行都要按**自己的路径**取回内容，命中别行即红。
+    /// 依据：popup 的脚本有固定引用序（`common` → `popup-audio` → `popup-devices` → `popup`），
+    ///   路径接错行后状态码仍是 200、页面照样加载，只在真机上表现为「按钮全哑」——
+    ///   `check.mjs` 只查磁盘与 HTML 引用一致，看不见运行期的错位。
+    /// ⚠ 本条只判「请求路径 → 命中哪一行」这一维：正文与 MIME 的期望值取自同一张表，
+    ///   表自身接错常量在这里必然自证，那一档的独立判据在
+    ///   `assets::embedded_bodies_match_the_files_on_disk`。
+    /// 可证伪：把 `serve_asset` 的查表谓词换成「恒取 `popup.css` 那一行」⇒ 除 popup.css
+    ///   外全部转红（注入实测）。
+    /// ⚠ 本条不含 `/popup.html`：它走页面路由（内容要注入 LAN 标记），表里那一行的正文
+    ///   在运行期不被分发，只作白名单登记，其分发判据见
+    ///   `verified_session_unlocks_the_popup_page`。
+    #[tokio::test]
+    async fn every_asset_row_serves_its_own_body() {
+        let app = router(test_state().await);
+        for (path, mime, body) in assets::ASSETS {
+            if *path == POPUP_PATH {
+                continue;
+            }
+            let resp = app
+                .clone()
+                .oneshot(req(path, "GET", "192.168.1.42", Body::empty()))
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "{path} 必须可取回");
+            assert_eq!(
+                resp.headers()[header::CONTENT_TYPE],
+                *mime,
+                "{path} 的 MIME 错位"
+            );
+            assert_eq!(body_of(resp).await, *body, "{path} 的正文错位");
+        }
+    }
+
+    /// 判据：LAN 标记由服务端注入，磁盘上的 popup.html 保持无标记（同一份文件两种运行时）。
+    #[tokio::test]
+    async fn served_popup_carries_the_lan_runtime_marker() {
+        assert!(
+            !assets::POPUP_HTML.contains("data-runtime"),
+            "磁盘副本不得带 LAN 标记"
+        );
+        let html = assets::render_popup_html();
+        assert!(
+            html.contains("<body data-runtime=\"lan\">"),
+            "LAN 响应必须带运行时标记，前端据此选传输"
+        );
+    }
+
+    /// 判据：页面与资产响应都带 CSP，且 `connect-src 'self'` —— 页面不得再向别的主机发请求。
+    /// ⚠ 探针用 `/styles/popup.css`（公开资产，恒 200），不用 `/login.html`：登录页只登记了
+    ///   路径、文件还不存在，用它拿到的 404 会把「响应头齐全」这条判据悄悄验成假。
+    #[tokio::test]
+    async fn responses_carry_csp() {
+        let app = router(test_state().await);
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/styles/popup.css")
+                    .header("Host", "192.168.1.10:17890")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let csp = resp.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        assert!(
+            csp.contains("script-src 'self'")
+                && csp.contains("connect-src 'self'")
+                && !csp.contains("unsafe-inline"),
+            "{csp}"
+        );
+        // 远端口径与 webview 口径的**唯一**差异就是这两枚 IPC 来源：抄平了就红在这一行。
+        assert!(
+            !csp.contains("ipc:") && !csp.contains("ipc.localhost"),
+            "{csp}"
+        );
+        assert!(csp.contains("img-src 'self' data:"), "{csp}");
+        assert_eq!(resp.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(resp.headers()[header::REFERRER_POLICY], "no-referrer");
+    }
+
+    /// 判据：Host 不匹配即 403（DNS rebinding 与别名访问都被挡），公开资产也不放过。
+    #[tokio::test]
+    async fn wrong_host_is_rejected() {
+        let app = router(test_state().await);
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/styles/popup.css")
+                    .header("Host", "evil.example")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    }
+
+    /// 判据：Host 缺显式端口按 80 参与比较 ⇒ 绑定端口 17890 上必须 403（门里 ✗ 不得做
+    ///   「没带端口就放行」的宽松兜底）。
+    /// 可证伪：把门里的 `state.port` 换成写死的 80，或改成只比 IP 段 ⇒ 本条转红。
+    #[tokio::test]
+    async fn host_without_the_explicit_port_is_not_a_pass() {
+        let app = router(test_state().await);
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/styles/popup.css")
+                    .header("Host", "192.168.1.10")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    }
+
+    /// 判据：非同网段对端 403，同网段对端 200 —— 公开资产也不放过来源维度。
+    /// 可证伪：删掉门里的 `peer_allowed` 判定 ⇒ 第一条断言转红。
+    #[tokio::test]
+    async fn off_subnet_peer_is_rejected() {
+        let app = router(test_state().await);
+        let resp = app
+            .clone()
+            .oneshot(req("/styles/popup.css", "GET", "10.0.0.5", Body::empty()))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        let same = app
+            .oneshot(req(
+                "/styles/popup.css",
+                "GET",
+                "192.168.1.42",
+                Body::empty(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(same.status(), StatusCode::OK);
+    }
+
+    /// 判据：拿不到 `ConnectInfo` 时，只有测试注入形态（`allow_loopback`）才继续。
+    /// 可证伪：把 `peer_of` 末尾的宽松回落改成「取不到就按 `state.bound.address` 顶上」⇒
+    ///   第一条断言转红（绑定网卡必然同网段，等于把子网边界整条关掉）。
+    /// ⚠ 把同一处改成「取不到就算回环」**不会**红：`network::peer_allowed` 在
+    ///   `allow_loopback = false` 时同样拒回环，两道防线在这一维重叠，本条只保证它们
+    ///   不会同时失效（回环那一维的独立判据在 `network` 的私网段用例里）。
+    #[tokio::test]
+    async fn missing_peer_info_is_not_a_free_pass() {
+        let state = test_state().await;
+        let mut strict = state.clone();
+        strict.allow_loopback = false;
+        let resp = router(strict)
+            .oneshot(
+                Request::builder()
+                    .uri("/styles/popup.css")
+                    .header("Host", "192.168.1.10:17890")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        let tolerant = router(state)
+            .oneshot(
+                Request::builder()
+                    .uri("/styles/popup.css")
+                    .header("Host", "192.168.1.10:17890")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(tolerant.status(), StatusCode::OK);
+    }
+
+    /// 组装一条写请求：`with_origin` 决定是否带 `Origin`，`ctype` 是 `Content-Type`，
+    /// `fetch` 非空时带上该值的 `Sec-Fetch-Site`。
+    /// ✓ 「四条只差一条」的形态必须能参数化构造，否则缺一条头会把它要隔离的那条判据
+    ///   和其余三条一起挡掉 —— 红了也不知道是哪一判挡的。
+    fn write_req(with_origin: bool, ctype: &str, fetch: Option<&str>) -> Request<Body> {
+        let mut r = req(SESSION_PATH, "POST", "192.168.1.42", Body::from("{}"));
+        {
+            let h = r.headers_mut();
+            if with_origin {
+                h.insert(header::ORIGIN, "http://192.168.1.10:17890".parse().unwrap());
+            }
+            h.insert(header::CONTENT_TYPE, ctype.parse().unwrap());
+            h.insert(REQUEST_HEADER, REQUEST_HEADER_VALUE.parse().unwrap());
+            if let Some(v) = fetch {
+                h.insert(SEC_FETCH_SITE_HEADER, v.parse().unwrap());
+            }
+        }
+        r
+    }
+
+    /// 判据：写请求缺 `Origin` 即 403，四条齐全才进得了路由。
+    /// 可证伪：删掉 `write_ok` 的 Origin 判定 ⇒ 第一条转红（那一条其余三条都给齐了，
+    ///   只有 Origin 那一判挡得住）；把 `application/json` 判成不容 `; charset=` 的精确
+    ///   等值 ⇒ 第二条转红。
+    #[tokio::test]
+    async fn write_requires_origin_and_json_type() {
+        let app = router(test_state().await);
+        let no_origin = app
+            .clone()
+            .oneshot(write_req(false, "application/json", None))
+            .await
+            .unwrap();
+        assert_eq!(no_origin.status(), StatusCode::FORBIDDEN);
+
+        let full = app
+            .clone()
+            .oneshot(write_req(true, "application/json; charset=utf-8", None))
+            .await
+            .unwrap();
+        // 过了门但该端点还没有路由 ⇒ 落到资产分发，被「只认 GET」那一闸挡下。
+        assert_eq!(full.status(), StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    /// 判据：写请求带 `Sec-Fetch-Site: cross-site` 一律 403，其余四条齐全也一样；
+    ///   `same-origin` 形态不受影响。
+    /// 可证伪：删掉 `write_ok` 末尾那一判 ⇒ 第一条转红；把它写成「该头非空即拒」⇒
+    ///   第二条转红。
+    #[tokio::test]
+    async fn cross_site_fetch_is_rejected() {
+        let app = router(test_state().await);
+        let cross = app
+            .clone()
+            .oneshot(write_req(true, "application/json", Some(CROSS_SITE)))
+            .await
+            .unwrap();
+        assert_eq!(cross.status(), StatusCode::FORBIDDEN);
+        let same = app
+            .oneshot(write_req(true, "application/json", Some("same-origin")))
+            .await
+            .unwrap();
+        assert_eq!(same.status(), StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    /// 判据：`verify` 成对通过才给 popup，且给的是**注入标记后**的内容。
+    /// 可证伪：删掉 `page_session_ok` 的调用 ⇒ `unauthenticated_page_redirects_to_login` 转红；
+    ///   把 `popup_page` 改成直接回 `assets::POPUP_HTML` ⇒ 本条最后一行转红。
+    /// ⚠ 把 `verify` 的 `now_required` 改成 `false` 本条与全部用例**照样全绿**（夹具走
+    ///   `MonotonicClock`，跑不到期限），这一档的可证伪性在 `auth` 的假时钟测试面。
+    #[tokio::test]
+    async fn verified_session_unlocks_the_popup_page() {
+        let state = test_state().await;
+        let (cookie, csrf) = session_pair(&state);
+        let mut r = req(POPUP_PATH, "GET", "192.168.1.42", Body::empty());
+        {
+            let h = r.headers_mut();
+            h.insert(header::COOKIE, cookie.parse().unwrap());
+            h.insert(CSRF_HEADER, csrf.parse().unwrap());
+        }
+        let resp = router(state).oneshot(r).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()[header::CONTENT_TYPE],
+            "text/html; charset=utf-8"
+        );
+        let html = body_of(resp).await;
+        assert!(html.contains("<body data-runtime=\"lan\">"), "LAN 标记缺席");
+    }
+
+    /// 判据：页面认证只有**一条**口径——`verify` 要求 token 与 CSRF 成对，门里 ✗ 不得为安全
+    ///   方法单开「只判 token」的第二份认证口径（两档口径并存必然改一半）。
+    /// ⚠ 后果：顶层导航带不了自定义头 ⇒ 只有 Cookie 的 GET 拿不到页面，只能拿到 302；
+    ///   远端浏览器首次进入 `/popup.html` 因此必然落回登录页。这一档要么由认证层补一枚
+    ///   「只按 token 判存在性与期限」的原语，要么让页面转为公开、由 bootstrap 的
+    ///   `authenticated` 字段在前端跳转——两条路都得先定口径，✗ 不得在门里就地放宽。
+    /// 可证伪：给安全方法跳过 `verify` ⇒ 本条与上一条都红；把 `page_session_ok` 里的 CSRF
+    ///   实参写死成空串 ⇒ 转红的是上一条（成对比对失效），本条仍绿（注入实测）。
+    #[tokio::test]
+    async fn cookie_without_the_csrf_header_still_redirects() {
+        let state = test_state().await;
+        let (cookie, _csrf) = session_pair(&state);
+        let mut r = req(POPUP_PATH, "GET", "192.168.1.42", Body::empty());
+        r.headers_mut()
+            .insert(header::COOKIE, cookie.parse().unwrap());
+        let resp = router(state).oneshot(r).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::FOUND);
+    }
+
+    /// 判据：被拒响应同样带齐三个公共头（错误页也是浏览器会渲染的内容）。
+    /// 可证伪：让 `deny` 直接 `Response::new(Body::empty())` 而不走 `build` ⇒ 转红。
+    #[tokio::test]
+    async fn rejected_responses_still_carry_the_common_headers() {
+        let app = router(test_state().await);
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/nonexistent.js")
+                    .header("Host", "192.168.1.10:17890")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+        let headers = resp.headers();
+        assert!(headers.contains_key(header::CONTENT_SECURITY_POLICY));
+        assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+    }
+}
