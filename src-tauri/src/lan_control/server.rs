@@ -650,9 +650,9 @@ fn request_id_ok(id: &str) -> bool {
 ///   `lan_status_maps_every_contract_code` 的期望表加一行，漏一处即红（该条按 `ERROR_CODES`
 ///   全表逐码断言，兜底支接不住有期望的码）。
 /// 依据：`unsupported` 落 500 而不是 400——它表示「本服务契约不符」（如成功载荷序列化失败），
-///   是服务端错，不是调用方错；`port-in-use` / `interface-*` / `listener-ended` 落 503——服务级
-///   前提不满足，请求本身没错（今天这四枚只由运行期启停层产生，走 `LanStatus` 上屏而不经本
-///   映射，列全是为了让本表对码表穷尽）。
+///   是服务端错，不是调用方错；`port-in-use` / `interface-*` / `listener-ended` / `actor-gone`
+///   落 503——服务级前提不满足，请求本身没错（今天这五枚只由运行期启停层产生，走
+///   `LanStatus` 上屏而不经本映射，列全是为了让本表对码表穷尽）。
 /// ⚠ §5 归属表里的 409「代际或能力不满足」在本服务**没有服务端落点**，故本表不列它：
 ///   代际不符由**客户端**判弃（§9「重连后收到先前代际事件必须丢弃」）——`CommandRequest` 只有
 ///   `request_id` / `command` / `args` 三键，请求侧没有任何可与之比对的代际字段；
@@ -672,7 +672,8 @@ fn lan_status(err: &LanError) -> StatusCode {
         | "port-in-use"
         | "interface-gone"
         | "interface-enum-failed"
-        | "listener-ended" => StatusCode::SERVICE_UNAVAILABLE,
+        | "listener-ended"
+        | "actor-gone" => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
@@ -2552,6 +2553,7 @@ mod tests {
             ("interface-gone", StatusCode::SERVICE_UNAVAILABLE),
             ("interface-enum-failed", StatusCode::SERVICE_UNAVAILABLE),
             ("listener-ended", StatusCode::SERVICE_UNAVAILABLE),
+            ("actor-gone", StatusCode::SERVICE_UNAVAILABLE),
             ("rate-limited", StatusCode::TOO_MANY_REQUESTS),
             ("busy", StatusCode::TOO_MANY_REQUESTS),
             ("queue-full", StatusCode::TOO_MANY_REQUESTS),

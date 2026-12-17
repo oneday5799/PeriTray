@@ -176,6 +176,13 @@ struct Runtime {
     bound: Option<LanInterface>,
     stop: Option<Arc<Notify>>,
     serve: Option<JoinHandle<()>>,
+    /// ✓ 消费任务自身的句柄必须留存（✗ 不得即弃）：actor 终止时 tick 腿与回执同灭，
+    ///   「状态位谎报运行中」只剩读路径看得见。
+    /// 位置：判定口径在 `Runtime::actor_needs_flagging`，落账在 `Inner::peek` 的改判支。
+    /// ⚠ 生产里本句柄只有 actor panic 才会完成：`run` 的两条正常收尾腿（`Shutdown` 臂 / 通道
+    ///   断开）之后相位都已在终态，而通道断开还要等 `SUPERVISOR`（`mod.rs:33` 的进程级
+    ///   `OnceLock`）析构 ⇒ 改判支是异常兜底，✗ 不得当成常规收尾路径接活。
+    actor: Option<JoinHandle<()>>,
 }
 
 impl Runtime {
@@ -200,6 +207,7 @@ impl Runtime {
             bound: None,
             stop: None,
             serve: None,
+            actor: None,
         }
     }
 
@@ -214,6 +222,21 @@ impl Runtime {
             error: self.error.clone(),
             client_count: 0,
         }
+    }
+
+    /// 判据：读路径改判只在「消费任务句柄已完成」**且**「相位仍自述非终态」时成立。
+    /// 依据：正常收尾（`Shutdown` 臂 / 通道断开）之后句柄同样完成，那时相位已在
+    ///   `Stopped` / `Failed` ⇒ 不看相位就是把「已停」谎报成「异常失败」；
+    ///   不看相位还会自调成环——`peek` 改判走 `fail` → `publish`，而 `publish` 尾部又调
+    ///   `peek`，只有相位能挡住第二圈；
+    ///   `is_finished` 不阻塞、不取本仓其它锁，锁内判它仍是纯内存（纪律 1）。
+    /// 位置：「actor 已终止」的判定只在此处；改判支见 `Inner::peek`，落账点见 `Inner::fail`。
+    fn actor_needs_flagging(&self) -> bool {
+        !matches!(self.phase, LanPhase::Stopped | LanPhase::Failed)
+            && self
+                .actor
+                .as_ref()
+                .is_some_and(|handle| handle.inner().is_finished())
     }
 }
 
@@ -307,7 +330,8 @@ impl Supervisor {
         });
         // ✓ 消费任务只持 `Arc<Inner>`，不持 `Sender`：最后一个 `Supervisor` 析构即通道关闭，
         //   任务随之收尾（判据见 `run` 的 `None` 臂）。
-        spawn_loop(run(inner.clone(), rx));
+        let actor = spawn_loop(run(inner.clone(), rx));
+        lock_unpoisoned(&inner.runtime).actor = Some(actor);
         Arc::new(Supervisor { inner, tx })
     }
 
@@ -686,14 +710,19 @@ impl Inner {
         })
     }
 
-    /// 判据：失败落账 = 只写 phase 与 error，✗ 不动 `desired`、不动配置、不消耗代际号、
-    ///   不留总线与监听句柄（启动失败路径上这些压根还没创建，取件写法见 `stop_current`）。
-    /// 位置：`LanPhase::Failed` 在本层的唯一落账点，启动失败腿与 `reconcile_serve` 对账腿共用。
+    /// 判据：失败落账 = 写 `phase` 与 `error` 并清空地址，✗ 不动 `desired`、不动网卡行与
+    ///   总线/监听把手、不动配置、不消耗代际号（启动失败路径上这些压根还没创建，取件写法见
+    ///   `stop_current`）。
+    /// 依据：清空地址让「任何一次 `status()` 在失败落账后都不再给出可访问地址」在本函数内部
+    ///   成立而不是靠调用次序；既有调用点此刻地址本就已清，行为零变化。
+    /// 位置：`LanPhase::Failed` 在本层的唯一落账点，启动失败腿、`reconcile_serve` 对账腿与
+    ///   `peek` 的 actor 对账支共用。
     fn fail(&self, err: LanError) -> LanStatus {
         append_log(&format!("[lan] 落失败态: {}", err.code));
         self.publish(|rt| {
             rt.phase = LanPhase::Failed;
             rt.error = Some(err);
+            rt.address = None;
         })
     }
 
@@ -744,6 +773,34 @@ impl Inner {
         }
         assert!(finished.inner().is_finished(), "哨兵任务未落地 ⇒ 注入无效");
         lock_unpoisoned(&self.runtime).serve = Some(finished);
+    }
+
+    /// 测试注入面：把消费任务弄死（abort 后等句柄落地），其余字段一律不动。
+    /// 依据：模拟 actor panic 的终态——监听任务、端口与状态位都停在「没人再推进」的现场；
+    ///   `JoinHandle::abort` 取 `&self`，句柄留在原位供谓词读到 `is_finished()`。
+    /// ⚠ current_thread 运行时上被取消的任务要再轮到一次才算完成，等待必须在锁外。
+    #[cfg(test)]
+    async fn inject_dead_actor(&self) {
+        {
+            let rt = lock_unpoisoned(&self.runtime);
+            rt.actor
+                .as_ref()
+                .expect("装配后的消费任务句柄必须在场")
+                .abort();
+        }
+        let mut spins = 0;
+        while spins < 8 {
+            let done = lock_unpoisoned(&self.runtime)
+                .actor
+                .as_ref()
+                .is_some_and(|handle| handle.inner().is_finished());
+            if done {
+                return;
+            }
+            tokio::task::yield_now().await;
+            spins += 1;
+        }
+        panic!("消费任务未被弄死 ⇒ 注入无效");
     }
 
     /// 判据：一次完整复核 = 先在锁内看有没有在跑的服务（纯内存），有才去取表（运行时外的
@@ -870,7 +927,17 @@ impl Inner {
     }
 
     /// 判据：只读快照——锁内取件、锁外数订阅（两把锁不嵌套，判据见 `Supervisor::status`）。
+    /// ✓ actor 对账支：谓词成立时先经 `fail` 落 `actor-gone` 再返回——tick 对账腿由 actor
+    ///   自己驱动，actor 没了它就不跑，谎报只剩读路径能收口。
+    /// 位置：改判条件在 `Runtime::actor_needs_flagging`，此处只做「出锁再落账」的编排。
+    /// ⚠ 改判只动状态位：actor 已死 ⇒ 监听把手与总线无人收尾，端口要等进程退出释放
+    ///   （读路径不做网络收尾，纪律 6）。
     fn peek(&self) -> LanStatus {
+        let actor_gone = lock_unpoisoned(&self.runtime).actor_needs_flagging();
+        // 依据：守卫出块才调 `fail`——std Mutex 不可重入，`fail` 内还要取同一把锁。
+        if actor_gone {
+            return self.fail(LanError::new("actor-gone"));
+        }
         let (status, bus) = {
             let rt = lock_unpoisoned(&self.runtime);
             (rt.snapshot(), rt.bus.clone())
@@ -1421,6 +1488,60 @@ mod tests {
             include_str!("runtime.rs").contains(wired),
             "tick 腿漏接对账 ⇒ 生产里这条判定永不运行"
         );
+    }
+
+    /// 判据：消费任务被弄死（模拟 actor panic）后 `status()` 不再交 `Running`——读路径改判支
+    ///   落 `failed("actor-gone")`、清空地址、保留意图位，且重复读值幂等；正常 `shutdown()`
+    ///   之后 `phase` 必须仍是 `Stopped`，✗ 不得被改判成 `actor-gone`。
+    /// 可证伪（两支注入实测）：摘掉 `Inner::peek` 的改判支 ⇒ 首条断言以「实得 Running」转红；
+    ///   删掉谓词的相位支 ⇒ 进程以 `STATUS_STACK_OVERFLOW`（0xc00000fd）中止——自调成环，
+    ///   比断言失败更硬，见 `Runtime::actor_needs_flagging` 的依据行。
+    /// ⚠ actor 已死 ⇒ 监听 socket 无人收尾，端口留在原地：本用例断言的是状态位诚实，
+    ///   ✗ 不读端口——读路径不做网络收尾是纪律 1 与纪律 6 的既有口径。
+    #[tokio::test(flavor = "current_thread")]
+    async fn status_stops_lying_after_actor_death() {
+        let h = harness(None);
+        let st = h.sup.apply(enable_opts(free_port())).await.unwrap();
+        assert_eq!(st.phase, LanPhase::Running);
+        assert!(
+            st.address.is_some(),
+            "Running 必须给出地址，否则中段断言可以是「从来没报过」"
+        );
+        h.sup.inner.inject_dead_actor().await;
+        let after = h.sup.status();
+        assert_eq!(
+            after.phase,
+            LanPhase::Failed,
+            "actor 终止后状态位不得再交 Running，实得 {:?}",
+            after.phase
+        );
+        assert_eq!(
+            after.error.as_ref().map(|e| e.code.clone()),
+            Some("actor-gone".to_string()),
+            "actor 终止档必须是 actor-gone，实得 {:?}",
+            after.error
+        );
+        assert_eq!(after.address, None, "失败态不得再给出可访问地址");
+        assert!(
+            after.desired.enabled,
+            "actor 异常终止不是用户的关闭动作，意图位必须留着"
+        );
+        let again = h.sup.status();
+        assert_eq!(again.phase, LanPhase::Failed, "重复读值必须幂等");
+        assert_eq!(again.error, after.error, "重复读值不得改写错误位");
+        // 正常收尾保护：干净停机后句柄同样「已完成」，谓词按相位挡住改判
+        let h2 = harness(None);
+        let on = h2.sup.apply(enable_opts(free_port())).await.unwrap();
+        assert_eq!(on.phase, LanPhase::Running);
+        let stopped = h2.sup.shutdown().await;
+        assert_eq!(stopped.phase, LanPhase::Stopped);
+        let st2 = h2.sup.status();
+        assert_eq!(
+            st2.phase,
+            LanPhase::Stopped,
+            "正常停机不得被 actor 改判支说成异常失败"
+        );
+        assert_eq!(st2.error, None, "正常停机不得留错误位");
     }
 
     /// 判据：`bind_failure` 的两档定性——占用与其余错误必须分开。

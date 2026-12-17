@@ -370,6 +370,7 @@
   "error.lan.interface-gone": "所选网卡已不可用，服务已停止",
   "error.lan.interface-enum-failed": "无法读取网卡列表",
   "error.lan.listener-ended": "局域网服务已自行停止，请重新开启",
+  "error.lan.actor-gone": "局域网服务异常终止，请重新开启",
   "error.lan.rate-limited": "尝试次数过多，请稍后再试",
   "error.lan.busy": "上一次操作仍在进行，请稍候",
   "error.lan.queue-full": "连接的设备过多，请稍后重试",
