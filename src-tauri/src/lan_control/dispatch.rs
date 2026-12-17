@@ -34,6 +34,7 @@ use crate::dedup::core_name;
 use crate::device_identity::DeviceKey;
 use crate::lan_control::model::{project_remote_config, LanError, Limits};
 use crate::process::append_verbose_log;
+use crate::state::lock_unpoisoned;
 
 // ── 白名单与读写分类 ────────────────────────────────────
 
@@ -803,15 +804,19 @@ impl Executor {
     ///   阻塞部分的下放已落在 `commands::*` 层的 `spawn_blocking`
     ///   （口径同 `commands.rs` 的 `run_blocking`），本层直接 `await`；
     ///   不下放的纯内存分支逐条写明理由（见 `run_live` 各臂注释）。
+    /// ✓ 两臂登记名字一律走 `state::lock_unpoisoned`（中毒语义的唯一入口，AGENTS 纪律 8）：
+    ///   同一函数里混两种中毒语义就是「哪条腿会 panic」全看变体命中哪一支。
+    /// 依据：`Recording` 臂带的是 `#[allow(dead_code)]` 而非 `#[cfg(test)]`，它随二进制发布；
+    ///   测试里 `unwrap` 的中毒 panic 是有用信号，同一条链在生产上就是 handler 半路崩。
     pub async fn run(&self, cmd: RemoteCommand) -> Result<Value, LanError> {
         match self {
             Self::Recording(calls) => {
-                calls.lock().unwrap().push(cmd_name(&cmd).to_string());
+                lock_unpoisoned(calls).push(cmd_name(&cmd).to_string());
                 Ok(Value::Null)
             }
             #[cfg(test)]
             Self::Gated { calls, gate } => {
-                calls.lock().unwrap().push(cmd_name(&cmd).to_string());
+                lock_unpoisoned(calls).push(cmd_name(&cmd).to_string());
                 let _lane = gate
                     .clone()
                     .acquire_owned()

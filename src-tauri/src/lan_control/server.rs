@@ -189,6 +189,8 @@ struct FreshGuard {
 
 impl Drop for FreshGuard {
     fn drop(&mut self) {
+        // ✓ 丢弃 `set` 的 `Err` 属**有下游兜底**一档：仍报 `Err` 说明 lead 已写出真结局，
+        //   等待者拿到的那一份比本处补写的 `busy` 更准 ⇒ 本步无事可做，清槽照旧。
         let _ = self.flight.done.set(Err(LanError::new("busy")));
         let mut slot = lock_unpoisoned(&self.slot);
         if slot
@@ -600,6 +602,8 @@ async fn run_fresh(
         slot: state.admission.fresh_slot.clone(),
     };
     let outcome = dispatch::execute(&state.executor, FRESH_COMMAND, args).await;
+    // ✓ 丢弃 `set` 的 `Err` 属**无状态后果**一档：`Err` 只在「终值已写定」时出现，而写定的
+    //   那一份就是全体等待者已经拿到的结局 ⇒ 回滚与上报都无对象（能写终值的只有 lead 和它的守卫）。
     let _ = flight.done.set(outcome.clone());
     outcome
 }

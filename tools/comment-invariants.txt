@@ -326,7 +326,7 @@ src-tauri/src/lan_control/dispatch.rs	fn empty_values_with_defined_meaning_are_a
 src-tauri/src/lan_control/dispatch.rs	fn enums_and_limits_are_enforced	✗	1
 src-tauri/src/lan_control/dispatch.rs	fn execution_time_codes_are_pinned	✗	1
 src-tauri/src/lan_control/dispatch.rs	fn fixture	✗	1
-src-tauri/src/lan_control/dispatch.rs	fn gated	✓	1
+src-tauri/src/lan_control/dispatch.rs	fn gated	✓	2
 src-tauri/src/lan_control/dispatch.rs	fn has_control	✗	1
 src-tauri/src/lan_control/dispatch.rs	fn hidden_capacity	✓	2
 src-tauri/src/lan_control/dispatch.rs	fn hidden_capacity	✗	3
@@ -570,7 +570,7 @@ src-tauri/src/lan_control/server.rs	fn cookie_session_ok	✗	2
 src-tauri/src/lan_control/server.rs	fn csp_header	✓	1
 src-tauri/src/lan_control/server.rs	fn deny	✓	1
 src-tauri/src/lan_control/server.rs	fn deny	✗	1
-src-tauri/src/lan_control/server.rs	fn drop	✓	8
+src-tauri/src/lan_control/server.rs	fn drop	✓	9
 src-tauri/src/lan_control/server.rs	fn drop	✗	6
 src-tauri/src/lan_control/server.rs	fn events_endpoint_requires_session	✗	1
 src-tauri/src/lan_control/server.rs	fn events_req	✗	1
@@ -623,7 +623,7 @@ src-tauri/src/lan_control/server.rs	fn response_headers	✗	1
 src-tauri/src/lan_control/server.rs	fn router	✓	2
 src-tauri/src/lan_control/server.rs	fn run_admitted	✓	2
 src-tauri/src/lan_control/server.rs	fn run_admitted	✗	4
-src-tauri/src/lan_control/server.rs	fn run_fresh	✓	3
+src-tauri/src/lan_control/server.rs	fn run_fresh	✓	4
 src-tauri/src/lan_control/server.rs	fn run_fresh	✗	6
 src-tauri/src/lan_control/server.rs	fn serve_asset	✓	1
 src-tauri/src/lan_control/server.rs	fn session_login	✓	3
@@ -1425,4 +1425,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2633
+# FLOOR	✗+✓ 总数下界	2636
