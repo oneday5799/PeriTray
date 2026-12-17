@@ -9,7 +9,8 @@
 // 与远程页面的驼峰口径相反。对账用例见 `commands.rs` 的
 // `settings_side_options_wire_keeps_snake_case`（本文件里的字段名由它逐字钉住）。
 let lanStatus = null;
-// ✓ 访问码只许活在内存：✗ 不得落 localStorage / 日志 / 事件载荷 / title / data-* 属性
+// ✓ 访问码只许活在内存：落点限定为 `lanAccessCode` 与它的文本节点。
+// ✗ 不得落 localStorage / 日志 / 事件载荷 / title / data-* 属性
 let lanAccessCode = "";
 let lanAccessShown = false;
 let lanComboBound = false;
@@ -59,8 +60,9 @@ function lanEventPayload(e) {
 
 /// 判据：本函数是这张卡片的**唯一**渲染入口——命令返回值与 `lan-control-status-changed`
 ///   的载荷都喂给它；✗ 其它代码不得再改卡片里的节点（两处渲染必然显示两种状态）。
-/// 依据：跨代残留按 `generation` 判弃（后端每次成功启停自增，见 `model.rs::LanStatus`），
-///   同代的 starting → running 推进仍要放行 ⇒ 比较用「小于即丢」，✗ 不得用「不等于」。
+/// 依据：跨代残留按 `generation` 判弃（代际号只在成功起线时自增，见
+///   `runtime.rs::next_generation`），同代的 starting → running 推进仍要放行
+///   ⇒ 比较用「小于即丢」，✗ 不得用「不等于」。
 function applyLanStatus(s) {
   // ✓ 形态闸：只接受 `LanStatus`（`phase` 是后端枚举序列化出的字符串，恒在）。
   // 依据：两条腿都汇到这里，命令返回值的形态由 `commands.rs` 保证、事件载荷的形态由发送点保证，
@@ -116,8 +118,8 @@ function applyLanStatus(s) {
   lanRenderAccess();
 }
 
-/// 判据：访问码的显隐只在 `lanRenderAccess` 里落 DOM，✗ 属性初值不得带明文
-///   （`aria-label` / `title` / `data-*` 会随截图与辅助技术泄露，判据见 R-13-7）。
+/// 判据：访问码的显隐只在 `lanRenderAccess` 里落 DOM——掩码先行，明文只进文本节点。
+/// ✗ 属性初值不得带明文：`aria-label` / `title` / `data-*` 会随截图与辅助技术一起泄露。
 function lanRenderAccess() {
   const cell = lanEl("lan-access-code");
   if (cell) {

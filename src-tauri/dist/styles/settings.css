@@ -825,9 +825,9 @@ html[data-theme="dark"] .win-infobar.win-infobar-error {
   color: var(--text-tertiary, #888);
 }
 
-/* ✓ 端口框用 `type=text` + `inputmode=numeric`，✗ 不用 `type=number`：原生
-   步进箭头把滚轮当成改值，非法输入还会被浏览器清成空串，回滚读数就没了。
-   高度与同行 combobox 对齐，改一处必须同改另一处。 */
+/* ✓ 端口框用 `type=text` + `inputmode=numeric`。
+   ✗ 不用 `type=number`：原生步进箭头把滚轮当成改值，非法输入还会被浏览器清成空串，
+   回滚读数就没了。高度与同行 combobox 对齐，改一处必须同改另一处。 */
 .lan-port-input {
   width: 84px;
   height: 30px;
