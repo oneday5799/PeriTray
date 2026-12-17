@@ -924,6 +924,10 @@ fn main() {
             commands::set_device_info,
             commands::change_device_group,
             commands::toggle_group_hidden,
+            // 局域网控制（本机管理面）：状态读取 / 网卡枚举 / 三字段唯一写入口
+            commands::get_lan_control_status,
+            commands::get_lan_control_interfaces,
+            commands::set_lan_control_options,
             // 蓝牙
             commands::connect_bluetooth_device,
             commands::disconnect_bluetooth_device,

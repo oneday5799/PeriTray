@@ -409,8 +409,15 @@ pub fn update_config(app: tauri::AppHandle, base: Option<Config>, mut new_config
     let retention_before = config::with_config(|c| c.log_retention);
     let lang_before = config::with_config(|c| c.language.clone());
     let applied = config::with_config_mut(|c| match base.as_ref() {
-        Some(base) => Some(config::merge_config(c, base, &new_config)),
+        Some(base) => {
+            // 局域网三字段的唯一写入口是 `set_lan_control_options`，先把 patch 回填成
+            // 后端真值再算差异 ⇒ 页面快照里的 LAN 值永不进落盘集（判据见 `guard_lan_fields`）。
+            guard_lan_fields(&mut new_config, c);
+            Some(config::merge_config(c, base, &new_config))
+        }
         None => {
+            // 整体覆盖分支同样回填：兼容腿也不得把服务关掉或留活。
+            guard_lan_fields(&mut new_config, c);
             *c = new_config.clone();
             None
         }
@@ -457,6 +464,18 @@ pub fn update_config(app: tauri::AppHandle, base: Option<Config>, mut new_config
     if retention_changed {
         process::clean_old_logs();
     }
+}
+
+/// 把 Config 的局域网三字段回填成后端当前真值（`update_config` 两条分支共用）。
+/// ✓ 三字段的唯一写入口是 `set_lan_control_options`，且落盘只在 actor 成功绑/成功关门后
+///   经 `AppSink::commit_intent` 发生（唯一写入点在 `lan_control::runtime`，本函数只回填
+///   ✗ 不开第二处写入口）。
+/// 依据：不回填则设置页每次保存都把「页面加载时」的三字段写回——加载后服务从别处
+///   （远端页面或开机恢复）被开启，这次保存会静默把它关掉；反向同理。
+fn guard_lan_fields(merged: &mut Config, current: &Config) {
+    merged.lan_control_enabled = current.lan_control_enabled;
+    merged.lan_control_port = current.lan_control_port;
+    merged.lan_control_interface = current.lan_control_interface.clone();
 }
 
 /// 清除被多个设备共用的快捷键（保留各设备的名称，仅清空 shortcut）
@@ -1483,16 +1502,81 @@ pub fn check_material_support(material: String) -> Result<bool, String> {
     Ok(crate::window_material::check_material_support(&material))
 }
 
+// ── 局域网控制（本机管理面）─────────────────────────────
+
+use crate::lan_control::model::{
+    LanControlOptions, LanError, LanInterface, LanStatus, MAX_LAN_PORT, MIN_LAN_PORT,
+};
+use crate::lan_control::network;
+use crate::lan_control::runtime::Supervisor;
+
+/// 服务状态读取：设置页状态卡首屏与事件（`lan-control-status-changed`）兜底刷新共用。
+/// ✓ 纯内存读 ⇒ 允许同步命令（口径同 `get_config`）：`Supervisor::status` 锁内只克隆
+///   内存字段，不碰 Win32 / 磁盘 / await，不属纪律 6 的主线程重活；
+///   ✗ 不得据此推成「LAN 命令一律同步」——下面两条含阻塞腿的都必须是 async。
+/// ✓ 未装配（`lan_control::install` 未跑）时返回 `LanStatus::stopped(desired)`，
+///   ✗ 不得报错——装配失败态设置页也要渲染「未开启」；`desired` 现读配置快照，
+///   与装配腿同源（`config::with_config(LanControlOptions::from_config)`）。
+#[tauri::command]
+pub fn get_lan_control_status(app: tauri::AppHandle) -> LanStatus {
+    if let Some(sup) = app.try_state::<std::sync::Arc<Supervisor>>() {
+        return sup.status();
+    }
+    let desired = config::with_config(LanControlOptions::from_config);
+    LanStatus::stopped(desired)
+}
+
+/// 候选网卡清单：设置页「指定网卡」下拉的数据源。
+/// ✓ `GetAdaptersAddresses` 没有超时参数 ⇒ 枚举腿必须离主线程（纪律 6），
+///   形态是 `#[tauri::command(async)]` + `run_blocking`。
+/// ✓ 命令透传 `LanError`（前端按 `error.lan.*` 键取文案），✗ 不得为迁就
+///   `run_blocking` 的 `String` 错误型把签名降级成 `Result<_, String>`。
+/// 依据：`run_blocking` 的 Err 臂是 `JoinError`（阻塞任务被取消 / panic），枚举并未
+///   跑完 ⇒ 归 `interface-enum-failed`（与 `network::enumerate` 自身的失败档同码）。
+#[tauri::command(async)]
+pub async fn get_lan_control_interfaces() -> Result<Vec<LanInterface>, LanError> {
+    match run_blocking(network::enumerate).await {
+        Ok(res) => res,
+        Err(_) => Err(LanError::new("interface-enum-failed")),
+    }
+}
+
+/// 局域网三字段的唯一写入口：校验后把意图交给 actor 队列，返回值是落定后的整份状态。
+/// ✓ 端口落在 `MIN_LAN_PORT..=MAX_LAN_PORT` 之外 ⇒ 拒绝（`bad-argument`），✗ 不得归一——
+///   归一会把用户的输入错误静默变成 17890；持久化脏值走 `config::normalize_config`
+///   兜回 `DEFAULT_LAN_PORT`，两套口径对两类面（本机请求 = 有用户在等反馈，脏持久化 =
+///   无人可反馈），✗ 不得合成一处。
+/// ✓ 命令层不写 `CONFIG`：落盘唯一发生在 actor 成功腿的 `AppSink::commit_intent`，
+///   命令层再写一份就是第二处写入口 ⇒「绑定失败但配置已改」的分裂态。
+/// ✗ 不得在本函数再包一层 `tokio::time::timeout`：`Supervisor::apply` 的 `request`
+///   腿已含通道 + oneshot + `Limits::COMMAND_TIMEOUT_MS` 一档超时（第二份超时口径必改一半）。
+/// 依据：未装配时没有 actor 承接意图，返回失败而非假装成功（纪律 4：失败路径不得
+///   留成功态）；装配腿对关闭态也建 actor，本臂只覆盖装配未跑完的窗口。
+#[tauri::command(async)]
+pub async fn set_lan_control_options(
+    app: tauri::AppHandle,
+    options: LanControlOptions,
+) -> Result<LanStatus, LanError> {
+    if !(MIN_LAN_PORT..=MAX_LAN_PORT).contains(&options.port) {
+        return Err(LanError::new("bad-argument"));
+    }
+    let Some(sup) = app.try_state::<std::sync::Arc<Supervisor>>() else {
+        return Err(LanError::new("unsupported"));
+    };
+    sup.apply(options).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        devices_for_taskbar_with, get_locale_pack, is_allowed_open_url, parsed_pack,
-        pinned_taskbar_entry, resolve_pin_key_by_name, rollback_device_shortcut,
+        devices_for_taskbar_with, get_locale_pack, guard_lan_fields, is_allowed_open_url,
+        parsed_pack, pinned_taskbar_entry, resolve_pin_key_by_name, rollback_device_shortcut,
         try_toggle_pinned_taskbar_device, try_toggle_tray_device, PINNED_TASKBAR_LIMIT,
         TRAY_DEVICE_LIMIT,
     };
     use crate::config::{matches_pinned_taskbar, Config, DeviceShortcut, PinnedDevice};
     use crate::i18n::{self, Locale};
+    use crate::lan_control::model::DEFAULT_LAN_PORT;
 
     /// 判据：整包解析缓存按语言分持、不按调用次序——两语言槽必须各是各的（共槽 = 切语言后
     ///   仍取旧语言的包），且 `get_locale_pack` 跟随 `current()`（测试期无人改 `CURRENT`，
@@ -2240,5 +2324,36 @@ mod tests {
         })
         .expect_err("现查失败必须返回 Err");
         assert_eq!(err, "WMI 不可信");
+    }
+
+    /// 判据：整份覆盖路径（base=None）与差异合并路径都要把 LAN 三字段回填成后端真值，
+    ///   否则设置页任何一次保存都会把服务关掉（或反过来「以为关了其实还开着」）。
+    /// 可证伪：删掉 `guard_lan_fields` 的任一字段回填 ⇒ 对应断言转红；
+    ///   回填顺手覆盖非 LAN 字段 ⇒ `auto_start` 断言转红。
+    #[test]
+    fn update_config_preserves_lan_fields_from_the_backend() {
+        let current = Config {
+            lan_control_enabled: true,
+            lan_control_port: 18000,
+            lan_control_interface: "eth-1".into(),
+            ..Config::default()
+        };
+        // 前端送来的整包：LAN 三字段还是页面加载时的旧值（真实场景：加载后从别处开了服务）
+        let mut merged = Config {
+            lan_control_enabled: false,
+            lan_control_port: DEFAULT_LAN_PORT,
+            ..Config::default()
+        };
+        guard_lan_fields(&mut merged, &current);
+        assert!(merged.lan_control_enabled);
+        assert_eq!(merged.lan_control_port, 18000);
+        assert_eq!(merged.lan_control_interface, "eth-1");
+        // 另钉一条：非 LAN 字段不受影响（回填不能顺手覆盖用户刚改的开关）
+        let mut patch = Config {
+            auto_start: true,
+            ..Config::default()
+        };
+        guard_lan_fields(&mut patch, &current);
+        assert!(patch.auto_start);
     }
 }

@@ -342,8 +342,6 @@ impl Supervisor {
     /// ✓ 锁内只克隆字段，`EventBus` 的订阅表锁在出锁之后才摸（纪律 1 + 锁序，见 `state.rs`）。
     /// 依据：`client_count` 取 SSE 占用名额数而不是会话数——一格订阅确实占着 §5 的名额，
     ///   而一条会话可以暂时没有流（口径见 `events::EventBus::subscriber_count`）。
-    /// ⚠ 生产编译图里本方法暂无调用点：界面读状态的入口出现前先留位，✗ 不得靠删方法消警告。
-    #[allow(dead_code)]
     pub fn status(&self) -> LanStatus {
         self.inner.peek()
     }

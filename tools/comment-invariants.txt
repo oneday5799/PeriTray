@@ -73,11 +73,17 @@ src-tauri/src/battery_notify.rs	mod tests	✗	1
 src-tauri/src/bluetooth.rs	fn find_paired_bluetooth_devices	✗	1
 src-tauri/src/bluetooth.rs	fn read_btc_battery_from_device_id	✗	1
 src-tauri/src/commands.rs	const TRAY_DEVICE_LIMIT	✗	1
+src-tauri/src/commands.rs	fn check_material_support	✓	2
+src-tauri/src/commands.rs	fn check_material_support	✗	2
 src-tauri/src/commands.rs	fn devices_for_taskbar	✗	1
 src-tauri/src/commands.rs	fn devices_for_taskbar_within	✓	1
 src-tauri/src/commands.rs	fn devices_for_taskbar_within	✗	3
 src-tauri/src/commands.rs	fn forced_refresh_ignores_a_perfectly_fresh_cache	✗	1
 src-tauri/src/commands.rs	fn get_config	✓	1
+src-tauri/src/commands.rs	fn get_lan_control_interfaces	✓	2
+src-tauri/src/commands.rs	fn get_lan_control_interfaces	✗	3
+src-tauri/src/commands.rs	fn get_lan_control_status	✓	2
+src-tauri/src/commands.rs	fn get_lan_control_status	✗	1
 src-tauri/src/commands.rs	fn get_locale_pack	✓	1
 src-tauri/src/commands.rs	fn get_locale_pack	✗	1
 src-tauri/src/commands.rs	fn get_pinned_taskbar_list	✓	1
@@ -104,8 +110,8 @@ src-tauri/src/commands.rs	fn toggle_pinned_taskbar_device	✗	2
 src-tauri/src/commands.rs	fn toggle_taskbar_device_pin	✓	3
 src-tauri/src/commands.rs	fn toggle_taskbar_device_pin	✗	3
 src-tauri/src/commands.rs	fn ttl_decides_between_cache_and_live_query	✓	1
-src-tauri/src/commands.rs	fn update_config	✓	2
-src-tauri/src/commands.rs	fn update_config	✗	2
+src-tauri/src/commands.rs	fn update_config	✓	3
+src-tauri/src/commands.rs	fn update_config	✗	3
 src-tauri/src/commands.rs	mod tests	✗	1
 src-tauri/src/config.rs	const CONFIG_LOAD_ERROR	✗	1
 src-tauri/src/config.rs	const VALID_LANGUAGES	✗	1
@@ -482,7 +488,7 @@ src-tauri/src/lan_control/runtime.rs	fn run	✗	2
 src-tauri/src/lan_control/runtime.rs	fn run impl	✓	1
 src-tauri/src/lan_control/runtime.rs	fn running_bound	✗	1
 src-tauri/src/lan_control/runtime.rs	fn shutdown	✓	1
-src-tauri/src/lan_control/runtime.rs	fn shutdown	✗	2
+src-tauri/src/lan_control/runtime.rs	fn shutdown	✗	1
 src-tauri/src/lan_control/runtime.rs	fn shutdown_now	✗	1
 src-tauri/src/lan_control/runtime.rs	fn shutdown_revokes_sessions_and_closes_streams	✓	2
 src-tauri/src/lan_control/runtime.rs	fn shutdown_revokes_sessions_and_closes_streams	✗	4
@@ -1380,4 +1386,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2550
+# FLOOR	✗+✓ 总数下界	2563
