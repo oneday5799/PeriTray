@@ -296,18 +296,10 @@ impl EventBus {
     /// ✓ 先置总线 `closed`、再摘各行：反过来的话，一个已摘行但尚未置 `closed` 的订阅者
     ///   会被并发的 `publish` 重新看见（协议 §5「优雅停止先关闭认证与 SSE」的次序）。
     /// 位置：`SubscriberStream::drop` 之后仍会尝试摘自己那一行，表已空 ⇒ 按指针比对落空。
+    /// ✓ 判据：置位之后直接复用 `close_all_sessions` 摘行，drain 循环不在这里写第二份。
     pub fn shutdown(&self) {
         self.shared.closed.store(true, Ordering::Release);
-        let drained: HashMap<String, Subscription> = {
-            let mut table = lock_unpoisoned(&self.shared.table);
-            std::mem::take(&mut *table)
-        };
-        // 发送端在本锁区**之外**析构：`Sender` 落进 `Drop` 要摸通道自己的内部锁，把它收进
-        // 订阅表锁里没有收益（表越大、锁越久）。该嵌套本身是登记过的边，见 `state.rs` 白名单
-        // 第 4 条；`publish` 的 `try_send` 走同一枚边。
-        for (_, sub) in drained {
-            sub.slot.closed.store(true, Ordering::Release);
-        }
+        self.close_all_sessions();
     }
 
     /// 判据：整排摘行而**不关总线**——重置访问码要的是「在连的流立刻断、服务还继续接新订阅」，
@@ -316,12 +308,16 @@ impl EventBus {
     /// 依据：`closed` 只落在各行自己的 `Slot` 上，与 `subscribe` 顶掉旧行、`close_session`
     ///   摘单行是同一枚收尾原语（旧流下一轮 poll 见 `Ready(None)`，✗ 不靠「队列空了」隐式收尾）。
     /// 位置：本方法是「换码但服务照跑」这一档的整排摘行原语，生产侧唯一入口是
-    ///   `Supervisor::rotate_access_code` 的成功腿；发送端在锁区之外析构的判据同 `shutdown`。
+    ///   `Supervisor::rotate_access_code` 的成功腿，`shutdown` 置位后也复用本方法——
+    ///   摘行的循环**只在这一处**（发送端在锁区之外析构的判据随之只写在这里）。
     pub fn close_all_sessions(&self) {
         let drained: HashMap<String, Subscription> = {
             let mut table = lock_unpoisoned(&self.shared.table);
             std::mem::take(&mut *table)
         };
+        // 发送端在本锁区**之外**析构：`Sender` 落进 `Drop` 要摸通道自己的内部锁，把它收进
+        // 订阅表锁里没有收益（表越大、锁越久）。该嵌套本身是登记过的边，见 `state.rs` 白名单
+        // 第 4 条；`publish` 的 `try_send` 走同一枚边。
         for (_, sub) in drained {
             sub.slot.closed.store(true, Ordering::Release);
         }

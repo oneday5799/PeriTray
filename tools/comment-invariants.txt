@@ -359,7 +359,7 @@ src-tauri/src/lan_control/events.rs	const RESYNC_EVENT	✓	6
 src-tauri/src/lan_control/events.rs	const RESYNC_EVENT	✗	6
 src-tauri/src/lan_control/events.rs	fn clear	✗	1
 src-tauri/src/lan_control/events.rs	fn close_all	✓	1
-src-tauri/src/lan_control/events.rs	fn close_session	✓	1
+src-tauri/src/lan_control/events.rs	fn close_session	✓	2
 src-tauri/src/lan_control/events.rs	fn control_frame	✗	1
 src-tauri/src/lan_control/events.rs	fn default	✓	3
 src-tauri/src/lan_control/events.rs	fn default	✗	1
@@ -1428,4 +1428,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2659
+# FLOOR	✗+✓ 总数下界	2660
