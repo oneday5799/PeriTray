@@ -98,8 +98,9 @@ pub const ASSETS: &[(&str, &str, &str)] = &[
 // ── 派生与渲染 ──────────────────────────────────────────
 
 /// 后缀 → MIME。
-/// ✓ 只覆盖白名单可能出现的形态；未知后缀回落 `text/plain`（✗ 不得回落 `application/`
-///   `octet-stream`——那会让浏览器按内容猜测，与 `X-Content-Type-Options: nosniff` 相反）。
+/// ✓ 只覆盖白名单可能出现的形态；未知后缀回落 `text/plain`。
+/// ✗ 不得回落 `application/octet-stream`——那会让浏览器按内容猜测，与
+///   `X-Content-Type-Options: nosniff` 相反。
 /// 依据：`text/javascript` 是 WHATWG MIME Sniffing 标准的现行 JS 类型（`application/javascript`
 ///   已废弃，Chrome/Firefox 仍认但 Safari 对 `application/json` 之外的形态无差异）；
 ///   `charset=utf-8` 必须显式带——HTTP 响应不继承 HTML 的 `<meta charset>`，漏掉时
