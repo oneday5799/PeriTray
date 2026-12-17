@@ -344,6 +344,10 @@ fn watchdog_self_restart() {
     // `request_shutdown` 内部是 **PostMessageW 异步投递、不等待**，
     // 故在「主线程已僵死」的本场景下也不会卡住看门狗线程。
     crate::audio_notify::request_shutdown();
+    // 局域网关停：投递进 actor 队列即返回，✗ 不在此 await（判据见 `lan_control::request_shutdown`）。
+    // ✓ 次序判据：必须在 `flush_persist()` 之前——本腿绕过 `RunEvent::Exit` 直接 `process::exit`，
+    //   落盘跑完之后再投就无人排空，远端写停在「命令回 200 但改动永远不落盘」那一档。
+    crate::lan_control::request_shutdown();
     let exe = std::env::current_exe().unwrap_or_default();
     if exe.as_os_str().is_empty() {
         // 走 process::exit 不经过 RunEvent::Exit，故此处显式排空日志与配置落盘队列

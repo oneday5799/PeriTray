@@ -2,9 +2,9 @@
 // 局域网控制（同网段设备经浏览器控制本机）模块树的根：子模块清单 + 生命周期装配。
 // 契约层（选项 / 状态 / 错误码 / 限额）见 `model` 文件头，此处不抄第二份。
 // ✓ 本文件只做装配，不做策略：绑端口 / 枚举网卡 / 关停网络动作全在 `runtime` 的消费任务里。
-// 位置：接线点全部只经由本文件——`setup` 里 `install`，以及两条退出腿（`main.rs` 的
-//   `RunEvent::ExitRequested`、`process.rs` 哨兵窗口的 ENDSESSION 腿）里的 `request_shutdown`；
-//   ✗ 不得在调用方直接摸 `runtime` 的类型。
+// 位置：接线点全部只经由本文件——`setup` 里 `install`，以及三处退出腿（`main.rs` 的
+//   `RunEvent::ExitRequested` 与看门狗自愈重启腿、`process.rs` 哨兵窗口的 ENDSESSION 腿）
+//   里的 `request_shutdown`；✗ 不得在调用方直接摸 `runtime` 的类型。
 pub(crate) mod assets;
 pub(crate) mod auth;
 pub(crate) mod dispatch;
@@ -59,9 +59,10 @@ pub fn install(app: &AppHandle) {
     sup.post_restore(desired);
 }
 
-/// 判据：退出腿只把关停动作排进队列，✗ 不得在退出路径 await 网络任务——两条退出腿都跑在
-///   主线程的泵里（`RunEvent::ExitRequested` 与哨兵窗口的 WNDPROC），等绑定收尾就是把退出
-///   压成一次同步阻塞（AGENTS 纪律 15）。
+/// 判据：退出腿只把关停动作排进队列，✗ 不得在退出路径 await 网络任务。
+/// 依据：三处调用点里两处跑在主线程的泵里（`RunEvent::ExitRequested` 与哨兵窗口的 WNDPROC），
+///   第三处在看门狗自愈腿（`main.rs` 的 `watchdog_self_restart`）里紧接 flush 与 `process::exit`
+///   ⇒ 等绑定收尾就是把退出压成一次同步阻塞（AGENTS 纪律 15）。
 /// ✓ 接线必须存在，不是仪式：`set_exiting()` 之后主线程回到消息泵、tokio 运行时仍活着，
 ///   actor 会在 flush 窗口（`flush_log` 上界 2000ms，`process.rs:265`）内 poll 到这次投递；
 ///   而 `AppSink::commit_intent` 不受 `is_exiting` 拦（只拦 `emit`，`runtime.rs:83`）
