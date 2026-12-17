@@ -700,6 +700,15 @@ function createAudioDeviceCard(device) {
     showAudioContextMenu(e.clientX, e.clientY, device);
   });
 
+  // ✓ 判据：触屏没有右键 ⇒ 按钮的 openFn 按 `card.dataset.deviceId` **现查**数据对象，
+  //   ✗ 不闭包捕获建卡时的 device（reconcileCards 复用卡片、数据对象每轮换新）。
+  //   上面的 contextmenu 腿保留原样：桌面有鼠标，且它不参与局域网渲染。
+  // 位置：按钮构造与挂载全在 popup-lan.js 的 appendLanMenuButton，本机运行时返回 null。
+  window.appendLanMenuButton(card, (x, y) => {
+    const dev = audioDevices.find((d) => d.id === card.dataset.deviceId);
+    if (dev) showAudioContextMenu(x, y, dev);
+  });
+
   return card;
 }
 
@@ -906,6 +915,11 @@ function createAudioSessionCard(session) {
   card.addEventListener("contextmenu", (e) => {
     e.preventDefault();
     showSessionContextMenu(e.clientX, e.clientY, session);
+  });
+  // ✓ 判据：同音频设备卡——按 `card.dataset.sessionId` 现查会话对象，✗ 不闭包捕获 session。
+  window.appendLanMenuButton(card, (x, y) => {
+    const sess = audioSessions.find((s) => s.id === card.dataset.sessionId);
+    if (sess) showSessionContextMenu(x, y, sess);
   });
   return card;
 }

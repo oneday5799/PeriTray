@@ -275,6 +275,7 @@
   "popup.device.unpin-taskbar": "Unpin from taskbar",
   "popup.lan.offline": "Lost connection to the computer",
   "popup.lan.mismatch": "This page does not match the app version; reopen it from the computer",
+  "popup.lan.menu-label": "More actions",
   "lan.title": "LAN control",
   "lan.heading": "Enter the access code to continue",
   "lan.placeholder": "Access code",

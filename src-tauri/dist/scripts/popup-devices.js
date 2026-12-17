@@ -552,6 +552,12 @@ function createDeviceCard(dev) {
   card.appendChild(infoEl);
   syncActionsEl(card);
 
+  // ✓ 判据：右键入口在触屏上不存在 ⇒ 局域网卡片右侧要有等价按钮，且触发时动态读 card._dev
+  //   （与下面的 oncontextmenu 同源）；✗ 不得闭包捕获建卡时的 dev——reconcileCards 复用卡片、
+  //   数据对象每轮换新，闭包会把菜单钉在旧快照上。
+  // 位置：按钮构造与挂载全在 popup-lan.js 的 appendLanMenuButton，本机运行时返回 null。
+  window.appendLanMenuButton(card, (x, y) => showContextMenu(x, y, card._dev));
+
   // 触发时动态读 _dev，右键菜单始终作用于最新数据
   card.oncontextmenu = (e) => {
     e.preventDefault();
@@ -571,6 +577,9 @@ function updateDeviceCard(card, dev) {
     fillStatusRow(card.querySelector(".card-tags"), dev);
   }
   syncActionsEl(card);
+  // ✓ 判据：刷新腿同样挂一次按钮（幂等，已存在不重建）。
+  // 依据：syncActionsEl 在无按钮分支里会 remove 整个 .card-actions，只靠建卡那一次会让复用卡丢入口。
+  window.appendLanMenuButton(card, (x, y) => showContextMenu(x, y, card._dev));
 }
 
 // ── 设备列表渲染（分组 section 与组内卡片两级对账）──────

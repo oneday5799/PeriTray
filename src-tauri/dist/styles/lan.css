@@ -146,3 +146,75 @@
   pointer-events: none;
   opacity: .55;
 }
+
+/* ── 卡片菜单按钮 ───────────────────────────────────── */
+/* ✓ 判据：常态透明底、44px 见方的触摸靶、图标居中，反馈只做 `:hover` / `:active` 两层。
+ * 依据：44px 是本文件既有的触摸下限（登录壳同源），卡片里其余靶只有 28px（`.mute-btn`）；
+ *   节点仅由 popup-lan.js 的 appendLanMenuButton 在局域网运行时构造 ⇒ 桌面窗口取不到此类名。
+ * 位置：构造点唯一在 popup-lan.js，本族是它唯一的呈现口径。 */
+.lan-menu-btn {
+  flex: 0 0 auto;
+  /* ✓ 判据：`order` 让按钮恒在行尾。
+   * 依据：设备卡的 `.card-actions` 会被 syncActionsEl 整块 remove 再 append，
+   *   复用卡的 DOM 顺序会把按钮挤到操作按钮左边。 */
+  order: 1;
+  box-sizing: border-box;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--icon-color);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.lan-menu-btn:hover {
+  background: var(--hover-overlay);
+  color: var(--icon-hover-color);
+}
+
+.lan-menu-btn:active {
+  background: var(--active-overlay);
+  color: var(--pressed-text);
+}
+
+.lan-menu-icon {
+  display: block;
+}
+
+/* ⚠ 触屏没有真正的悬停：点过一次后 `:hover` 会粘在按钮上，这里只把它重置回常态。
+ * ✓ 判据：本段 ✗ 不得改 display / opacity——靠悬停才现身的入口在手机上永远点不到。 */
+@media (hover: none) {
+  .lan-menu-btn:hover {
+    background: transparent;
+    color: var(--icon-color);
+  }
+}
+
+/* ── 窄屏菜单避让 ───────────────────────────────────── */
+/* ✓ 判据：整段必须限定在 `body[data-runtime="lan"]` 之下。
+ * 依据：桌面弹窗的三档宽度是 300 / 360 / 420 DIP，全部落在 560 以内 ⇒ 少了运行时限定，
+ *   这段会连本机窗口的右键菜单一起改掉（`popup.rs` 的 popup_size_dims）。 */
+@media (max-width: 560px) {
+  /* ✓ 判据：菜单限高 60vh 并自带滚动，✗ 不得靠把条目缩小去凑。
+   * 依据：条目高度由 `.context-menu-item` 的 32px 下限决定，手机上十几条一列就会顶出视口；
+   *   钳到 60vh 后 clampMenuPosition 量到的 offsetHeight 恒在视口内，上下都不出界。 */
+  body[data-runtime="lan"] .context-menu {
+    max-height: 60vh;
+    overflow-y: auto;
+  }
+
+  /* ✓ 判据：二级子菜单改为同层展开（`position: static`），✗ 不再侧向弹出。
+   * 依据：createSubmenuShell 的 finish() 把 submenu 追加在自己的父菜单节点里 ⇒ static 之后
+   *   它落在同一列的末尾；脚本写的 inline left/top 对 static 元素无效，✗ 不需要 !important 覆盖。
+   * ⚠ 条目多于屏幕时子菜单出现在列表末尾，需滚动才看到——真机观感未验。 */
+  body[data-runtime="lan"] .context-submenu {
+    position: static;
+    max-height: none;
+  }
+}
