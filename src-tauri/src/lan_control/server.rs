@@ -54,7 +54,8 @@ const SESSION_PATH: &str = "/api/v1/session";
 /// 命令端点：读写两通道共用的唯一入口（分类见 `dispatch::is_mutation`）。
 const COMMAND_PATH: &str = "/api/v1/command";
 /// 事件流端点：只答 `GET` 的 SSE 长连接（协议 §7 的会话档）。
-/// ✓ 秘密不入 query：认证信息只从 `Cookie` 头取，✗ 不得开 `?token=` 一类的地址栏后门
+/// ✓ 秘密不入 query：认证信息只从 `Cookie` 头取，
+/// ✗ 不得开 `?token=` 一类的地址栏后门
 ///   （URL 会进浏览器历史、代理日志与 `Referer`）。
 const EVENTS_PATH: &str = "/api/v1/events";
 /// 需要会话的页面：popup 是控制面本体，根路径给它同一份内容。
@@ -125,7 +126,8 @@ fn is_safe(method: &Method) -> bool {
 ///   用法，不受「持锁区只做纯内存操作」那条约束（那条针对 `Mutex`）。
 /// 依据：`model::Limits` 是纯常量枚举（`pub enum Limits {}`），而额度是随请求涨跌的运行期
 ///   计数 ⇒ ✗ 不得把 `Semaphore` 塞进 `Limits`（常量位放状态 = 既无处安放又不可克隆）。
-/// ✓ 写通道两道额度：`write_queue` 给上界（满即 429，✗ 不排无界队）、`write_lane` 给串行
+/// ✓ 写通道两道额度：`write_queue` 给上界
+/// （满即 429，✗ 不排无界队）、`write_lane` 给串行
 ///   （恒 1 枚，等价于「单 worker 顺序执行」而不必起需要关停序列的后台任务）。
 /// 位置：数值唯一来源是 `Limits::{MAX_INFLIGHT_READS, MAX_WRITE_QUEUE}`，本结构只搬运。
 /// ✗ 不得为串行另起后台任务或新线程：关停口径归运行期启停层，这里起 = 留孤儿任务。
@@ -181,7 +183,8 @@ const FRESH_COMMAND: &str = "get_devices_fresh";
 ///   一个永不填充的槽上（它们各自的外层期限只兜「悬死」，兜不出可共享的失败值）。
 /// ✓ 补写的终值是 429 `busy`（可重试）而非代 lead 编造成功：等待者的期限各自独立，
 ///   「在途没了」对它们就是 busy 一档的既有语义（§5 的额度满同码）。
-/// ✓ 清槽前按指针比对：只清自己那一代，✗ 误清别机已登记的新槽会把两次执行并成一路。
+/// ✓ 清槽前按指针比对：只清自己那一代，
+/// ✗ 误清别机已登记的新槽会把两次执行并成一路。
 struct FreshGuard {
     flight: Arc<FreshFlight>,
     slot: Arc<Mutex<Option<Arc<FreshFlight>>>>,
@@ -231,7 +234,8 @@ pub struct AppState {
     pub admission: Arc<Admission>,
     /// 本机绑定的网卡行：`address` 是比对用的 IP，`prefix_len` 决定同网段判定。
     pub bound: LanInterface,
-    /// 监听端口。✓ `Host` 与 `Origin` 的端口比对用它，✗ 不得从 `bound` 推断。
+    /// 监听端口。✓ `Host` 与 `Origin` 的端口比对用它，
+    /// ✗ 不得从 `bound` 推断。
     pub port: u16,
     /// 服务代际：页面与事件流据此丢弃跨代残留。
     /// ⚠ 本字段只搬运、不消费：跨代判弃在事件载荷里做（`events::EventEnvelope` 的 `generation` 键），
@@ -246,7 +250,8 @@ pub struct AppState {
 // ── 路由 ────────────────────────────────────────────────
 
 /// 组装路由：页面与资产分发 + 四个协议端点 + body 限额 + 来源门。
-/// ✓ 只挂已实现的分发：✗ 不得预留尚未接线端点的路由（路由表与端点必须同批出现）。
+/// ✓ 只挂已实现的分发：
+/// ✗ 不得预留尚未接线端点的路由（路由表与端点必须同批出现）。
 /// ✓ 路径命中而方法不匹配的一支也要有兜底 handler，否则它绕开公共响应头清单。
 /// 依据：`.layer` 后加者在外，故门在最外、限额在内 ⇒ 被来源挡掉的需求不到体，
 ///   过了门的请求才受 `Limits::MAX_BODY` 约束。
@@ -309,7 +314,8 @@ async fn method_not_allowed() -> Response {
 // ── 协议端点 ────────────────────────────────────────────
 
 /// `POST /api/v1/session` 的载荷（协议 §7 的 `JSON {code}`）。
-/// ✓ 禁止未知字段：拼错键名要 400，✗ 不得静默按「码缺席」去试登录——一次拼写错误就烧进
+/// ✓ 禁止未知字段：拼错键名要 400，
+/// ✗ 不得静默按「码缺席」去试登录——一次拼写错误就烧进
 ///   §5「每来源 IP 60 秒 5 次」的预算，用户看到的是「什么都没做就被锁住」。
 /// 位置：访问码的比较、失败记账与会话铸造全在 `auth::AuthManager::try_login`，本层只搬运。
 #[derive(Deserialize)]
@@ -344,7 +350,8 @@ fn bootstrap_payload(csrf: Option<String>) -> BootstrapInfo {
 /// 依据：CSRF 走 `auth::AuthManager::csrf_for`——页面重载后浏览器只带 Cookie，而 `verify`
 ///   的入参就要 CSRF，走 `verify` 是循环。
 async fn bootstrap(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    // ✓ 守卫是语句内临时量：`and_then` 返回即释放，✗ 不得提到外层绑定（那会跨住整段响应构造）。
+    // ✓ 守卫是语句内临时量：`and_then` 返回即释放，
+    // ✗ 不得提到外层绑定（那会跨住整段响应构造）。
     let csrf = cookie_value(&headers, SESSION_COOKIE)
         .and_then(|token| lock_unpoisoned(&state.auth).csrf_for(&token));
     json_build(StatusCode::OK, &bootstrap_payload(csrf))
@@ -399,7 +406,8 @@ async fn session_login(
 }
 
 /// `DELETE /api/v1/session`：撤销本会话并清 Cookie。
-/// ✓ 三档出口各用一个原语，✗ 不得在端点里内联比对秘密串：`session_is_live` 判「有没有会话」
+/// ✓ 三档出口各用一个原语，
+/// ✗ 不得在端点里内联比对秘密串：`session_is_live` 判「有没有会话」
 ///   （401 那一档），`verify` 判「CSRF 配不配对」（403 那一档），两枚都在认证层。
 /// 依据：§7 把本路径标为「会话+CSRF」，而它在门里属公开档（`public_path`）⇒ 会话存在性在
 ///   这条链上**只在此处**判，不与门的会话腿重复（对照 `gate` 的 `SESSION_APIS` 分岔）。
@@ -525,7 +533,8 @@ async fn command(
 /// 依据：跨 `await` 持有的是额度令牌而非互斥守卫，不触 AGENTS「持锁区只做纯内存操作」那条对
 ///   `Mutex` 的约束（口径见 `Admission` 头注释）；令牌绑定的变量名带下划线前缀是「只持有、
 ///   不读值」的写法，✗ 不得简写成裸 `_`（那会在同一条语句里立刻归还，额度形同不存在）。
-/// ✓ 三枚令牌都由上面的绑定量在函数返回时自动归还，✗ 不得手写归还；今后若给命令加执行期限，
+/// ✓ 三枚令牌都由上面的绑定量在函数返回时自动归还，
+/// ✗ 不得手写归还；今后若给命令加执行期限，
 ///   被 `timeout` 丢弃的这条 future 同样自动归还（信号量的语义就是「持有者消失即释放」）。
 /// 位置：`shutting-down` 一支今天不可达——`acquire_owned` 只在信号量被 `close()` 后失败，
 ///   本文件从不 close；留着是为了关停语义有处可落，✗ 不得改成 `expect`（panic 会断整条连接）。
@@ -609,7 +618,8 @@ async fn run_fresh(
 }
 
 /// `GET /api/v1/events`：事件流（协议 §7 的会话档，只带 Cookie）。
-/// ✓ 认证只在门里判一次（`cookie_session_ok` → `session_is_live`）：✗ 本端点不得再补一档
+/// ✓ 认证只在门里判一次（`cookie_session_ok` → `session_is_live`）：
+/// ✗ 本端点不得再补一档
 ///   401 出状态码（判据见 `gate` 的会话腿），✗ 也不得改用 `verify`——`EventSource` 设不了
 ///   自定义头，那一判在这条链上恒假（原语选择见 `auth::AuthManager::session_is_live` 的头注释）。
 /// ✓ 「不只握手」那一档落在流的每一轮 poll（`events::SubscriberStream::poll_next` 每轮先复核
@@ -726,7 +736,8 @@ fn command_error(request_id: String, error: LanError) -> Response {
 /// 判据：进日志的命令名只准是 `ALLOWED_COMMANDS` 里的常量。
 /// 依据：命令名来自远端且此刻**可能尚未过白名单**（被拒的那一支正是要日志的），原串可含
 ///   换行 ⇒ 直接落日志等于让攻击者伪造 `[模块]` 前缀、把一行拆成两行。
-/// ✓ 表外一律折成 `?`：✗ 不得「截断后落日志」（截断串仍可能被拼进别的判定）。
+/// ✓ 表外一律折成 `?`：
+/// ✗ 不得「截断后落日志」（截断串仍可能被拼进别的判定）。
 fn allowed_name(raw: &str) -> &'static str {
     dispatch::ALLOWED_COMMANDS
         .iter()
@@ -865,7 +876,8 @@ fn cookie_session_ok(state: &AppState, req: &Request<Body>) -> bool {
     let Some(token) = cookie_value(req.headers(), SESSION_COOKIE) else {
         return false;
     };
-    // ✓ 持锁区只做纯内存判定，且守卫是语句内临时量：返回即释放，✗ 不得把守卫
+    // ✓ 持锁区只做纯内存判定，且守卫是语句内临时量：返回即释放，
+    // ✗ 不得把守卫
     //   提到外层绑定后再 `next.run`（那会让锁跨越请求处理全程）。
     lock_unpoisoned(&state.auth).session_is_live(&token)
 }
@@ -955,13 +967,15 @@ fn sse_build(stream: SubscriberStream) -> Response {
 }
 
 /// 被拒响应的唯一形态：状态码 + 空体 + 公共头。
-/// ✓ 不带任何正文：✗ 不得把「为什么被拒」写进体里——来源与路径信息正是探测者要的。
+/// ✓ 不带任何正文：
+/// ✗ 不得把「为什么被拒」写进体里——来源与路径信息正是探测者要的。
 fn deny(status: StatusCode) -> Response {
     build(status, None, Body::empty())
 }
 
 /// JSON 响应的唯一构造点：仍从 `build` 出头（公共头清单唯一，判据见那里）。
-/// ✓ 序列化失败回 500 + 空体并落日志，✗ 不得回「200 但体是空的」——前端会把解析异常当成
+/// ✓ 序列化失败回 500 + 空体并落日志，
+/// ✗ 不得回「200 但体是空的」——前端会把解析异常当成
 ///   合法空载荷（AGENTS「失败路径不得留下成功状态」）。
 /// 依据：本文件的载荷全是本仓结构体，序列化不出去只有「值本身不可表示」一类（`f64::NAN`
 ///   进 map）⇒ 属编码错误，不是运行时输入问题，所以这一支不需要错误码。
@@ -981,7 +995,8 @@ fn json_build<T: Serialize>(status: StatusCode, payload: &T) -> Response {
 ///   的期限判定走单调时钟（口径见 `auth::AuthManager::session_is_live`）——同一份期限不该有两把尺。
 /// ✓ 浏览器删除 Cookie 的形态是「同名 + 空值 + `Max-Age=0`」（RFC 6265 §4.1.2.2 的过期判定）：
 ///   只清值不给 `Max-Age` 不会让浏览器删掉已存的那枚。
-/// ✗ 不设 `Domain`（不设即只绑当前 host，写 `Domain=` 反而铺到子域）、✗ 不设 `Secure`
+/// ✗ 不设 `Domain`（不设即只绑当前 host，写 `Domain=` 反而铺到子域）、
+/// ✗ 不设 `Secure`
 ///   （§7：HTTP 明文下浏览器直接丢弃 = 看着安全其实没存）、✗ 不用 `__Host-` 前缀（它要求 HTTPS）。
 fn insert_session_cookie(resp: &mut Response, token: &str, max_age_secs: u64) {
     let value = format!(
@@ -1065,7 +1080,8 @@ mod tests {
     }
 
     /// 构造绑 192.168.1.10:17890 的 AppState（`allow_loopback = true`，仅测试构造点可置）。
-    /// ✓ 端点层的测试复用这两个夹具，✗ 不得在别处再写一份同源定义。
+    /// ✓ 端点层的测试复用这两个夹具，
+    /// ✗ 不得在别处再写一份同源定义。
     /// ✓ 默认执行器是记录档（空 Vec）：任何用例都不准真的落到本机，要断调用记录请用
     ///   `state_with_recorder` 换掉那一枚。
     async fn test_state() -> AppState {

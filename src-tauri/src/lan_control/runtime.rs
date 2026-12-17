@@ -40,7 +40,8 @@ pub const STATUS_EVENT: &str = "lan-control-status-changed";
 // ── 副作用出口 ──────────────────────────────────────────
 
 /// 界面广播与意图落盘的出口。
-/// ✓ 生产臂收 `AppHandle`、测试臂只记录：✗ 不得在单测里构造真 `AppHandle`——本仓没有
+/// ✓ 生产臂收 `AppHandle`、测试臂只记录：
+/// ✗ 不得在单测里构造真 `AppHandle`——本仓没有
 ///   AppHandle 的测试缝（`tauri` 的 `test` feature 未启用），为测试启用它等于改生产编译图。
 /// 依据：与 `dispatch::Executor::{Live, Recording}` 同形——要断言的是「副作用落在哪、按什么
 ///   次序落」，而不是「有没有真界面」。
@@ -143,7 +144,8 @@ impl AppSink {
 // ── 动作与内部状态 ──────────────────────────────────────
 
 /// 一次启停请求的投递形态。
-/// ✓ 每个请求各带一枚回执通道：串行消费者推进完才回话，✗ 不得新增「不等回执」的臂——
+/// ✓ 每个请求各带一枚回执通道：串行消费者推进完才回话，
+/// ✗ 不得新增「不等回执」的臂——
 ///   那样绑定失败就没人知道，界面会停在 `Starting`。
 /// 依据：`Shutdown` 与 `Apply { enabled: false }` 是两个语义（前者是进程终局、不改写意图位，
 ///   后者是用户的关闭动作、要落 `enabled=false`），故必须由变体区分（AGENTS 纪律 11）。
@@ -176,7 +178,8 @@ struct Runtime {
     bound: Option<LanInterface>,
     stop: Option<Arc<Notify>>,
     serve: Option<JoinHandle<()>>,
-    /// ✓ 消费任务自身的句柄必须留存（✗ 不得即弃）：actor 终止时 tick 腿与回执同灭，
+    /// ✓ 消费任务自身的句柄必须留存
+    /// （✗ 不得即弃）：actor 终止时 tick 腿与回执同灭，
     ///   「状态位谎报运行中」只剩读路径看得见。
     /// 位置：判定口径在 `Runtime::actor_needs_flagging`，落账在 `Inner::peek` 的改判支。
     /// ⚠ 生产里本句柄只有 actor panic 才会完成：`run` 的两条正常收尾腿（`Shutdown` 臂 / 通道
@@ -418,7 +421,8 @@ impl Supervisor {
 
     /// 判据：开机恢复 = 投一次 `apply` 并**不等回执**——装配腿跑在主线程的 `setup` 里，
     ///   绑定要先枚举网卡（无超时的 Win32 调用），等它就是纪律 6 禁的那类同步重活。
-    /// ✓ 结果只落一行标准级日志，✗ 不得在这里补一次状态广播：`apply` 的成功与失败两支
+    /// ✓ 结果只落一行标准级日志，
+    /// ✗ 不得在这里补一次状态广播：`apply` 的成功与失败两支
     ///   各自已经广播过（唯一出口 `Inner::publish`），再发一次就是同一事实两条流。
     /// 位置：本层第三条任务投递腿（前两条是消费任务与监听任务，同一接缝 `spawn_loop`）。
     pub fn post_restore(self: &Arc<Self>, opts: LanControlOptions) {
@@ -493,12 +497,14 @@ impl Supervisor {
 // ── 消费任务 ────────────────────────────────────────────
 
 /// actor 主循环：动作腿 + tick 腿（对账 → 网卡复核）。
-/// ✓ 两条腿在同一个任务里 `select!`，✗ 不得为复核另起一个任务（那会有第二份「当前代际」视图）。
+/// ✓ 两条腿在同一个任务里 `select!`，
+/// ✗ 不得为复核另起一个任务（那会有第二份「当前代际」视图）。
 /// 位置：本函数是 tick 腿的唯一驱动点，tick 依次跑 `Inner::reconcile_serve`（对账）与
 ///   `Inner::recheck`（网卡复核）。
 async fn run(inner: Arc<Inner>, mut rx: mpsc::Receiver<Action>) {
     let mut ticker = tokio::time::interval(Duration::from_millis(Limits::INTERFACE_RECHECK_MS));
-    // ✓ 漏跳按 Delay 顺延：一次枚举被 `spawn_blocking` 拖慢时，✗ 不得让后续 tick 补偿式连发
+    // ✓ 漏跳按 Delay 顺延：一次枚举被 `spawn_blocking` 拖慢时，
+    // ✗ 不得让后续 tick 补偿式连发
     //   （连发的枚举只会挤占阻塞池，判定结果与下一次无差别）。
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // `interval` 的首跳立即完成，那会儿还没有可复核的服务 ⇒ 跳过它，白跑一次 Win32 枚举没有意义。
@@ -557,7 +563,8 @@ impl Inner {
 
     /// 判据：启动序列的次序 = 先算目标 → 绑定 → 成功之后才换代、装槽、起服务、落盘、广播。
     /// ✗ 绑定失败不得提交意图位、不得装新总线、不得给出地址（AGENTS「失败路径不得留下成功
-    ///   状态」+ 协议 §6）；✗ 不得自动换端口重绑，✗ 不得把服务迁到其他网卡——两者都是用户
+    ///   状态」+ 协议 §6）；✗ 不得自动换端口重绑，
+    ///   ✗ 不得把服务迁到其他网卡——两者都是用户
     ///   没要求过的动作，且都会让访问码在一次无人知晓的重启里换掉。
     /// ✓ 重新配置 = 先停旧代再起新代（代际号自增），页面与旧流按代际判弃。
     async fn start(&self, opts: LanControlOptions) -> LanStatus {
@@ -826,7 +833,8 @@ impl Inner {
     }
 
     /// 判据：绑定地址不在**同一条**网卡上即走关停并置 `failed("interface-gone")`；
-    ///   ✗ 不得迁移到其他接口，✗ 不得「顺手重绑一个新代际」——两者都是用户没要求的动作；
+    ///   ✗ 不得迁移到其他接口，
+    ///   ✗ 不得「顺手重绑一个新代际」——两者都是用户没要求的动作；
     ///   ✗ 不得改写用户的开启意图：接口消失不是「用户关掉了服务」，下次开机仍按原意图恢复。
     /// 位置：复核的判定只在此处，`run` 的 tick 腿与用例都经它；失败落账本身在 `Inner::fail`。
     async fn judge_recheck(&self, bound: &LanInterface, rows: &[LanInterface]) {
@@ -1376,7 +1384,9 @@ mod tests {
     }
 
     /// 判据：复核发现绑定行不在表里 ⇒ 停服务 + `failed("interface-gone")`，端口与槽位一起收掉，
-    ///   ✗ 不把地址换成别的网卡、✗ 不改写用户的开启意图、✗ 不消耗代际号。
+    ///   ✗ 不把地址换成别的网卡、
+    ///   ✗ 不改写用户的开启意图、
+    ///   ✗ 不消耗代际号。
     /// 可证伪：删掉失效支的 `stop_current` ⇒ 端口与摘槽断言转红；把 `Failed` 写成 `Stopped`
     ///   或不落 `interface-gone` ⇒ phase / error 两断言转红；失效支顺手 `desired.enabled=false`
     ///   ⇒ 意图断言转红；把监听把手取走不收尾 ⇒ 只有本案的端口断言转红（判定与断言之间没有
@@ -1427,7 +1437,8 @@ mod tests {
     }
 
     /// 判据：监听任务自灭（把手已完成而绑定行还在）⇒ tick 的对账腿落 `failed("listener-ended")`、
-    ///   清空地址、摘槽、名额归零并释放端口，✗ 不得停留在 Running、✗ 不得改写用户的开启意图。
+    ///   清空地址、摘槽、名额归零并释放端口，✗ 不得停留在 Running、
+    ///   ✗ 不得改写用户的开启意图。
     /// 可证伪：把 `Inner::reconcile_serve` 的判定改成恒早退 ⇒ 相位与错误码两条断言转红；
     ///   tick 分支漏接这枚对账由末尾的**调用点文本**断言兜住——上界
     ///   `Limits::INTERFACE_RECHECK_MS` = 5 秒，用例预算内等不到真 tick，只调函数证不了生产跑得到它。

@@ -11,7 +11,8 @@
   const COMMAND_URL = "/api/v1/command";
   const EVENTS_URL = "/api/v1/events";
   const LOGIN_URL = "/login.html";
-  // ✓ 判据：协议版本不符就停在错误态，✗ 不得「尽量兼容」地继续发命令。
+  // ✓ 判据：协议版本不符就停在错误态，
+  // ✗ 不得「尽量兼容」地继续发命令。
   // 依据：口径唯一在 `model::REMOTE_PROTOCOL_VERSION`（现值 1）；封套四键与命令体键名都随它变，
   //   版本不符还继续跑 = 按错的键读结果，用户看到的成功是假的。
   const EXPECTED_PROTOCOL = 1;
@@ -46,7 +47,8 @@
   let backoffMs = BACKOFF_BASE_MS;
   let attempt = null;
   let everReady = false;
-  // ✓ 判据：停摆位只由「会话掉回登录页」与「协议换代不符」置起，置起后 ✗ 不得再自动发起引导
+  // ✓ 判据：停摆位只由「会话掉回登录页」与「协议换代不符」置起，置起后
+  // ✗ 不得再自动发起引导
   //   （前者页面已换、后者重试一百次也不会变兼容），放开它的唯一入口是「重连」按钮。
   let stopped = false;
   let state = "connecting";
@@ -66,7 +68,8 @@
     }
   }
 
-  // ✓ 判据：回到登录页只准 `location.replace`，✗ 不得用 assign 或新建历史项——
+  // ✓ 判据：回到登录页只准 `location.replace`，
+  // ✗ 不得用 assign 或新建历史项——
   //   否则返回键会退回这张已经没有会话的页面，再触发一次跳转，来回弹。
   function gotoLogin() {
     stopped = true;
@@ -75,7 +78,8 @@
   }
 
   // ── 运行时判据 ──────────────────────────────────────────
-  // ✓ 判据：运行时只认 `<body data-runtime="lan">`，✗ 不得用「有没有 `__TAURI__`」推断。
+  // ✓ 判据：运行时只认 `<body data-runtime="lan">`，
+  // ✗ 不得用「有没有 `__TAURI__`」推断。
   // 依据：标记由 `assets.rs` 的 `render_popup_html` 在**服务端响应**上注入，磁盘副本无标记
   //   （`page_paths_are_registered` 逐字对账）；普通浏览器直开 popup 同样没有 Tauri，
   //   但那时不该去联网猜一台主机——那会对着任意来源发命令。
@@ -84,7 +88,8 @@
     return !!document.body && document.body.dataset.runtime === "lan";
   };
 
-  // ✓ 判据：引导载荷的形状摘要只出「类型 + 成员存在性」，✗ 不得带任何成员值——载荷含
+  // ✓ 判据：引导载荷的形状摘要只出「类型 + 成员存在性」，
+  // ✗ 不得带任何成员值——载荷含
   //   `csrf_token`（`server.rs` 的 `bootstrap_payload`），整包进 devtools 控制台等于把凭据落盘。
   // 依据：本文件其余 `console.*` 打的是异常对象 / 版本号 / 命令名 / 状态码 / 事件名，无凭据。
   // 位置：引导失败的日志口径只在本函数，✗ 调用点不得再打印 `info` 本身。
@@ -374,7 +379,8 @@
     }, RESYNC_MS);
   }
 
-  // ✓ 判据：重拉只调当前可见 tab 的既有取数函数，✗ 不得在这里自己拼命令或改渲染。
+  // ✓ 判据：重拉只调当前可见 tab 的既有取数函数，
+  // ✗ 不得在这里自己拼命令或改渲染。
   // 依据：设备腿是 `loadDevices()`，音量腿另需 `loadAudioDevices()` 加选中设备的会话；
   //   这套组合与 popup.js 焦点刷新腿逐条一致，含「权威 tab 取 `tabOrder[currentTabIndex]`」那条判据。
   function refreshVisibleTab() {

@@ -1529,7 +1529,8 @@ pub fn get_lan_control_status(app: tauri::AppHandle) -> LanStatus {
 /// 候选网卡清单：设置页「指定网卡」下拉的数据源。
 /// ✓ `GetAdaptersAddresses` 没有超时参数 ⇒ 枚举腿必须离主线程（纪律 6），
 ///   形态是 `#[tauri::command(async)]` + `run_blocking`。
-/// ✓ 命令透传 `LanError`（前端按 `error.lan.*` 键取文案），✗ 不得为迁就
+/// ✓ 命令透传 `LanError`（前端按 `error.lan.*` 键取文案），
+/// ✗ 不得为迁就
 ///   `run_blocking` 的 `String` 错误型把签名降级成 `Result<_, String>`。
 /// 依据：`run_blocking` 的 Err 臂是 `JoinError`（阻塞任务被取消 / panic），枚举并未
 ///   跑完 ⇒ 归 `interface-enum-failed`（与 `network::enumerate` 自身的失败档同码）。
@@ -1542,7 +1543,8 @@ pub async fn get_lan_control_interfaces() -> Result<Vec<LanInterface>, LanError>
 }
 
 /// 局域网三字段的唯一写入口：校验后把意图交给 actor 队列，返回值是落定后的整份状态。
-/// ✓ 端口落在 `MIN_LAN_PORT..=MAX_LAN_PORT` 之外 ⇒ 拒绝（`bad-argument`），✗ 不得归一——
+/// ✓ 端口落在 `MIN_LAN_PORT..=MAX_LAN_PORT` 之外 ⇒ 拒绝（`bad-argument`），
+/// ✗ 不得归一——
 ///   归一会把用户的输入错误静默变成 17890；持久化脏值走 `config::normalize_config`
 ///   兜回 `DEFAULT_LAN_PORT`，两套口径对两类面（本机请求 = 有用户在等反馈，脏持久化 =
 ///   无人可反馈），✗ 不得合成一处。
@@ -2410,7 +2412,8 @@ mod tests {
     ///   切片起终点按文本定位 = 分区线与其后首个 `#[cfg(test)]`，任一找不到当场 panic 说明原因。
     /// ✗ 不得用行号常量——插一行就静默失焦。
     /// ✗ 不得按用户可见文案定位——文案改词即静默失焦。
-    /// ⚠ `save_config` 全仓当前不存在，禁令是「防将来出现」的前瞻项，✗ 不是对现存符号的断言。
+    /// ⚠ `save_config` 全仓当前不存在，禁令是「防将来出现」的前瞻项，
+    /// ✗ 不是对现存符号的断言。
     /// 可证伪（注入实测）：在段内另一条命令 `get_lan_control_status` 体开头插 `Config`
     ///   字段赋值 `probe.lan_control_port = 0;` 或 `probe.lan_control_interface =
     ///   String::new();` ⇒ 两档分别单独转红（禁令按词命中，切片覆盖全段）。

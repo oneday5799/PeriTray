@@ -7,7 +7,8 @@
 //!
 //! ✗ 本文件不碰 HTTP、不碰网络、不起任务：它只把「一条本机事件」变成「若干条有界内存队列里的
 //!   封套」。路由与响应形态在 `server`，启停与换代在运行期层。
-//! ✓ 每一次投递都是有界的：入队只用 `try_send`（满即置 resync），✗ 不得改成会等待的
+//! ✓ 每一次投递都是有界的：入队只用 `try_send`（满即置 resync），
+//! ✗ 不得改成会等待的
 //!   `send().await`——回调跑在 `emit` 的调用线程上（多数是本机主线程），等通道等于让主线程
 //!   等一个远端读者。
 
@@ -63,7 +64,8 @@ pub(crate) const CONFIG_EVENT: &str = "config-changed";
 const HELLO_EVENT: &str = "hello";
 
 /// 控制事件名：命令客户端做一次完整的状态刷新（防抖由前端负责）。
-/// ✓ 它不带新数据，`payload` 恒为 `null`；序号取当前分配点，✗ 不得回绕成 0
+/// ✓ 它不带新数据，`payload` 恒为 `null`；序号取当前分配点，
+/// ✗ 不得回绕成 0
 ///   （前端按「序号不回退」判缺口的逻辑要能对全部帧成立）。
 const RESYNC_EVENT: &str = "resync";
 
@@ -162,7 +164,8 @@ impl EventBus {
 
     /// 判据：按会话订阅一条流——同一 token 的旧订阅被**顶掉**（旧流必须收到结束信号），
     ///   ✗ 不得并存两条（那会让一个会话吃掉两格总额度）。
-    /// ✓ 新会话超总额度即拒（`Err(SubReject::Full)`，端点折成 429），✗ 不得挤掉别人的连接：会话数上界
+    /// ✓ 新会话超总额度即拒（`Err(SubReject::Full)`，端点折成 429），
+    /// ✗ 不得挤掉别人的连接：会话数上界
     ///   归认证层管，本层不越权替它决定谁该断线。
     /// ✓ 已关停的总线回 `Err(SubReject::Closed)`（端点折成 503），与满额不同档（判据见 `SubReject`）。
     /// 依据：协议 §5「每会话 1 条，总计最多 16；重复连接替换本会话旧连接」。本函数真正判的
@@ -239,7 +242,8 @@ impl EventBus {
 
     /// 判据：`config-changed` 的唯一投影入口——payload 是**整份 `Config`** 的序列化结果
     ///   （`commands.rs` 的 emit 就是这个形状），必须经 `RemoteConfig` 的正向字段清单过滤。
-    /// ✓ 用 `from_value::<RemoteConfig>` 反灌，复用 `model` 那份字段清单：✗ 不得在消费点
+    /// ✓ 用 `from_value::<RemoteConfig>` 反灌，复用 `model` 那份字段清单：
+    /// ✗ 不得在消费点
     ///   再抄一份字段名，✗ 更不得回查 `config::with_config` 取真值——回调跑在 `emit` 的调用
     ///   线程上，而 `CONFIG` 是不可重入的 std Mutex，同线程再取即自死锁（AGENTS 纪律 5/7）。
     /// 依据：`RemoteConfig` **不带** `deny_unknown_fields`——整份 `Config` 的键远多于清单，
@@ -278,7 +282,8 @@ impl EventBus {
     }
 
     /// 判据：撤销某会话的连接（退出登录 / 会话撤销）——摘表 + 置 `closed`，流在下一次 poll 结束。
-    /// ✓ 只摘该会话那一行，✗ 不得顺手清别人的（§7 的退出语义是「撤销本会话」）。
+    /// ✓ 只摘该会话那一行，
+    /// ✗ 不得顺手清别人的（§7 的退出语义是「撤销本会话」）。
     /// 位置：会话存在性的判定仍在认证层，本函数只关流，不撤销会话。
     pub fn close_session(&self, session_token: &str) {
         if let Some(sub) = lock_unpoisoned(&self.shared.table).remove(session_token) {
@@ -382,7 +387,8 @@ impl Subscriber {
 
     /// 判据：转成 SSE 用的流；`auth` 是会话复核的入口——协议 §9「会话期限必须在长连接存活期间
     ///   复核，不能只在握手校验」，而该判定的唯一原语是 `auth::AuthManager::session_is_live`。
-    /// ✗ 流里不得另算一遍到期时间（两把尺），✗ 也不得只信握手那次判定。
+    /// ✗ 流里不得另算一遍到期时间（两把尺），
+    /// ✗ 也不得只信握手那次判定。
     /// 位置：本函数把接收端从 `Slot` 取走，此后按接收端的入口一律落空（判据见 `try_next`）。
     pub fn into_stream(self, auth: Arc<Mutex<AuthManager>>) -> SubscriberStream {
         let taken = lock_unpoisoned(&self.slot.rx).take();
@@ -435,7 +441,8 @@ pub struct SubscriberStream {
 
 impl SubscriberStream {
     /// 判据：会话是否仍然活着——存在性与绝对期限两腿全走认证层的同一枚原语。
-    /// ✓ 持锁区只做一次查表（纯内存），守卫是本语句的临时量，✗ 不得提到外层跨住后续动作。
+    /// ✓ 持锁区只做一次查表（纯内存），守卫是本语句的临时量，
+    /// ✗ 不得提到外层跨住后续动作。
     /// 依据：`auth::AuthManager::session_is_live` 正是为「只带 Cookie、带不了 CSRF 头」的
     ///   `EventSource` 通道定的那枚判定原语（`verify` 在这一档恒假，✗ 不得用它）。
     fn session_live(&self) -> bool {

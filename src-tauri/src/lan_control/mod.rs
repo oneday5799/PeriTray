@@ -25,7 +25,8 @@ use crate::lan_control::runtime::{AppSink, Supervisor};
 use crate::process::append_log;
 
 /// actor 的模块内只读单例：退出腿的调用点摸不到 `AppHandle`，故在装配时留一份持有者。
-/// ✓ 唯一写入口 = `install` 里 `app.manage` 的同一批，✗ 不得出现第二个写入点（两处各写一份
+/// ✓ 唯一写入口 = `install` 里 `app.manage` 的同一批，
+/// ✗ 不得出现第二个写入点（两处各写一份
 ///   必然改一半，且第二条腿会读到与界面不同的那枚 actor）。
 /// 依据：`process.rs` 的哨兵窗口 WNDPROC 只有 `hwnd` 参数，拿不到 `AppHandle`；仓内同族退出
 ///   入口一律无参（`audio_notify::request_shutdown`、`a2dp_sink::request_shutdown`，后者靠
@@ -33,7 +34,8 @@ use crate::process::append_log;
 static SUPERVISOR: std::sync::OnceLock<Arc<Supervisor>> = std::sync::OnceLock::new();
 
 /// 判据：装配 = 建槽位 → 装本机监听 → 建 actor → 按持久化意图投递恢复，四步同批完成。
-/// ✓ 关闭态也照样建 actor 与槽位：恢复只有「投递一次 apply」这一条路，✗ 不得为「配置里没开启」
+/// ✓ 关闭态也照样建 actor 与槽位：恢复只有「投递一次 apply」这一条路，
+/// ✗ 不得为「配置里没开启」
 ///   另起一条不建 actor 的分支——装配只跑一次，走了那条分支的用户此后在设置页里开不动服务。
 /// ✗ 不得在本函数里同步绑定端口或枚举网卡：`setup` 跑在主线程，而 `GetAdaptersAddresses`
 ///   没有超时参数（AGENTS 纪律 6），界面会被按在启动路径上。

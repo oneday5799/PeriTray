@@ -362,7 +362,8 @@ function buildActionsEl(card) {
     const isConnect = connectBtn.dataset.action === "connect";
 
     if (useSystemBt) {
-      // ✓ 判据：系统蓝牙设置是主机专属入口，局域网侧提示并早退，✗ 不得只留一条被 catch 的拒绝。
+      // ✓ 判据：系统蓝牙设置是主机专属入口，局域网侧提示并早退，
+      // ✗ 不得只留一条被 catch 的拒绝。
       // 依据：`open_bt_settings` 打开的是主机自己的设置页，不在远程命令白名单里；
       //   本文件与失败 toast 的 onClick 腿各有一条入口，只挡一处另一条照样把窗口弹出来。
       if (window.isLanRuntime()) { window.showLanHostOnlyToast(); return; }

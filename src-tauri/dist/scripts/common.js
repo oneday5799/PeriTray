@@ -111,7 +111,8 @@ window.attachTooltip = function (el, text, position) {
   el.appendChild(tip);
 };
 
-// ✓ 判据：本函数只回答「有没有取数能力」，✗ 不得把返回值当 Tauri 专属 API 用——
+// ✓ 判据：本函数只回答「有没有取数能力」，
+// ✗ 不得把返回值当 Tauri 专属 API 用——
 //   LAN 侧返回的是 `lanInvoke`，签名同为 (command, args)。
 // 依据：popup.js 的 `if (getInvoke())` 首屏水合分支靠它判「运行时能不能取数」，
 //   返回值换成局域网实现后该分支自动覆盖两态，调用点不需要知道走的哪条通道。

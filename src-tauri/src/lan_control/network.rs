@@ -212,7 +212,8 @@ pub fn pick_default_interface(list: &[LanInterface]) -> Option<LanInterface> {
 ///   ① 本函数：整块落进 `[base, end)` 且对齐；
 ///   ② `self_len_ok`：节点自报 `Length` 够放绑定布局；
 ///   ③ `end` 取「系统写过的区域」而非整个分配区（构造见 `enumerate` 的成功腿）；
-///   ④ 链一律按 `Next` 前进，✗ 不得按 `Length` 步进、✗ 不得因单节点不合格提前终止整趟扫描。
+///   ④ 链一律按 `Next` 前进，✗ 不得按 `Length` 步进、
+///   ✗ 不得因单节点不合格提前终止整趟扫描。
 fn span_ok<T>(ptr: usize, base: usize, end: usize) -> bool {
     ptr >= base
         && ptr.is_multiple_of(std::mem::align_of::<T>())

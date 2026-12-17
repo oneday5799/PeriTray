@@ -1186,7 +1186,8 @@ async function setDeviceVolume(deviceId, volume) {
 }
 
 // 音量乐观写的反向补偿：写失败后把该设备的音量改回服务端真值。
-// ✓ 判据：回滚只读服务端真值，✗ 不得改回「本轮拖动前的本地值」——滑块 input 已把乐观值写进
+// ✓ 判据：回滚只读服务端真值，
+// ✗ 不得改回「本轮拖动前的本地值」——滑块 input 已把乐观值写进
 //   `audioDevices`，本地链上没有任何一格存过可信的写前值。
 // 依据：后端没改音量就不会发 `volume-changed` / `audio-devices-changed`（两条回灌腿都不会到），
 //   所以界面唯一的真相来源是再读一次 `get_audio_devices`（与 `setDeviceMute` 成功腿同一形状）。

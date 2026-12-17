@@ -333,7 +333,8 @@ impl AuthManager {
         }
         let Some(want) = self.access_code.as_deref() else {
             // 随机源不可用：既不建会话也不计失败（这不是口令错误，计进去会把用户锁在门外）。
-            // ✓ 刻意落 `busy`（状态码映射后是 429「暂时不可用、可重试」）：✗ 不得落 401——
+            // ✓ 刻意落 `busy`（状态码映射后是 429「暂时不可用、可重试」）：
+            // ✗ 不得落 401——
             //   那一档的契约语义是「访问码不对」，前端据此烧进失败预算并清本地凭证，
             //   把服务端随机源故障报成用户错。`mint_pair` 失败支同一归属。
             return Err(LanError::new("busy"));
@@ -422,7 +423,8 @@ impl AuthManager {
     ///   存在性与期限两条腿**一律走 `session_is_live`**（到期那一瞬即 `None`）。
     /// 依据：协议 §7 把 CSRF 的发放点定在 bootstrap 与 session 成功响应两处；页面重载后只带
     ///   Cookie，而 `verify` 的入参就要 CSRF ⇒ 走 `verify` 是循环。
-    ///   ✗ 不得在这里另写一遍期限比较（会话期限就变成两把尺），✗ 也不得并进 `session_is_live`：
+    ///   ✗ 不得在这里另写一遍期限比较（会话期限就变成两把尺），
+    ///   ✗ 也不得并进 `session_is_live`：
     ///   那枚返回 bool 的原语正是「token-only 那一档拿不到秘密」的防线（判据见它自己的注释）。
     /// 位置：CSRF 的出口只有本函数与 `try_login` 两处，✗ 端点不得自己摸会话表。
     pub fn csrf_for(&self, token: &str) -> Option<String> {

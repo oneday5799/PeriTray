@@ -338,7 +338,8 @@ pub struct BootstrapInfo {
 }
 
 /// `POST /api/v1/command` 的请求载荷（协议 §7 的命令载荷）。
-/// ✓ 顶层三键固定、禁止未知字段：拼错键名要 400，✗ 不得静默忽略（静默 = 客户端以为发了）。
+/// ✓ 顶层三键固定、禁止未知字段：拼错键名要 400，
+/// ✗ 不得静默忽略（静默 = 客户端以为发了）。
 /// 依据：`args` 保持原始 `Value` 交给 `dispatch::parse_command` 校验——参数级判据（含
 ///   `deny_unknown_fields` 与空值语义表）全在 dispatch，端点再拆一遍就是第二个校验点。
 /// 位置：`request_id` 的形状判定在 `server::request_id_ok`，此处只管能不能反序列化出来。
@@ -362,7 +363,8 @@ fn empty_args() -> serde_json::Value {
 /// 命令应答：成功 `{request_id, ok:true, data}`，失败 `{request_id, ok:false, error}`（协议 §7）。
 /// ✓ 错误体直接复用 `LanError`——它的序列化形态就是 §7 那个 `{code, message}`，
 ///   ✗ 不得再定义一份同形结构（两个源必然改一半：码表在一处、字段在另一处）。
-/// ✓ `ok` 恒在、`data` 与 `error` 互斥且缺席不是 null：失败时 ✗ 不得带 `data` 冒充部分成功。
+/// ✓ `ok` 恒在、`data` 与 `error` 互斥且缺席不是 null：失败时
+/// ✗ 不得带 `data` 冒充部分成功。
 #[derive(Serialize)]
 pub struct CommandResponse {
     /// 原样回带；形状不合法或体根本没解析出来时回空串（未校验的远端字节不得写进响应正文）。
