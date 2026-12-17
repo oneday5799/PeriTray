@@ -1347,14 +1347,15 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn access_code_legs_delegate_to_the_live_auth() {
         let h = harness(None);
-        assert_eq!(
-            h.sup.access_code(),
-            None,
+        // ✓ 本用例一律 `assert!` + 静态文案：`assert_eq` / `assert_ne` 失败会把两侧值打进
+        //   panic 输出，而 `Option<String>` 的两侧里就可能有访问码明文 ⇒ 码不得进测试日志
+        //   （`auth.rs` / `server.rs` 同口径）。
+        assert!(
+            h.sup.access_code().is_none(),
             "未起服（拿不到认证器句柄）⇒ 读腿必须回 None"
         );
-        assert_eq!(
-            h.sup.rotate_access_code(),
-            None,
+        assert!(
+            h.sup.rotate_access_code().is_none(),
             "未起服 ⇒ 重置腿同样回 None，不得凭空发码"
         );
         let st = h.sup.apply(enable_opts(free_port())).await.unwrap();
@@ -1366,8 +1367,6 @@ mod tests {
             .expect("起服且随机源可用 ⇒ 重置必须发得出码");
         assert!(!old.is_empty() && !fresh.is_empty(), "Some 档不得是空串");
         assert!(fresh != old, "重置必须换发不同的码");
-        // ✓ 码值比较一律 `assert!` + 静态文案：`assert_eq`/`assert_ne` 失败会把两侧值
-        //   打进 panic 输出，访问码不得进测试日志（`auth.rs` / `server.rs` 同口径）。
         let auth = h.sup.auth().expect("运行中的服务必须有认证器");
         assert!(
             lock_unpoisoned(&auth).access_code() == fresh,
