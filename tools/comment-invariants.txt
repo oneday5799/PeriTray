@@ -272,12 +272,14 @@ src-tauri/src/lan_control/auth.rs	fn record	✗	1
 src-tauri/src/lan_control/auth.rs	fn revoke_all	✓	1
 src-tauri/src/lan_control/auth.rs	fn rotate_access_code	✓	4
 src-tauri/src/lan_control/auth.rs	fn session_cap_evicts_the_earliest_expiring	✗	1
+src-tauri/src/lan_control/auth.rs	fn session_is_live	✓	1
 src-tauri/src/lan_control/auth.rs	fn session_secrets_are_256_bit_url_safe	✗	1
 src-tauri/src/lan_control/auth.rs	fn test_default	✓	1
 src-tauri/src/lan_control/auth.rs	fn test_default	✗	2
 src-tauri/src/lan_control/auth.rs	fn try_login	✓	3
 src-tauri/src/lan_control/auth.rs	fn try_login	✗	3
-src-tauri/src/lan_control/auth.rs	fn verify	✓	1
+src-tauri/src/lan_control/auth.rs	fn verify	✓	2
+src-tauri/src/lan_control/auth.rs	fn verify	✗	2
 src-tauri/src/lan_control/auth.rs	mod tests	✗	1
 src-tauri/src/lan_control/dispatch.rs	<file>	✓	2
 src-tauri/src/lan_control/dispatch.rs	<file>	✗	3
@@ -375,13 +377,15 @@ src-tauri/src/lan_control/network.rs	fn v4_of	✓	1
 src-tauri/src/lan_control/network.rs	fn v4_of	✗	1
 src-tauri/src/lan_control/network.rs	mod tests	✗	1
 src-tauri/src/lan_control/server.rs	<file>	✓	1
-src-tauri/src/lan_control/server.rs	<file>	✗	1
+src-tauri/src/lan_control/server.rs	<file>	✗	2
 src-tauri/src/lan_control/server.rs	const CROSS_SITE	✗	1
 src-tauri/src/lan_control/server.rs	const SESSION_PAGES	✓	1
 src-tauri/src/lan_control/server.rs	fn body_of	✓	1
 src-tauri/src/lan_control/server.rs	fn body_of	✗	1
 src-tauri/src/lan_control/server.rs	fn build	✓	2
 src-tauri/src/lan_control/server.rs	fn build	✗	1
+src-tauri/src/lan_control/server.rs	fn cookie_session_ok	✓	3
+src-tauri/src/lan_control/server.rs	fn cookie_session_ok	✗	2
 src-tauri/src/lan_control/server.rs	fn csp_header	✓	1
 src-tauri/src/lan_control/server.rs	fn deny	✗	1
 src-tauri/src/lan_control/server.rs	fn gate	✓	1
@@ -390,9 +394,9 @@ src-tauri/src/lan_control/server.rs	fn header_of	✗	1
 src-tauri/src/lan_control/server.rs	fn is_safe	✓	4
 src-tauri/src/lan_control/server.rs	fn is_safe	✗	3
 src-tauri/src/lan_control/server.rs	fn known_path	✗	1
+src-tauri/src/lan_control/server.rs	fn live_cookie_unlocks_the_popup_page	✓	2
+src-tauri/src/lan_control/server.rs	fn live_cookie_unlocks_the_popup_page	✗	2
 src-tauri/src/lan_control/server.rs	fn missing_peer_info_is_not_a_free_pass	✓	1
-src-tauri/src/lan_control/server.rs	fn page_session_ok	✓	3
-src-tauri/src/lan_control/server.rs	fn page_session_ok	✗	2
 src-tauri/src/lan_control/server.rs	fn peer_of	✓	2
 src-tauri/src/lan_control/server.rs	fn peer_of	✗	1
 src-tauri/src/lan_control/server.rs	fn popup_page	✓	1
@@ -404,7 +408,6 @@ src-tauri/src/lan_control/server.rs	fn response_headers	✗	1
 src-tauri/src/lan_control/server.rs	fn serve_asset	✓	1
 src-tauri/src/lan_control/server.rs	fn test_state	✓	1
 src-tauri/src/lan_control/server.rs	fn test_state	✗	1
-src-tauri/src/lan_control/server.rs	fn verified_session_unlocks_the_popup_page	✗	2
 src-tauri/src/lan_control/server.rs	fn write_ok	✓	2
 src-tauri/src/lan_control/server.rs	fn write_ok	✗	2
 src-tauri/src/lan_control/server.rs	fn wrong_host_is_rejected	✗	1
@@ -1185,4 +1188,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2166
+# FLOOR	✗+✓ 总数下界	2173

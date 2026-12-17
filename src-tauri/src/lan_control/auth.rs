@@ -397,6 +397,22 @@ impl AuthManager {
         })
     }
 
+    /// 判据：只回答「这个 token 现在还是一个活会话」——存在性 + 按当前时钟复核绝对期限。
+    /// ✓ 不比对 CSRF：它服务的正是「带不了自定义头的那两档」（顶层导航、`EventSource`）。
+    /// ✗ 不得返回 `Session`：返回 bool 是为了让这两档拿不到 CSRF 秘密——返回 `Session` 就等于
+    ///   把秘密递到只做了存在性判定的调用点手上。
+    /// ✓ 期限每次调用都按当前时钟复核（口径同 `verify` 的 `now_required = true` 那一支）。
+    /// 依据：Cookie 是 `HttpOnly + SameSite=Strict`（规格 §7），跨站请求根本不带它 ⇒
+    ///   这两档的跨站伪造面由 SameSite 挡，CSRF 头那一档留给写通道。
+    /// ✗ 调用点不得自建会话表、手解期限字段或内联比对——存在性与期限两条腿都只在原语里判。
+    /// 位置：会话存在性与期限的唯一判定仍在本文件，调用点只**选原语**。
+    pub fn session_is_live(&self, token: &str) -> bool {
+        let Some(slot) = self.sessions.get(token) else {
+            return false;
+        };
+        self.clock.now_ms() < slot.expires_at_ms
+    }
+
     /// 撤销单个会话（退出登录 / 关闭该会话的 SSE）。
     /// ✓ 只删会话，不动失败预算：撤销是正常收尾动作，与「谁在爆破」无关。
     #[allow(dead_code)]
@@ -734,6 +750,30 @@ mod tests {
         );
         a.revoke(&s.token);
         assert!(a.verify(&s.token, &s.csrf, false).is_none());
+    }
+
+    /// 判据：`session_is_live` 只判存在性与绝对期限——边界与 `verify` 同向（到期那一瞬即假）。
+    /// 可证伪：删掉期限比较 ⇒ 本条在「跨到期的那一瞬即判假」处红；把存在性判定改成恒真 ⇒
+    ///   本条在「CSRF 不是会话键」处红。
+    #[test]
+    fn session_is_live_pins_presence_and_absolute_expiry() {
+        let now = clock_at(1_000);
+        let mut a = auth_at(now.clone());
+        let code = a.access_code();
+        let s = a.try_login("192.168.1.50", &code).unwrap();
+        let ttl = a.limits().session_ttl_ms;
+        assert!(a.session_is_live(&s.token), "未到期必须判真");
+        assert!(
+            !a.session_is_live(&s.csrf),
+            "CSRF 不是会话键，拿它当 token 问必须判假"
+        );
+        assert!(!a.session_is_live(""), "空 token 必须判假");
+        now.0.store(1_000 + ttl - 1, Ordering::Relaxed);
+        assert!(a.session_is_live(&s.token), "到期前一毫秒仍判真");
+        now.0.store(1_000 + ttl, Ordering::Relaxed);
+        assert!(!a.session_is_live(&s.token), "跨到期的那一瞬即判假");
+        a.revoke(&s.token);
+        assert!(!a.session_is_live(&s.token), "撤销后的 token 判假");
     }
 
     /// 判据：全局预算管住「多来源轮流试」——每来源都没到线，累计到线照样限流；

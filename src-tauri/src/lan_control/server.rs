@@ -1,7 +1,7 @@
 //! 局域网控制的 HTTP 路由骨架：来源门、路径白名单、公共响应头与静态资产分发。
 //!
-//! 依赖：`assets::ASSETS`（可服务路径的唯一口径）、`auth::{AuthManager, SESSION_COOKIE,
-//!       CSRF_HEADER}`、`model::{LanInterface, Limits}`、`network` 的三个纯判定函数、
+//! 依赖：`assets::ASSETS`（可服务路径的唯一口径）、`auth::{AuthManager, SESSION_COOKIE}`、
+//!       `model::{LanInterface, Limits}`、`network` 的三个纯判定函数、
 //!       `state::lock_unpoisoned`
 //! 提供：`AppState` / `router` / `csp_header` / `response_headers`
 //!
@@ -22,7 +22,7 @@ use axum::routing::get;
 use axum::Router;
 
 use crate::lan_control::assets::{self, ASSETS, POPUP_PATH};
-use crate::lan_control::auth::{AuthManager, CSRF_HEADER, SESSION_COOKIE};
+use crate::lan_control::auth::{AuthManager, SESSION_COOKIE};
 use crate::lan_control::model::{LanInterface, Limits};
 use crate::lan_control::network;
 use crate::state::lock_unpoisoned;
@@ -32,6 +32,8 @@ use crate::state::lock_unpoisoned;
 /// 登录页路径：未认证时的跳转目标。
 /// ⚠ 这里只登记**路径**，不登记内容——登录页文件缺席磁盘，登记进 `assets::ASSETS`
 ///   会让那一侧编译失败（`include_str!` 的路径必须已存在）。
+/// ⚠ 因此 302 的目标现在**返回 404**：登录页内容尚未登记，登记后由 `ASSETS` 分发。
+///   ✗ 不得为这条中间态改路由，也不得在门里特判登录页。
 const LOGIN_PATH: &str = "/login.html";
 /// 引导端点：无会话即可取「协议版本 + 语言 + 是否已认证」。
 const BOOTSTRAP_PATH: &str = "/api/v1/bootstrap";
@@ -40,7 +42,7 @@ const SESSION_PATH: &str = "/api/v1/session";
 /// 需要会话的页面：popup 是控制面本体，根路径给它同一份内容。
 const SESSION_PAGES: &[&str] = &["/", POPUP_PATH];
 /// 写请求的同源指纹头：值恒为 `1`。
-/// ✓ 与 `CSRF_HEADER` 是两件事：这一枚只证明「请求由能设自定义头的脚本发出」，
+/// ✓ 与 `auth::CSRF_HEADER` 是两件事：这一枚只证明「请求由能设自定义头的脚本发出」，
 ///   CSRF 头才是与会话配对的那份秘密。
 /// 依据：跨站自动携带的请求（表单 POST / `navigator.sendBeacon`）设不了自定义头，而浏览器
 ///   跨站发自定义头要先过 CORS 预检，本服务从不发 `Access-Control-Allow-*` ⇒ 预检必败。
@@ -179,11 +181,14 @@ async fn gate(State(state): State<AppState>, req: Request<Body>, next: Next) -> 
     if public_path(&path) {
         return next.run(req).await;
     }
-    // ✓ 门里的会话判定只管**页面**：写端点的准入按载荷里的会话 id 判（同一会话可能来自
-    //   两台机器：A 机拿码登录、B 机接着控制），读与事件流按 Cookie 的会话 id 判，
-    //   两档都在各自端点里落地，门里 ✗ 不得代做——把 CSRF 与「这条连接是谁」绑成命令授权
-    //   会让写通道永远不可达。
-    if !page_session_ok(&state, &req) {
+    // ✓ 门里的会话判定只管「带不了自定义头的那两档」（页面、事件流），两档共用同一枚
+    //   `auth::AuthManager::session_is_live`：写请求的 CSRF 成对比对落在 `/api/v1/command`
+    //   与 `DELETE /api/v1/session` 两个端点里，判定原语仍是 `auth::AuthManager::verify`。
+    // 依据：门里若先判缺 CSRF 就一律 403，无 Cookie 的写请求拿不到协议 §7 的「401 无会话/过期」
+    //   ——写通道上那一档永不可达；会话归属也要按载荷里的会话 id 判（同一会话可能 A 机拿码、
+    //   B 机控制），那是端点才知道的信息。
+    // ✗ 门里不得代做写通道准入，也不得为写请求内联比对 CSRF——那会把 401 那一档吃掉。
+    if !cookie_session_ok(&state, &req) {
         return redirect_to_login();
     }
     next.run(req).await
@@ -226,22 +231,20 @@ fn write_ok(req: &Request<Body>, state: &AppState, method: &Method) -> bool {
         && header_of(req, SEC_FETCH_SITE_HEADER) != CROSS_SITE
 }
 
-/// 判据：页面路径要「Cookie 里的 token + CSRF 头」成对通过 `AuthManager::verify`。
-/// ✓ `now_required` 恒为 true：按当前时钟复核绝对期限（`false` 那一支只跳过期复核，
-///   在认证判定路径上没有合法消费点）。
-/// ✓ 只服务页面路径：写端点的准入见 `dispatch` 的写通道档，事件流见端点自己的 Cookie 绑定，
-///   ✗ 不得把本函数拿去当通用会话闸（判据见 `gate` 内那条）。
-/// 位置：会话存在性与期限的唯一判定在 `auth::AuthManager::verify`，门里 ✗ 不自建会话表。
-fn page_session_ok(state: &AppState, req: &Request<Body>) -> bool {
+/// 判据：只有 Cookie 的会话档——从 `Cookie` 取 token，一次锁内调用 `session_is_live` 判活。
+/// ✓ 不读 CSRF 头：顶层导航与 `EventSource` 都设不了自定义头，加这一判那两档永远不可达。
+/// ✓ 两档消费（会话页面、事件流）共用同一枚原语，都从本函数过。
+/// ✗ 不得为事件流再开第三档会话判定。
+/// 位置：存在性与期限的判定原语在 `auth::AuthManager::session_is_live`（成对判定在
+///   `auth::AuthManager::verify`，落点是写通道端点），门里只**选原语**。
+/// ✗ 门里不得自建会话表、手解期限字段或内联比对秘密。
+fn cookie_session_ok(state: &AppState, req: &Request<Body>) -> bool {
     let Some(token) = cookie_value(req, SESSION_COOKIE) else {
         return false;
     };
-    let csrf = header_of(req, CSRF_HEADER).to_string();
-    // ✓ 持锁区只做纯内存比对，且守卫是语句内临时量：`verify` 返回即释放，✗ 不得把守卫
+    // ✓ 持锁区只做纯内存判定，且守卫是语句内临时量：返回即释放，✗ 不得把守卫
     //   提到外层绑定后再 `next.run`（那会让锁跨越请求处理全程）。
-    lock_unpoisoned(&state.auth)
-        .verify(&token, &csrf, true)
-        .is_some()
+    lock_unpoisoned(&state.auth).session_is_live(&token)
 }
 
 // ── 响应构造 ────────────────────────────────────────────
@@ -399,21 +402,18 @@ mod tests {
         r
     }
 
-    /// 已登录凭证对：(会话 Cookie 头值, CSRF 头值)。
-    /// ✓ 只由认证层直接换取——本任务还没挂登录端点，绕开 HTTP 拿会话是测试侧唯一的构造路径。
-    /// ✗ 返回值的任何一分都不得进断言文案（token 与 CSRF 是秘密）。
-    fn session_pair(state: &AppState) -> (String, String) {
+    /// 已登录会话的 Cookie 头值（`名字=token` 形态）。
+    /// ✓ 只由认证层直接换取——骨架还没挂登录端点，绕开 HTTP 拿会话是测试侧唯一的构造路径。
+    /// ✗ 返回值不得进断言文案（token 是秘密）。
+    fn session_cookie(state: &AppState) -> String {
         let mut auth = lock_unpoisoned(&state.auth);
         let code = auth.access_code();
         let session = auth
             .try_login("192.168.1.10", &code)
             .expect("正确的访问码必须换到会话");
-        (
-            format!(
-                "{SESSION_COOKIE}={session_token}",
-                session_token = session.token
-            ),
-            session.csrf,
+        format!(
+            "{SESSION_COOKIE}={session_token}",
+            session_token = session.token
         )
     }
 
@@ -474,7 +474,7 @@ mod tests {
     ///   外全部转红（注入实测）。
     /// ⚠ 本条不含 `/popup.html`：它走页面路由（内容要注入 LAN 标记），表里那一行的正文
     ///   在运行期不被分发，只作白名单登记，其分发判据见
-    ///   `verified_session_unlocks_the_popup_page`。
+    ///   `live_cookie_unlocks_the_popup_page`。
     #[tokio::test]
     async fn every_asset_row_serves_its_own_body() {
         let app = router(test_state().await);
@@ -704,21 +704,21 @@ mod tests {
         assert_eq!(same.status(), StatusCode::METHOD_NOT_ALLOWED);
     }
 
-    /// 判据：`verify` 成对通过才给 popup，且给的是**注入标记后**的内容。
-    /// 可证伪：删掉 `page_session_ok` 的调用 ⇒ `unauthenticated_page_redirects_to_login` 转红；
-    ///   把 `popup_page` 改成直接回 `assets::POPUP_HTML` ⇒ 本条最后一行转红。
-    /// ⚠ 把 `verify` 的 `now_required` 改成 `false` 本条与全部用例**照样全绿**（夹具走
-    ///   `MonotonicClock`，跑不到期限），这一档的可证伪性在 `auth` 的假时钟测试面。
+    /// 判据：活会话的 Cookie **单独**就能拿到 popup，且拿到的是**注入标记后**的内容。
+    /// 依据：顶层导航与 `EventSource` 设不了自定义头 ⇒ 这一档只看 Cookie，CSRF 那一档留给写通道。
+    /// 可证伪：给 `cookie_session_ok` 补回 CSRF 成对比对 ⇒ 本条与
+    ///   `the_root_page_needs_nothing_but_the_cookie` 同时转红（注入实测）；把 `popup_page`
+    ///   改成直接回 `assets::POPUP_HTML` ⇒ 本条最后一行转红。
+    /// ⚠ 把 `session_is_live` 的期限比较删掉，server 侧全部用例照样全绿（夹具走
+    ///   `MonotonicClock`，跑不到期限；注入实测）——期限腿只由
+    ///   `auth::session_is_live_pins_presence_and_absolute_expiry` 的假时钟断言钉住。
     #[tokio::test]
-    async fn verified_session_unlocks_the_popup_page() {
+    async fn live_cookie_unlocks_the_popup_page() {
         let state = test_state().await;
-        let (cookie, csrf) = session_pair(&state);
+        let cookie = session_cookie(&state);
         let mut r = req(POPUP_PATH, "GET", "192.168.1.42", Body::empty());
-        {
-            let h = r.headers_mut();
-            h.insert(header::COOKIE, cookie.parse().unwrap());
-            h.insert(CSRF_HEADER, csrf.parse().unwrap());
-        }
+        r.headers_mut()
+            .insert(header::COOKIE, cookie.parse().unwrap());
         let resp = router(state).oneshot(r).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(
@@ -729,23 +729,40 @@ mod tests {
         assert!(html.contains("<body data-runtime=\"lan\">"), "LAN 标记缺席");
     }
 
-    /// 判据：页面认证只有**一条**口径——`verify` 要求 token 与 CSRF 成对，门里 ✗ 不得为安全
-    ///   方法单开「只判 token」的第二份认证口径（两档口径并存必然改一半）。
-    /// ⚠ 后果：顶层导航带不了自定义头 ⇒ 只有 Cookie 的 GET 拿不到页面，只能拿到 302；
-    ///   远端浏览器首次进入 `/popup.html` 因此必然落回登录页。这一档要么由认证层补一枚
-    ///   「只按 token 判存在性与期限」的原语，要么让页面转为公开、由 bootstrap 的
-    ///   `authenticated` 字段在前端跳转——两条路都得先定口径，✗ 不得在门里就地放宽。
-    /// 可证伪：给安全方法跳过 `verify` ⇒ 本条与上一条都红；把 `page_session_ok` 里的 CSRF
-    ///   实参写死成空串 ⇒ 转红的是上一条（成对比对失效），本条仍绿（注入实测）。
+    /// 判据：页面两条路径共用同一枚会话原语——门里 ✗ 不得为其中一条另开第二份会话判定。
+    /// ✓ 两档语义由认证层的两个具名原语给出：`AuthManager::verify` 判 token 与 CSRF 成对，
+    ///   `AuthManager::session_is_live` 判存在性与期限。
+    /// ✓ 门只做「选原语」这一件事。
+    /// ✗ 门里不得内联比对秘密、也不得自己判期限——判定腿只长在上面那两枚原语上。
+    /// 可证伪：给 `cookie_session_ok` 换回 `verify` 成对判定 ⇒ 本条与上一条同时转红；把
+    ///   `known_path` 的 `SESSION_PAGES` 收缩到只含 `POPUP_PATH` ⇒ 本条单独转红（`/` 落 404）。
     #[tokio::test]
-    async fn cookie_without_the_csrf_header_still_redirects() {
+    async fn the_root_page_needs_nothing_but_the_cookie() {
         let state = test_state().await;
-        let (cookie, _csrf) = session_pair(&state);
-        let mut r = req(POPUP_PATH, "GET", "192.168.1.42", Body::empty());
+        let cookie = session_cookie(&state);
+        let mut r = req("/", "GET", "192.168.1.42", Body::empty());
         r.headers_mut()
             .insert(header::COOKIE, cookie.parse().unwrap());
         let resp = router(state).oneshot(r).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    /// 判据：Cookie 里的 token 认证层不认识 ⇒ 仍 302，且不泄漏任何正文。
+    /// 可证伪：门里的会话档整体跳过 ⇒ 本条与 `unauthenticated_page_redirects_to_login` 同时
+    ///   转红；取到 token 后把判定写成恒真 ⇒ 本条单独转红（两条注入均实测）。
+    /// ⚠ 「会话已过期」那一支在 server 夹具里跑不到（`MonotonicClock` 到不了 TTL），由
+    ///   `auth::session_is_live_pins_presence_and_absolute_expiry` 的假时钟断言钉。
+    #[tokio::test]
+    async fn unknown_cookie_token_still_redirects() {
+        let app = router(test_state().await);
+        let mut r = req(POPUP_PATH, "GET", "192.168.1.42", Body::empty());
+        let bogus = format!("{SESSION_COOKIE}=not-a-minted-token");
+        r.headers_mut()
+            .insert(header::COOKIE, bogus.parse().unwrap());
+        let resp = app.oneshot(r).await.unwrap();
         assert_eq!(resp.status(), StatusCode::FOUND);
+        assert_eq!(resp.headers()["location"], LOGIN_PATH);
+        assert!(body_of(resp).await.is_empty(), "被挡的页面不得带正文");
     }
 
     /// 判据：被拒响应同样带齐三个公共头（错误页也是浏览器会渲染的内容）。
