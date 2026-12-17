@@ -359,8 +359,9 @@ src-tauri/src/lan_control/network.rs	fn self_len_ok	✓	1
 src-tauri/src/lan_control/network.rs	fn self_len_ok	✗	3
 src-tauri/src/lan_control/network.rs	fn split_authority	✗	1
 src-tauri/src/lan_control/network.rs	fn syn_layout	✗	1
+src-tauri/src/lan_control/network.rs	fn syn_put	✓	1
 src-tauri/src/lan_control/network.rs	fn syn_put_wide	✗	1
-src-tauri/src/lan_control/network.rs	fn syn_row	✗	1
+src-tauri/src/lan_control/network.rs	fn syn_row	✗	2
 src-tauri/src/lan_control/network.rs	fn synthetic_buffer_rejects_misaligned_name_pointer	✗	1
 src-tauri/src/lan_control/network.rs	fn v4_of	✓	1
 src-tauri/src/lan_control/network.rs	fn v4_of	✗	1
@@ -1142,4 +1143,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2106
+# FLOOR	✗+✓ 总数下界	2108

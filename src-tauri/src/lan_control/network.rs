@@ -611,8 +611,10 @@ mod tests {
     /// 依据：见 `HTTP_DEFAULT_PORT`；`localhost:17890` 一类别名按名字解析会绕过
     ///   「绑定非回环」这条边界，故一律拒。
     /// 可证伪：把缺端口腿改成「缺省即放行」 ⇒ 「缺端口按 80 判」那条转红；去掉 ASCII 数字腿 ⇒
-    ///   `:+17890` 那条转红；删掉端口比较 ⇒ `192.168.1.10:17891` 那条转红。
-    ///   ⚠ 本条 `bad` 列表里的 `?` / `#` / `\` / 前导零形态即使删掉对应拒绝腿也仍被拒（主机部分
+    ///   `:+17890` 那条转红；删掉端口比较 ⇒ `192.168.1.10:17891` 那条转红；删掉前导零腿 ⇒
+    ///   `192.168.1.10:017890` 那条转红（`"017890".parse::<u16>()` = `Ok(17890)`，与本机绑定端口
+    ///   恰好相等，故主机腿二次兜不住它）。
+    ///   ⚠ 本条 `bad` 列表里的 `?` / `#` / `\` 形态即使删掉对应拒绝腿也仍被拒（主机部分
     ///   解析不成 IPv4 那条腿二次兜住），它们的逐腿可红路径在 `split_authority_rejects_every_malformed_shape`。
     #[test]
     fn host_header_must_match_the_bound_address() {
@@ -881,19 +883,22 @@ mod tests {
         }
     }
 
-    /// 判据：块内写字节的唯一入口——越界即 panic，✗ 不得让夹具悄悄写出块外（那会把「栅栏」断言
-    ///   变成随机行为）。
-    unsafe fn syn_put_bytes(base: usize, at: usize, src: &[u8]) {
+    /// 判据：块内写字节的唯一入口——落位越出 `total` 即 panic，✗ 不得让夹具悄悄写出块外（那会把
+    ///   「栅栏」断言变成随机行为，而堆块越界写在测试里同样是未定义行为，不是「只是测不准」。
+    /// 位置：所有夹具写入的边界口径只在此处判一遍；✗ 调用点不得各自再算一遍块长。
+    unsafe fn syn_put_bytes(base: usize, total: usize, at: usize, src: &[u8]) {
+        assert!(at + src.len() <= total, "夹具写点越出缓冲区");
         std::ptr::copy_nonoverlapping(src.as_ptr(), (base + at) as *mut u8, src.len());
     }
 
     /// 判据：把 plain 结构当字节搬进块内（等价于系统写节点的形状）。
     /// 依据：`IP_ADAPTER_*` 与 `SOCKADDR_IN` 都是 `repr(C)` + Copy + 无 Drop 的纯数据，按字节搬
     ///   不涉及填充语义；地址全来自同一块 `Vec<u64>`（块首 8 对齐）。
-    unsafe fn syn_put<T>(base: usize, at: usize, value: &T) {
+    unsafe fn syn_put<T>(base: usize, total: usize, at: usize, value: &T) {
         let bytes = size_of::<T>();
         syn_put_bytes(
             base,
+            total,
             at,
             std::slice::from_raw_parts(value as *const T as *const u8, bytes),
         );
@@ -904,6 +909,8 @@ mod tests {
     ///   就是这个形状），null 指针测的是另一条腿；`odd = true` 将落位改到奇地址，用来造
     ///   「对齐腿不合格」的坏指针（真机上系统写的名字恒 2 对齐，这条腿没有自然坏样本）。
     ///   默认落位按 2 补齐 ⇒ 名字串总能过对齐腿。
+    /// ✓ 本函数的前置 assert 管的是**终止符占位**（`+2`）不出块——`syn_put_bytes` 的边界只看实际
+    ///   写入的字节，看不见没人写的终止符槽，两条判据不重叠。
     unsafe fn syn_put_wide(
         base: usize,
         cursor: &mut usize,
@@ -915,7 +922,7 @@ mod tests {
         let at = cursor.div_ceil(2) * 2 + usize::from(odd);
         assert!(at + units.len() * 2 + 2 <= total, "名字区容量不足");
         for (k, unit) in units.iter().enumerate() {
-            syn_put_bytes(base, at + k * 2, &unit.to_le_bytes());
+            syn_put_bytes(base, total, at + k * 2, &unit.to_le_bytes());
         }
         *cursor = at + units.len() * 2 + 2;
         at
@@ -955,7 +962,7 @@ mod tests {
         let (mut uni, mut sin, mut name) = (uni_at, sin_at, name_at);
         for (i, a) in adapters.iter().enumerate() {
             let id_at = name;
-            unsafe { syn_put_bytes(base, id_at, a.id.as_bytes()) };
+            unsafe { syn_put_bytes(base, total, id_at, a.id.as_bytes()) };
             name = id_at + a.id.len() + 1;
             let friendly_at =
                 unsafe { syn_put_wide(base, &mut name, total, a.friendly, a.friendly_odd) };
@@ -979,7 +986,7 @@ mod tests {
                     sin_zero: [0; 8],
                 };
                 let sa_at = sin;
-                unsafe { syn_put(base, sa_at, &sa) };
+                unsafe { syn_put(base, total, sa_at, &sa) };
                 sin = sa_at + size_of::<SOCKADDR_IN>();
                 let mut un = IP_ADAPTER_UNICAST_ADDRESS_LH::default();
                 un.Anonymous.Anonymous.Length = u.len;
@@ -994,7 +1001,7 @@ mod tests {
                 } else {
                     std::ptr::null_mut()
                 };
-                unsafe { syn_put(base, uni, &un) };
+                unsafe { syn_put(base, total, uni, &un) };
                 uni += size_of::<IP_ADAPTER_UNICAST_ADDRESS_LH>();
             }
             let mut node = IP_ADAPTER_ADDRESSES_LH::default();
@@ -1014,7 +1021,7 @@ mod tests {
             // `IfOperStatusUp == 1`；false 一档取 0（`IfOperStatusUnknown`），只要求「不等于 Up」。
             node.OperStatus = a.up as i32;
             node.Ipv4Metric = a.metric;
-            unsafe { syn_put(base, slots[i], &node) };
+            unsafe { syn_put(base, total, slots[i], &node) };
         }
         words
     }
@@ -1237,7 +1244,7 @@ mod tests {
         let base = filled.as_mut_ptr() as usize;
         unsafe {
             for off in name..total {
-                syn_put_bytes(base, off, b"A");
+                syn_put_bytes(base, total, off, b"A");
             }
         }
         assert!(
@@ -1251,9 +1258,10 @@ mod tests {
     ///   id 与显示名非空」必须由本条在真机上核一次。
     /// 可证伪：删掉 `first_private_v4` 的私网过滤 ⇒ 本机存在非私网 v4 地址即转红；删掉 `name_of`
     ///   回落 ⇒ 本机存在无名适配器时转红。⚠ 这两类坏数据在真机上**造不出来**，它们的确切证明是
-    ///   `synthetic_buffer_applies_row_filters` 与 `synthetic_buffer_falls_back_names_and_skips_bad_addresses`
-    ///   （合成缓冲区把私网 / 前缀 / 回落 / 自报长度各造一份坏数据）；本条只兜「真机跑通 + 自洽」
-    ///   与新栅栏不在真实交付形状上误杀行。
+    ///   `synthetic_buffer_applies_row_filters`（私网 / 前缀两段）、
+    ///   `synthetic_buffer_falls_back_names_and_skips_bad_addresses`（显示名三级回落与坏地址），
+    ///   自报长度与窗口两条腿在 `synthetic_buffer_fences_on_length_and_window`；本条只兜
+    ///   「真机跑通 + 自洽」与新栅栏不在真实交付形状上误杀行。
     #[test]
     fn enumerate_returns_self_consistent_rows() {
         let rows = enumerate().unwrap_or_default();
