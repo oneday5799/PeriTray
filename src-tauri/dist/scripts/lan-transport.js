@@ -98,7 +98,8 @@
       console.error("[lan] bootstrap payload unusable:", info);
       throw t("popup.lan.offline");
     }
-    // ✓ 判据：整包只经 `i18nUsePack` 落地（`<html lang>` 随它一起搬），✗ 不得在此直写 I18N。
+    // ✓ 判据：整包只经 `i18nUsePack` 落地（`<html lang>` 随它一起搬）。
+    // ✗ 不得在本文件直写 I18N 的字段——绕过它的形状自校验就是「半套落地」的唯一入口。
     // 依据：引导载荷的 `strings` 与 `get_locale_pack` 同源，两条腿落的是同一份包，`applyI18n` 幂等。
     //   先于协议与认证两条失败腿落地是安全的：`i18nUsePack` 自校验形状、不合形状返回 false 且
     //   一个字段都不改（见 i18n.js 的 `window.i18nUsePack`），旧页面拿到新协议的包最坏是回落
@@ -417,7 +418,8 @@
   //   （掉线期间的事件不会重发，缺口算术也看不见——流本来就断了）。
   //   桌面 popup 是 hide/show 复用同一份文档、本文件在两态下都会加载——无运行时早退时
   //   窗口每次开合都可能对 asset 宿主发一次引导请求并起 1→2→4→8→15s 的退避重试永动机。
-  //   守卫形态保持「注册无条件、进入即判」，✗ 不得改成整块包 if 后才注册（第二种口径）。
+  // ✓ 守卫形态必须保持「注册无条件、进入即判」。
+  // ✗ 不得改成整块包 if 后才注册——那是第二种守卫口径，与文件其余入口不同形。
   // 位置：运行时判据唯一实现点是本文件的 window.isLanRuntime。
   document.addEventListener("visibilitychange", () => {
     if (!window.isLanRuntime()) return;
