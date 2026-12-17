@@ -70,6 +70,10 @@ pub fn install(app: &AppHandle) {
 ///   而 `AppSink::commit_intent` 不受 `is_exiting` 拦（只拦 `emit`，`runtime.rs:83`）
 ///   ⇒ 不接线的这段窗口里远端写仍可改配置并排进落盘队列，而 `flush_persist` 已经跑过
 ///   ⇒ 「命令回 200 但改动永远不落盘」，正是 AGENTS 纪律 4 的反面。
+/// ⚠ 接线把这段竞态**收窄**而非闭合：`post_shutdown` 用 `try_send`（`runtime.rs:448`
+///   起，`ACTOR_QUEUE = 8`，`model.rs:199`）⇒ 队列满时投递被丢弃、只落一行日志；
+///   且队列里排在 `Shutdown` 之前的 `Apply` 仍会执行，其 `commit_intent` 若落在
+///   `flush_persist()` 之后 ⇒ 只进无人排空的落盘队列，残窗依旧，彻底闭合需真机判定。
 /// ✓ 拿不到单例就直接返回：装配未跑（安装失败）与退出竞态里的重复投递都是无后果路径，
 ///   没有第二种结局可报（`✗ 忽略 Result 要写明为什么安全` 的「无状态后果」一档）。
 /// 位置：三处退出腿里 `process::set_exiting()` 之后的唯一 LAN 动作。
