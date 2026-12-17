@@ -84,6 +84,23 @@
     return !!document.body && document.body.dataset.runtime === "lan";
   };
 
+  // ✓ 判据：引导载荷的形状摘要只出「类型 + 成员存在性」，✗ 不得带任何成员值——载荷含
+  //   `csrf_token`（`server.rs` 的 `bootstrap_payload`），整包进 devtools 控制台等于把凭据落盘。
+  // 依据：本文件其余 `console.*` 打的是异常对象 / 版本号 / 命令名 / 状态码 / 事件名，无凭据。
+  // 位置：引导失败的日志口径只在本函数，✗ 调用点不得再打印 `info` 本身。
+  function bootstrapShape(info) {
+    const usable = !!info && typeof info === "object";
+    const o = usable ? info : {};
+    return {
+      shape: Array.isArray(info) ? "array" : typeof info,
+      authenticated: typeof o.authenticated,
+      protocolVersion: typeof o.protocol_version,
+      csrfToken: typeof o.csrf_token === "string",
+      locale: typeof o.locale === "string",
+      strings: usable && typeof o.strings === "object",
+    };
+  }
+
   // ── 引导 ────────────────────────────────────────────────
   async function boot() {
     let info = null;
@@ -95,7 +112,7 @@
       throw t("popup.lan.offline");
     }
     if (!info || typeof info.authenticated !== "boolean") {
-      console.error("[lan] bootstrap payload unusable:", info);
+      console.error("[lan] bootstrap payload unusable:", bootstrapShape(info));
       throw t("popup.lan.offline");
     }
     // ✓ 判据：整包只经 `i18nUsePack` 落地（`<html lang>` 随它一起搬）。
