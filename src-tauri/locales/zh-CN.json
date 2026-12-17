@@ -125,7 +125,7 @@
   "settings.lan.copied": "已复制",
   "settings.lan.clients": "已连接设备：{count}",
   "settings.lan.retry": "重试",
-  "settings.lan.failed": "局域网控制未能开启：{detail}",
+  "settings.lan.failed": "局域网控制设置未能生效：{detail}",
   "settings.lan.security.http": "页面走 HTTP 明文，仅适合可信局域网，请勿转发到公网",
   "settings.lan.firewall.hint": "若其他设备打不开页面，请在 Windows 防火墙为 PeriTray 放行专用网络入站",
   "settings.device.wireless-only.title": "只显示无线设备",

@@ -49,12 +49,23 @@ function lanPhaseLabel(phase) {
   return t("settings.lan.status.stopped");
 }
 
+/// 判据：状态事件的 handler 收到的是 Tauri 的 `{ event, id, payload }` 包装
+///   （`common.js::onTauriEvent` 把 handler 原样交给 `ev.listen`），解包只在本函数做一次。
+/// 依据：命令返回值那条腿没有包装 ⇒ 无 `payload` 字段时原样回落，✗ 调用点不得各写一份取法。
+function lanEventPayload(e) {
+  if (e && typeof e === "object" && "payload" in e) return e.payload;
+  return e;
+}
+
 /// 判据：本函数是这张卡片的**唯一**渲染入口——命令返回值与 `lan-control-status-changed`
 ///   的载荷都喂给它；✗ 其它代码不得再改卡片里的节点（两处渲染必然显示两种状态）。
 /// 依据：跨代残留按 `generation` 判弃（后端每次成功启停自增，见 `model.rs::LanStatus`），
 ///   同代的 starting → running 推进仍要放行 ⇒ 比较用「小于即丢」，✗ 不得用「不等于」。
 function applyLanStatus(s) {
-  if (!s || typeof s !== "object") return;
+  // ✓ 形态闸：只接受 `LanStatus`（`phase` 是后端枚举序列化出的字符串，恒在）。
+  // 依据：两条腿都汇到这里，命令返回值的形态由 `commands.rs` 保证、事件载荷的形态由发送点保证，
+  //   闸挡的是「以后有人拿别的载荷调它」——包装对象进 `lanStatus` 会让写入腿全线拒绝生效。
+  if (!s || typeof s !== "object" || typeof s.phase !== "string") return;
   if (lanStatus && typeof s.generation === "number" && s.generation < lanStatus.generation) return;
   lanStatus = s;
 
@@ -127,10 +138,35 @@ function lanRenderAccess() {
 /// 判据：三字段整份回发——`LanControlOptions` 带 `deny_unknown_fields` 且字段无默认值，
 ///   漏一个即反序列化失败；未改的字段一律取 `desired` 里的后端真值。
 /// 位置：端口下界的唯一校验点在 `commands.rs::set_lan_control_options`，✗ 前端不得自成一档。
+///   唯一的出网点也是本函数：写腿一律经 `lanQueueWrite`，✗ 不得绕过它直调 `invoke`（绕过即插队）。
 async function lanCommit(options) {
   const next = await invoke("set_lan_control_options", { options: options });
   applyLanStatus(next);
   return next;
+}
+
+/// 判据：三笔写串在同一条链上按序出网——并发写各带各的调用时刻快照，后返回者赢，
+///   用户刚改的那枚会被前一笔的旧值静默改回。
+/// 依据：本腿自己改的那一枚在调用时刻捕获、其余两枚在**真正发请求的那一刻**现取——
+///   链上等待期间前一笔已改掉它，出网时读到的才是新值；反之本腿的意图若出网才读，
+///   等待期间用户又动过一次就会重发已被顶替的意图。禁用控件挡不住：`blur` / Enter /
+///   重试按钮仍能发请求，且用户看到的是「按了没反应」。
+/// 位置：链只在本函数内拼接，失败用 `then(null, …)` 吃掉以保证不断链（断链后无人再排队）。
+let lanWriteChain = Promise.resolve();
+
+function lanQueueWrite(own) {
+  const captured = (lanStatus && lanStatus.desired) || {};
+  const send = () => {
+    const live = (lanStatus && lanStatus.desired) || captured;
+    return lanCommit({
+      enabled: own.enabled !== undefined ? own.enabled : live.enabled,
+      port: own.port !== undefined ? own.port : live.port,
+      interface_id: own.interface_id !== undefined ? own.interface_id : live.interface_id,
+    });
+  };
+  const task = lanWriteChain.then(send);
+  lanWriteChain = task.then(null, () => {});
+  return task;
 }
 
 /// 判据：开关失败必须把复选框**改回去**并给出原因——`bindToggle` 是「先落盘再 onChange、
@@ -144,11 +180,7 @@ async function onLanToggleChange(input) {
   if (!desired) { input.checked = !wanted; return; }
   input.disabled = true;
   try {
-    await lanCommit({
-      enabled: wanted,
-      port: desired.port,
-      interface_id: desired.interface_id,
-    });
+    await lanQueueWrite({ enabled: wanted });
   } catch (e) {
     input.checked = !wanted;
     showToast(tf("settings.lan.failed", { detail: lanErrDetail(e) }), null, true);
@@ -173,11 +205,7 @@ async function lanCommitPort(input) {
   if (!known) { input.value = previous; return; }
   input.value = previous;
   try {
-    await lanCommit({
-      enabled: known.enabled,
-      port: Number(value),
-      interface_id: known.interface_id,
-    });
+    await lanQueueWrite({ port: Number(value) });
   } catch (e) {
     showToast(lanErrDetail(e), null, true);
   }
@@ -189,11 +217,7 @@ async function lanCommitInterface(value) {
   const known = lanStatus && lanStatus.desired;
   if (!known) return;
   try {
-    await lanCommit({
-      enabled: known.enabled,
-      port: known.port,
-      interface_id: value,
-    });
+    await lanQueueWrite({ interface_id: value });
   } catch (e) {
     showToast(lanErrDetail(e), null, true);
     throw e;
@@ -264,11 +288,8 @@ function initLanTab() {
       const known = lanStatus && lanStatus.desired;
       if (!known) return;
       retry.disabled = true;
-      lanCommit({
-        enabled: known.enabled,
-        port: known.port,
-        interface_id: known.interface_id,
-      }).catch((e) => showToast(lanErrDetail(e), null, true))
+      lanQueueWrite({})
+        .catch((e) => showToast(lanErrDetail(e), null, true))
         .finally(() => { retry.disabled = false; });
     });
   }
@@ -289,7 +310,7 @@ function initLanTab() {
   }
 
   // 状态事件只在本机设置页订阅：协议 §9 的转发清单不含它（判据见 runtime.rs::STATUS_EVENT）。
-  onTauriEvent("lan-control-status-changed", applyLanStatus);
+  onTauriEvent("lan-control-status-changed", (event) => applyLanStatus(lanEventPayload(event)));
   refreshLanStatus().then(lanLoadInterfaces);
 }
 

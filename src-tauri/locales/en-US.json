@@ -125,7 +125,7 @@
   "settings.lan.copied": "Copied",
   "settings.lan.clients": "Connected devices: {count}",
   "settings.lan.retry": "Retry",
-  "settings.lan.failed": "LAN control could not start: {detail}",
+  "settings.lan.failed": "LAN control settings did not take effect: {detail}",
   "settings.lan.security.http": "This page uses plain HTTP; keep it on a trusted network and never forward it to the internet",
   "settings.lan.firewall.hint": "If other devices cannot load the page, allow inbound traffic for PeriTray on private networks in Windows Defender Firewall",
   "settings.device.wireless-only.title": "Show wireless devices only",

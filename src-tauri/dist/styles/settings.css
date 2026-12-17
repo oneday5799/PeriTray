@@ -740,6 +740,16 @@ html[data-theme="dark"] .win-infobar.win-infobar-error {
   flex-wrap: wrap;
 }
 
+/* ✓ 靠 `hidden` 开关的块只要写了作者级 `display`，就必须同批补一条 `[hidden]` 兜底规则。
+   依据：作者正常声明在层叠中恒胜过 UA 的 `[hidden] { display: none }`（层叠起源优先级，
+   与特异度无关），漏一条那块就常显。
+   位置：本页先例见 `.win-infobar.win-infobar-card[hidden]`；显隐开关仍是 JS 的 `el.hidden`。 */
+.lan-details[hidden],
+.lan-error-line[hidden],
+.lan-run[hidden] {
+  display: none;
+}
+
 .lan-details {
   flex: 0 0 100%;
   display: flex;
