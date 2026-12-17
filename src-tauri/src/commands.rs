@@ -3,6 +3,7 @@ use crate::device;
 use crate::process;
 use crate::standard_log;
 use crate::wmi_query::query_devices;
+use std::sync::OnceLock;
 use tauri::{Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
@@ -300,23 +301,42 @@ pub struct LocalePack {
 
 /// 前端取当前语言包：语言码 + 包内容（前端据此判漂移）。
 ///
-/// ✓ 同步命令允许：`raw_pack` 是编译期内嵌的静态串，本命令只做一次 `from_str`
-///   解析，纯内存读（口径见本文件头部的命令线程模型注释）。
+/// ✓ 同步命令允许：`raw_pack` 是编译期内嵌的静态串，本命令只做一次 `parsed_pack` 取表
+///   （每语言至多一次 `from_str`），纯内存读（口径见本文件头部的命令线程模型注释）。
 #[tauri::command]
 pub fn get_locale_pack() -> LocalePack {
     let locale = crate::i18n::current();
-    // ✗ 解析失败不得静默退 Null：包是编译期内嵌的，走到这里只剩「发布件损坏」
-    //   一条路径，先落一条日志再退，否则前端整屏 key 而日志无痕。
-    let strings = match serde_json::from_str(crate::i18n::raw_pack(locale)) {
-        Ok(v) => v,
-        Err(e) => {
-            crate::standard_log!("[i18n] get_locale_pack 包解析失败，退回 Null：{}", e);
-            serde_json::Value::Null
-        }
-    };
     LocalePack {
         locale: locale.as_str().to_string(),
-        strings,
+        strings: parsed_pack(locale).clone(),
+    }
+}
+
+/// 整包解析缓存：每枚语言至多一次 `from_str`，槽位按语言分持。
+/// ✓ 缓存键必须是 `Locale` 本身、不是调用次序：切语言后取到的必须是新语言的包
+///   （`pack_cache_is_per_locale_not_call_ordered` 钉这一点）。
+/// 依据：包原文是 `include_str!` 静态串、运行期不变 ⇒ OnceLock 一次填充恒等于原文；
+///   解析点留在命令侧的口径见 `i18n::raw_pack` 头注释，✗ `lan_control` 侧不得另存第二份。
+/// ⚠ 坏包形态与 `i18n::load` 同口径：先落一条日志再缓存 Null——现状本就是每次重解析
+///   每次 Null，缓存把重复日志收敛成一条，失败面没有扩大。
+fn parsed_pack(locale: crate::i18n::Locale) -> &'static serde_json::Value {
+    static ZH: OnceLock<serde_json::Value> = OnceLock::new();
+    static EN: OnceLock<serde_json::Value> = OnceLock::new();
+    match locale {
+        crate::i18n::Locale::ZhCn => ZH.get_or_init(|| parse_whole_pack(locale)),
+        crate::i18n::Locale::EnUs => EN.get_or_init(|| parse_whole_pack(locale)),
+    }
+}
+
+fn parse_whole_pack(locale: crate::i18n::Locale) -> serde_json::Value {
+    match serde_json::from_str(crate::i18n::raw_pack(locale)) {
+        Ok(v) => v,
+        // ✗ 解析失败不得静默退 Null：包是编译期内嵌的，走到这里只剩「发布件损坏」
+        //   一条路径，先落一条日志再退，否则前端整屏 key 而日志无痕。
+        Err(e) => {
+            standard_log!("[i18n] get_locale_pack 包解析失败，退回 Null：{}", e);
+            serde_json::Value::Null
+        }
     }
 }
 
@@ -1466,11 +1486,43 @@ pub fn check_material_support(material: String) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        devices_for_taskbar_with, is_allowed_open_url, pinned_taskbar_entry,
-        resolve_pin_key_by_name, rollback_device_shortcut, try_toggle_pinned_taskbar_device,
-        try_toggle_tray_device, PINNED_TASKBAR_LIMIT, TRAY_DEVICE_LIMIT,
+        devices_for_taskbar_with, get_locale_pack, is_allowed_open_url, parsed_pack,
+        pinned_taskbar_entry, resolve_pin_key_by_name, rollback_device_shortcut,
+        try_toggle_pinned_taskbar_device, try_toggle_tray_device, PINNED_TASKBAR_LIMIT,
+        TRAY_DEVICE_LIMIT,
     };
     use crate::config::{matches_pinned_taskbar, Config, DeviceShortcut, PinnedDevice};
+    use crate::i18n::{self, Locale};
+
+    /// 判据：整包解析缓存按语言分持、不按调用次序——两语言槽必须各是各的（共槽 = 切语言后
+    ///   仍取旧语言的包），且 `get_locale_pack` 跟随 `current()`（测试期无人改 `CURRENT`，
+    ///   编译期默认 en-US）。
+    /// 依据：本仓测试纪律禁止为测试改写 `CURRENT` 全局（`i18n::t_in` 头判据：并行用例会
+    ///   互翻语言），故「切换即时生效」拆成两个机械点合盖：「槽位按 `Locale` 分持」+
+    ///   「选择器每次现读」；`set` 本身是 `AtomicU8::store`，归 `i18n` 结构评审兜。
+    /// 可证伪：把 `parsed_pack` 两槽合成一枚（后取的语言返回先填的缓存）⇒ `assert_ne!`
+    ///   转红；把 `get_locale_pack` 的语言参数写死 zh-CN ⇒ 两条字面期望断言转红。
+    #[test]
+    fn pack_cache_is_per_locale_not_call_ordered() {
+        let zh = parsed_pack(Locale::ZhCn);
+        let en = parsed_pack(Locale::EnUs);
+        // 身份键选 `app.name`：两包该键取值不同（双包对账表核实）。
+        assert!(zh.get("app.name").is_some() && en.get("app.name").is_some());
+        assert_ne!(
+            zh.get("app.name"),
+            en.get("app.name"),
+            "两枚语言槽共用了同一份解析结果"
+        );
+        let raw_zh: serde_json::Value =
+            serde_json::from_str(i18n::raw_pack(Locale::ZhCn)).expect("内嵌包必须是合法 JSON");
+        assert_eq!(zh, &raw_zh, "缓存内容必须等于包原文");
+        let got = get_locale_pack();
+        assert_eq!(
+            got.locale, "en-US",
+            "选择器必须跟随 current()（编译期默认 en-US）"
+        );
+        assert_eq!(&got.strings, en);
+    }
 
     /// 可证伪：聚合的保留规则滤掉了手机（无电量、无输出端点、未钉住），
     /// 回落到原始设备列表必须能解析出身份键。删掉 `resolve_pin_key_by_name`

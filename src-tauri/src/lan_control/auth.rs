@@ -13,7 +13,7 @@
 //!
 //! ✓ 死代码豁免逐条挂（口径同 `model` 文件头）：只挂**本文件内也没有消费点**的项——它们的
 //!   真实消费者是尚未接线的 HTTP 端点层与运行期启停层。
-//!   位置：回收条件 = 端点/启停接线后逐条摘除豁免，✗ 不得改成整文件豁免。
+//!   位置：回收线 = 运行期起线后逐条回收，✗ 不得改成整文件豁免。
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -333,6 +333,9 @@ impl AuthManager {
         }
         let Some(want) = self.access_code.as_deref() else {
             // 随机源不可用：既不建会话也不计失败（这不是口令错误，计进去会把用户锁在门外）。
+            // ✓ 刻意落 `busy`（状态码映射后是 429「暂时不可用、可重试」）：✗ 不得落 401——
+            //   那一档的契约语义是「访问码不对」，前端据此烧进失败预算并清本地凭证，
+            //   把服务端随机源故障报成用户错。`mint_pair` 失败支同一归属。
             return Err(LanError::new("busy"));
         };
         if !constant_time_eq(code.as_bytes(), want.as_bytes()) {

@@ -28,7 +28,7 @@ use axum::routing::{get, post};
 use axum::Extension;
 use axum::Router;
 use serde::{Deserialize, Serialize};
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, SetOnce};
 
 use crate::commands::get_locale_pack;
 use crate::lan_control::assets::{self, ASSETS, POPUP_PATH};
@@ -124,6 +124,11 @@ fn is_safe(method: &Method) -> bool {
 ///   （恒 1 枚，等价于「单 worker 顺序执行」而不必起需要关停序列的后台任务）。
 /// 位置：数值唯一来源是 `Limits::{MAX_INFLIGHT_READS, MAX_WRITE_QUEUE}`，本结构只搬运。
 /// ✗ 不得为串行另起后台任务或新线程：关停口径归运行期启停层，这里起 = 留孤儿任务。
+/// 判据：额度令牌形状唯一在此：新增额度只准加在本结构的 `Semaphore` 枚上、数值从
+///   `model::Limits` 搬运（协议 §5 的额度数值不散落第二处）。
+/// ⚠ `fresh_slot` 不是第四枚令牌：它不占额度、不参与 429 判定，是「同飞共享」的登记槽；
+///   持锁区只做纯内存操作（登记 / 摘除一个 `Arc`），跨 `await` 持有的是 lead 的令牌与
+///   `FreshGuard`，✗ 互斥守卫任何时刻不跨 `await` 存活（口径见 `run_admitted` 上方注释）。
 pub struct Admission {
     /// 读命令在途额度。
     pub read: Arc<Semaphore>,
@@ -131,10 +136,14 @@ pub struct Admission {
     pub write_queue: Arc<Semaphore>,
     /// 写命令串行令牌。
     pub write_lane: Arc<Semaphore>,
+    /// `get_devices_fresh` 的在途航班槽（合流判据与释放路径全在 `run_fresh` / `FreshGuard`）。
+    /// ✓ 非认证状态：与 `auth` 的互斥区零嵌套（取槽锁时认证守卫必已释放），不进锁序图；
+    ///   ✗ 不得把任何认证判定搬进这把锁。
+    fresh_slot: Arc<Mutex<Option<Arc<FreshFlight>>>>,
 }
 
 impl Admission {
-    /// 按 `Limits` 建三枚额度。
+    /// 按 `Limits` 建三枚额度与一枚合流槽。
     /// 位置：额度形状的构造点唯一在此，✗ 别处（含运行期启停层）不得再 `Semaphore::new` 一份。
     /// ⚠ 本函数在**非测试**编译图里暂无消费点：装配 `AppState` 的位置在运行期启停层，与
     ///   `router` 同批接线（本文件不起服务）。✗ 不得因此改成整块或整文件豁免。
@@ -144,15 +153,58 @@ impl Admission {
             read: Arc::new(Semaphore::new(Limits::MAX_INFLIGHT_READS)),
             write_queue: Arc::new(Semaphore::new(Limits::MAX_WRITE_QUEUE)),
             write_lane: Arc::new(Semaphore::new(1)),
+            fresh_slot: Arc::new(Mutex::new(None)),
+        }
+    }
+}
+
+/// `get_devices_fresh` 的在途航班：一条执行 + 一个终值槽。
+/// ✓ 字段只有一枚 `SetOnce`：终值「恰好写一次」正是它的语义（已写再写返回 Err，不覆盖），
+///   等待者经 `wait()` 挂到同一次写。
+/// 依据：tokio 1.53.1 的 `sync::OnceCell` 没有 `wait()`（set/get/filled 三件），拿不到
+///   「等第一次初始化」这一形态；`SetOnce` 的 `wait` 在 set_once.rs:339。
+struct FreshFlight {
+    done: SetOnce<Result<serde_json::Value, LanError>>,
+}
+
+/// 只在读通道走在途合并的那一枚命令。
+/// ✓ 合并范围到这一枚为止：新增第二枚必须同批改 `run_fresh` 的入参口径并复核
+///   「无参数 ⇒ 结果与调用方无关」那条依据，✗ 不得顺手做成通用合并框架。
+const FRESH_COMMAND: &str = "get_devices_fresh";
+
+/// 航班槽的 RAII 回收器：lead 的 future 无论怎么结束——正常返回、错误返回、被外层
+///   期限丢弃——都必须「补写终值 + 清槽」。
+/// 依据：tokio 的 `timeout` 丢弃 future 时**同步**运行其 `Drop`（futures 取消语义），
+///   而被丢弃的 lead 再没有机会执行函数体里的 `set` ⇒ 不靠 Drop 兜底，等待者就悬在
+///   一个永不填充的槽上（它们各自的外层期限只兜「悬死」，兜不出可共享的失败值）。
+/// ✓ 补写的终值是 429 `busy`（可重试）而非代 lead 编造成功：等待者的期限各自独立，
+///   「在途没了」对它们就是 busy 一档的既有语义（§5 的额度满同码）。
+/// ✓ 清槽前按指针比对：只清自己那一代，✗ 误清别机已登记的新槽会把两次执行并成一路。
+struct FreshGuard {
+    flight: Arc<FreshFlight>,
+    slot: Arc<Mutex<Option<Arc<FreshFlight>>>>,
+}
+
+impl Drop for FreshGuard {
+    fn drop(&mut self) {
+        let _ = self.flight.done.set(Err(LanError::new("busy")));
+        let mut slot = lock_unpoisoned(&self.slot);
+        if slot
+            .as_ref()
+            .is_some_and(|cur| Arc::ptr_eq(cur, &self.flight))
+        {
+            *slot = None;
         }
     }
 }
 
 /// 一份运行中的服务共享的状态。
-/// ✓ 互斥锁只有一把（`auth` 外面这层 `Mutex`）：新增字段不得自带第二把锁，也不得把 `auth`
-///   换成别的同步原语——认证判定与失败预算必须落在同一个互斥区里才原子。
+/// ✓ **认证**互斥锁只有一把（`auth` 外面这层 `Mutex`）：新增**认证相关**字段不得自带锁，
+///   也不得把 `auth` 换成别的同步原语——认证判定与失败预算必须落在同一个互斥区里才原子。
 /// 依据：`AuthManager::try_login` 要 `&mut self`，而中间件与端点各持一份克隆 ⇒
 ///   `Arc<Mutex<_>>` 是最小充分形态。
+/// ⚠ 本判据只管认证：非认证的单飞登记槽（`Admission::fresh_slot`）在口径内合法，
+///   前提写在那里的字段注释——持锁区纯内存、与 `auth` 零嵌套、不跨 `await` 持守卫。
 /// ✓ `admission` 的三枚是信号量、不是锁，因此不进锁序图；但它换到令牌后要跑命令
 ///   （命令里取 `CONFIG` 锁）⇒ ✗ 不得持 `auth` 守卫等令牌，取令牌必须在守卫释放之后，
 ///   否则「锁 → 令牌 → 锁」在同一条链上成环。
@@ -338,7 +390,8 @@ async fn session_login(
 ///   （401 那一档），`verify` 判「CSRF 配不配对」（403 那一档），两枚都在认证层。
 /// 依据：§7 把本路径标为「会话+CSRF」，而它在门里属公开档（`public_path`）⇒ 会话存在性在
 ///   这条链上**只在此处**判，不与门的会话腿重复（对照 `gate` 的 `SESSION_APIS` 分岔）。
-/// ⚠ §7 还要求「关闭该会话的 SSE」——事件流接线时随路由同批补上，本任务无事件总线消费点。
+/// ⚠ §7 还要求「关闭该会话的 SSE」：事件流未接线 ⇒ 撤销不含关 SSE，关闭动作必须随
+///   事件流路由同批落地（✗ 不得让撤销只停在本端点的会话腿）。
 async fn session_logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let token = cookie_value(&headers, SESSION_COOKIE).unwrap_or_default();
     let (paired, live) = {
@@ -353,6 +406,9 @@ async fn session_logout(State(state): State<AppState>, headers: HeaderMap) -> Re
         return deny(StatusCode::UNAUTHORIZED);
     }
     if !paired {
+        // ✓ 403 刻意走裸 `deny`、不带 `{request_id, ok, error}` 契约体：状态值与
+        //   `lan_status(forbidden)` 相同，而本端点没有 request_id 可配（§7 的配对体只在
+        //   命令通道出现），前端按状态码即可分流。
         return deny(StatusCode::FORBIDDEN);
     }
     // ✓ 先撤销、后发删除 Cookie：反过来的中间态是一条谁也带不回来的活会话（白占 §5 的 16 个名额）。
@@ -437,6 +493,16 @@ async fn command(
 ///   变成「8 + 无界等待」，而读命令本就可重试 ⇒ 满了立刻 429 `busy`。
 /// ✓ 写通道两道、顺序固定：先占 `MAX_WRITE_QUEUE` 名额（满即 429 `queue-full`，§5「队列 64 项
 ///   …满时 429」），再等 `write_lane` 的串行令牌；颠倒会让排不上队的请求先咬住串行令牌。
+/// ✓ 写通道定序的承诺边界：「同时最多一条写在跑」+「按登记到 `write_lane` 的次序放行」；
+///   ✗ 不承诺按 HTTP 到达序——两枚写请求在取令牌前各自要过读体 / 反序列化，耗时不同即
+///   可能换序；本层不为此再养一个「全局序号登记」的排队形状。
+/// 依据：`tokio::sync::Semaphore` 是公平信号量，令牌按请求次序发放
+///   （tokio-1.53.1/src/sync/semaphore.rs:20「permits are given out in the order they
+///   were requested」）；串行令牌恒 1 枚，等待队列上界即 `Limits::MAX_WRITE_QUEUE` = 64，
+///   满员立刻 429 而非无界静默排队。
+/// ✓ 跨客户端 / 跨浏览器的写序不由本层负责：协议 §9 的前端节流（同一目标一个在途值 +
+///   一个最后待发送值）与本条「后端串行」共同兜住「旧音量不得在新值之后落库」；
+///   运行期起线后若改由执行层 actor 串行，本处随批迁移。
 /// 依据：跨 `await` 持有的是额度令牌而非互斥守卫，不触 AGENTS「持锁区只做纯内存操作」那条对
 ///   `Mutex` 的约束（口径见 `Admission` 头注释）；令牌绑定的变量名带下划线前缀是「只持有、
 ///   不读值」的写法，✗ 不得简写成裸 `_`（那会在同一条语句里立刻归还，额度形同不存在）。
@@ -457,6 +523,10 @@ async fn run_admitted(
             .clone()
             .try_acquire_owned()
             .map_err(|_| LanError::new("busy"))?;
+        if name == FRESH_COMMAND {
+            // 单枚命令走同飞合流，额度令牌照拿（判据与槽释放路径见 `run_fresh`）。
+            return run_fresh(state, args).await;
+        }
         return dispatch::execute(&state.executor, name, args).await;
     }
     let _queued = state
@@ -473,6 +543,48 @@ async fn run_admitted(
         .await
         .map_err(|_| LanError::new("shutting-down"))?;
     dispatch::execute(&state.executor, name, args).await
+}
+
+/// 判据：`get_devices_fresh` 的在途合流唯一实现点——同时只一条执行在跑，后进者挂到
+///   同一航班**共享同一个结局**（成功与失败都共享，✗ 首枚失败后各等待者再各打一次链路）。
+/// 依据：该命令无参数（`dispatch::parse_command` 对它只收 `EmptyArgs`）⇒ 结果与调用方
+///   无关，共享无损；合流落在**通道层**而 ✗ 不在执行层加缓存：`dispatch::execute` 的
+///   「每调用一次起一次真实任务」唯一入口判据因此原样成立。
+/// ✓ 是在途槽、不是缓存：执行一结束（成功 / 失败 / 被外层期限丢弃）`FreshGuard::drop`
+///   即释放槽，下一个请求必然重新跑真链路。
+/// ✓ 等待者同样占一格读额度：这正是「在途 ≤ 8」在额度层的体现，合流只省链路上的重复
+///   枚举，✗ 不得为等待者跳过额度另开门。
+/// 位置：登记与摘除只在 `Admission::fresh_slot`；持锁区只搬运 `Arc`（纯内存），
+///   ✗ 不得持槽锁跨 `await`，也不得与 `auth` 守卫嵌套（取槽时认证判定已返回）。
+async fn run_fresh(
+    state: &AppState,
+    args: &serde_json::Value,
+) -> Result<serde_json::Value, LanError> {
+    let (flight, is_lead) = {
+        let mut slot = lock_unpoisoned(&state.admission.fresh_slot);
+        match slot.as_ref() {
+            Some(cur) => (cur.clone(), false),
+            None => {
+                let fresh = Arc::new(FreshFlight {
+                    done: SetOnce::new(),
+                });
+                *slot = Some(fresh.clone());
+                (fresh, true)
+            }
+        }
+    };
+    if !is_lead {
+        return flight.done.wait().await.clone();
+    }
+    // lead 从登记成功的一瞬起由守卫兜底：`timeout` 丢弃本 future 时 Drop 同步执行，
+    // 槽与终值都不会停在「半路死掉」的状态。
+    let _guard = FreshGuard {
+        flight: flight.clone(),
+        slot: state.admission.fresh_slot.clone(),
+    };
+    let outcome = dispatch::execute(&state.executor, FRESH_COMMAND, args).await;
+    let _ = flight.done.set(outcome.clone());
+    outcome
 }
 
 /// 判据：`request_id` = 1..=64 个 ASCII 字母数字 / `_` / `-`（§7 原文）。
@@ -1461,7 +1573,8 @@ mod tests {
     }
 
     /// 从 Cookie 取该会话的 CSRF——走 bootstrap 端点（协议给页面的唯一取径）。
-    /// ✗ 不得绕过 HTTP 直接从认证层拿：那正好跳过本任务接线的那枚 `auth::csrf_for`。
+    /// ✗ 不得绕过 HTTP 直接从认证层拿：绕过即跳过「带活 Cookie 的页面重载」这一唯一让
+    ///   `auth::csrf_for` 上场的生产路径（出口口径见那枚函数的注释）。
     async fn csrf_of(state: &AppState, cookie: &str) -> String {
         let mut r = req(BOOTSTRAP_PATH, "GET", "192.168.1.42", Body::empty());
         r.headers_mut()
@@ -1547,6 +1660,38 @@ mod tests {
         format!(
             r#"{{"request_id":"{id}","command":"set_default_device","args":{{"deviceId":"x"}}}}"#
         )
+    }
+
+    /// `test_state` 的执行器换门控档，返回（状态, 访问码, 调用记录句柄, 闸门）四元组。
+    /// 位置：闸门初始 0 枚令牌——lead 记录名字后停在闸口，`add_permits` 放行、`close` 折败。
+    async fn state_with_gated() -> (AppState, String, Arc<Mutex<Vec<String>>>, Arc<Semaphore>) {
+        let (executor, calls, gate) = Executor::gated();
+        let mut state = test_state().await;
+        state.executor = executor;
+        let code = lock_unpoisoned(&state.auth).access_code();
+        (state, code, calls, gate)
+    }
+
+    /// 命中合流的读命令载荷（`get_devices_fresh` 属读通道、无参数）。
+    fn fresh_payload(id: &str) -> String {
+        format!(r#"{{"request_id":"{id}","command":"get_devices_fresh","args":{{}}}}"#)
+    }
+
+    /// 自旋让出，直到「k 格读额度被占 + 槽已登记 + 执行记录 ≥ 1 条」或重试预算用尽。
+    /// 依据：从换到读令牌到挂进闸口/终值槽之间没有任何可挂起的 `await`（oneshot 的体
+    ///   读取一次 poll 即就绪）⇒ 观测成立时全部请求必已停在闸口或终值槽上，✗ 不能只凭
+    ///   「spawn 过」断定它们进窗了；未进窗时不等待，由调用点断言先红（红在「没跑到」，
+    ///   不会把「等到了」混进后面的共享断言里）。
+    async fn wait_fresh_window(state: &AppState, calls: &Mutex<Vec<String>>, inflight: usize) {
+        for _ in 0..64 {
+            if state.admission.read.available_permits() == Limits::MAX_INFLIGHT_READS - inflight
+                && lock_unpoisoned(&state.admission.fresh_slot).is_some()
+                && !calls.lock().unwrap().is_empty()
+            {
+                return;
+            }
+            yield_now().await;
+        }
     }
 
     /// 判据：未登录的 bootstrap 只给语言与「未认证」，✗ 不给设备/配置/会话数/访问码，也不给
@@ -1685,9 +1830,32 @@ mod tests {
         assert_eq!(body["ok"], true);
     }
 
-    /// 判据：退出登录撤销会话（后续命令 401）并清 Cookie。
-    /// 可证伪：删掉 `session_logout` 的 `revoke` ⇒ 最后一条断言转红（命令仍 200）；把删除值
-    ///   写成 `Max-Age=28800` ⇒ 第三条转红；去掉 CSRF 那一判 ⇒ 第二条转红（无 CSRF 也 204）。
+    /// 组装一条 `DELETE /api/v1/session`：门要求 Origin + 指纹头两枚（`DELETE` 免
+    /// `Content-Type`，判据见 `write_ok`），Cookie 与 CSRF 各自可缺——§7 给本端点定的
+    /// 三档出口（401 / 403 / 204）要分开构造。
+    fn delete_session(cookie: &str, csrf: Option<&str>) -> Request<Body> {
+        let mut r = req(SESSION_PATH, "DELETE", "192.168.1.42", Body::empty());
+        {
+            let h = r.headers_mut();
+            h.insert(header::ORIGIN, "http://192.168.1.10:17890".parse().unwrap());
+            h.insert(REQUEST_HEADER, REQUEST_HEADER_VALUE.parse().unwrap());
+            h.insert(header::COOKIE, cookie.parse().unwrap());
+            if let Some(csrf) = csrf {
+                h.insert(CSRF_HEADER, csrf.parse().unwrap());
+            }
+        }
+        r
+    }
+
+    /// 判据：退出登录撤销会话（后续命令 401）并清 Cookie；缺配对头不得撤销。
+    /// 依据：§7 给本端点定「会话+CSRF」双判 —— 401（无会话/过期）、403（缺配对）、
+    ///   204（双判通过）三档出口各要独立断言，少一档对应那一判就无机械防线；
+    ///   「会话未被撤销」用随后一条**配对齐全**的命令仍 200 来判——没有这一腿，
+    ///   403 支与「撤销后拒绝」塌成同一档，红了也分不清撤销与否。
+    /// 可证伪（三档各钉一判，注入实测）：删 `if !paired { deny(FORBIDDEN) }` ⇒ 缺头档
+    ///   转红（落 204）且其后的「200 未撤销」断言连带转红；删 `if !live { deny(UNAUTHORIZED) }`
+    ///   ⇒ 陌生 token 档转红（401 变 403，两判次序在此显式钉住）；删 `revoke` ⇒ 末条
+    ///   断言转红（退出后命令仍 200）；删除值写成非零 `Max-Age` ⇒ Cookie 断言转红。
     #[tokio::test]
     async fn logout_revokes_the_session() {
         let (state, code) = state_with_code().await;
@@ -1702,15 +1870,38 @@ mod tests {
             "登录后命令必须先能跑通，否则后面的 401 是假绿"
         );
 
-        let mut r = req(SESSION_PATH, "DELETE", "192.168.1.42", Body::empty());
-        {
-            let h = r.headers_mut();
-            h.insert(header::ORIGIN, "http://192.168.1.10:17890".parse().unwrap());
-            h.insert(REQUEST_HEADER, REQUEST_HEADER_VALUE.parse().unwrap());
-            h.insert(header::COOKIE, cookie.parse().unwrap());
-            h.insert(CSRF_HEADER, csrf.parse().unwrap());
-        }
-        let out = router(state.clone()).oneshot(r).await.unwrap();
+        // 活 Cookie、缺 CSRF 头 ⇒ 403，且会话必须原样保留。
+        let unsigned = router(state.clone())
+            .oneshot(delete_session(&cookie, None))
+            .await
+            .unwrap();
+        assert_eq!(unsigned.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            post_command(&state, Some(&cookie), Some(&csrf), &body)
+                .await
+                .status(),
+            StatusCode::OK,
+            "被 403 挡下的退出不得撤销会话"
+        );
+        // CSRF 值不配对与缺席同档（`verify` 的比对腿在这里显式生效）。
+        let mismatched = router(state.clone())
+            .oneshot(delete_session(&cookie, Some("not-this-session-csrf")))
+            .await
+            .unwrap();
+        assert_eq!(mismatched.status(), StatusCode::FORBIDDEN);
+        // 判序钉死：`live` 在 `paired` 之前——陌生 token 即便带着真 CSRF 也落 401，✗ 不得 403。
+        let bogus = format!("{SESSION_COOKIE}=not-a-minted-token");
+        let unknown = router(state.clone())
+            .oneshot(delete_session(&bogus, Some(&csrf)))
+            .await
+            .unwrap();
+        assert_eq!(unknown.status(), StatusCode::UNAUTHORIZED);
+
+        // 双判齐全 ⇒ 204 + 删除 Cookie。
+        let out = router(state.clone())
+            .oneshot(delete_session(&cookie, Some(&csrf)))
+            .await
+            .unwrap();
         assert_eq!(out.status(), StatusCode::NO_CONTENT);
         let cleared = out.headers()[header::SET_COOKIE]
             .to_str()
@@ -1973,6 +2164,211 @@ mod tests {
             Limits::MAX_WRITE_QUEUE
         );
         drop(lane);
+    }
+
+    /// 判据：合流窗口内四条 `get_devices_fresh` 只起**一条**执行，四条响应全部 200 且
+    ///   共享同一结果；执行结束槽即释放，下一条请求重新落到执行器（在途槽 ≠ 缓存）。
+    /// 依据：`run_fresh` 的首询登记 lead、后询挂终值槽；闸门的令牌在 lead 执行体归还后
+    ///   回到闸门 ⇒ 窗口外的请求走新航班。
+    /// 可证伪：删掉读支的 `run_fresh` 分岔 ⇒ 第二条断言转红（执行 4 条）且末条转红；
+    ///   把 `FreshGuard` 的清槽改成「不清（缓存形态）」⇒ 末条转红（窗口后不再执行）。
+    #[tokio::test]
+    async fn one_inflight_fresh_run_is_shared_by_the_window() {
+        let (state, code, calls, gate) = state_with_gated().await;
+        let cookie = login_cookie(&state, &code).await;
+        let csrf = csrf_of(&state, &cookie).await;
+        let app = router(state.clone());
+        let mut handles = Vec::new();
+        for i in 0..4 {
+            let (app, cookie, csrf) = (app.clone(), cookie.clone(), csrf.clone());
+            handles.push(tokio::spawn(async move {
+                app.oneshot(command_request(
+                    &cookie,
+                    &csrf,
+                    &fresh_payload(&format!("f{i}")),
+                ))
+                .await
+                .unwrap()
+            }));
+        }
+        wait_fresh_window(&state, &calls, 4).await;
+        assert!(
+            lock_unpoisoned(&state.admission.fresh_slot).is_some(),
+            "四条请求必须都挂进同一个航班（槽未登记 = 没进窗）"
+        );
+        assert_eq!(
+            calls.lock().unwrap().len(),
+            1,
+            "四条在途请求必须只起一条真实执行"
+        );
+        gate.add_permits(1);
+        for handle in handles {
+            let resp = tokio::time::timeout(Duration::from_secs(30), handle)
+                .await
+                .expect("lead 放行后等待者不得悬着")
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+        }
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec!["get_devices_fresh".to_string()],
+            "四条响应共享同一次执行，✗ 不得各打一次链路"
+        );
+        assert!(
+            lock_unpoisoned(&state.admission.fresh_slot).is_none(),
+            "执行结束槽必须释放"
+        );
+        let resp =
+            post_command_raw(&state, Some(&cookie), Some(&csrf), fresh_payload("after")).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            calls.lock().unwrap().len(),
+            2,
+            "合流窗口结束后下一条必须重新执行（证明不是在途缓存）"
+        );
+    }
+
+    /// 判据：lead 执行**失败**时失败结果同样被共享——等待者拿同一条 503 `shutting-down`，
+    ///   ✗ 不得在首枚失败后各自再打一次链路（那正是本条要根除的形态）。
+    /// 依据：闸门 `close()` 把停在闸口的 lead 折成失败，失败值经 `SetOnce` 分发给挂槽者。
+    /// 可证伪：删掉合流 ⇒ 三条响应仍是 503（各撞闭闸），但「执行记录 = 1 条」转红
+    ///   （变 3 条）——计数断言才是本条的承重判据，✗ 不得只留状态码断言冒充可证伪。
+    #[tokio::test]
+    async fn a_failed_fresh_run_is_shared_not_retried() {
+        let (state, code, calls, gate) = state_with_gated().await;
+        let cookie = login_cookie(&state, &code).await;
+        let csrf = csrf_of(&state, &cookie).await;
+        let app = router(state.clone());
+        let mut handles = Vec::new();
+        for i in 0..3 {
+            let (app, cookie, csrf) = (app.clone(), cookie.clone(), csrf.clone());
+            handles.push(tokio::spawn(async move {
+                app.oneshot(command_request(
+                    &cookie,
+                    &csrf,
+                    &fresh_payload(&format!("g{i}")),
+                ))
+                .await
+                .unwrap()
+            }));
+        }
+        wait_fresh_window(&state, &calls, 3).await;
+        assert!(lock_unpoisoned(&state.admission.fresh_slot).is_some());
+        gate.close();
+        for handle in handles {
+            let resp = tokio::time::timeout(Duration::from_secs(30), handle)
+                .await
+                .expect("lead 失败后等待者必须拿到共享终值")
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let v: serde_json::Value = serde_json::from_str(&body_of(resp).await).unwrap();
+            assert_eq!(v["error"]["code"], "shutting-down");
+        }
+        assert_eq!(
+            calls.lock().unwrap().len(),
+            1,
+            "失败同样只打一次链路，等待者✗不得各自重试"
+        );
+        assert!(lock_unpoisoned(&state.admission.fresh_slot).is_none());
+    }
+
+    /// 判据：lead 被 30 秒期限丢弃后，合流槽必须已释放且读额度回齐——一次超时
+    ///   ✗ 不得永久毒化那一枚槽（毒槽 = 后续所有请求挂死，比不做合流更糟）。
+    /// 依据：tokio 丢弃被 `timeout` 到点的 future 时同步运行 `FreshGuard::drop`；
+    ///   `start_paused` 让期限可快进（口径同 `queued_write_hits_the_command_deadline`）。
+    /// 可证伪：摘掉 `FreshGuard`（lead 只靠函数体末尾手动清槽）⇒ 「槽已释放」与
+    ///   「下一条重新执行」双双转红（丢弃支不会再跑函数体）。
+    #[tokio::test(start_paused = true)]
+    async fn lead_timeout_releases_the_fresh_slot() {
+        let (state, code, calls, gate) = state_with_gated().await;
+        let cookie = login_cookie(&state, &code).await;
+        let csrf = csrf_of(&state, &cookie).await;
+        let app = router(state.clone());
+        let handle = {
+            let (app, cookie, csrf) = (app.clone(), cookie.clone(), csrf.clone());
+            tokio::spawn(async move {
+                app.oneshot(command_request(&cookie, &csrf, &fresh_payload("t1")))
+                    .await
+                    .unwrap()
+            })
+        };
+        wait_fresh_window(&state, &calls, 1).await;
+        assert!(
+            lock_unpoisoned(&state.admission.fresh_slot).is_some(),
+            "lead 必须已登记航班"
+        );
+        tokio::time::advance(Duration::from_millis(Limits::COMMAND_TIMEOUT_MS + 1)).await;
+        let resp = tokio::time::timeout(Duration::from_secs(30), handle)
+            .await
+            .expect("期限到点必须给出响应")
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::GATEWAY_TIMEOUT);
+        let v: serde_json::Value = serde_json::from_str(&body_of(resp).await).unwrap();
+        assert_eq!(v["error"]["code"], "timeout");
+        assert!(
+            lock_unpoisoned(&state.admission.fresh_slot).is_none(),
+            "被期限丢弃的 lead 必须经 Drop 释放槽"
+        );
+        assert_eq!(
+            state.admission.read.available_permits(),
+            Limits::MAX_INFLIGHT_READS
+        );
+        gate.add_permits(1);
+        let resp = post_command_raw(&state, Some(&cookie), Some(&csrf), fresh_payload("t2")).await;
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "一次超时不得毒化后续的合流槽"
+        );
+        assert_eq!(calls.lock().unwrap().len(), 2);
+    }
+
+    /// 判据：lead 的 future 被**撤销**（连接层丢弃/关停）时，等待者共享到 429 `busy`
+    ///   （可重试档），✗ 不得各自再打链路，也不得悬到各自期限。
+    /// 依据：`JoinHandle::abort` 让 lead  future 在下次调度被 Drop ⇒ `FreshGuard::drop`
+    ///   补写终值并清槽；等待者的 `wait()` 就此被唤醒。
+    /// 可证伪：把 `FreshGuard::drop` 的补写删掉 ⇒ 两条等待断言先在 30 秒兜底线转红；
+    ///   删掉合流 ⇒ 「执行记录 = 1 条」转红（撤销 lead 后两条各自成 lead 打闸口）。
+    #[tokio::test]
+    async fn abandoned_lead_hands_waiters_shared_busy() {
+        let (state, code, calls, _gate) = state_with_gated().await;
+        let cookie = login_cookie(&state, &code).await;
+        let csrf = csrf_of(&state, &cookie).await;
+        let app = router(state.clone());
+        let mut handles = Vec::new();
+        for i in 0..3 {
+            let (app, cookie, csrf) = (app.clone(), cookie.clone(), csrf.clone());
+            handles.push(tokio::spawn(async move {
+                app.oneshot(command_request(
+                    &cookie,
+                    &csrf,
+                    &fresh_payload(&format!("c{i}")),
+                ))
+                .await
+                .unwrap()
+            }));
+        }
+        wait_fresh_window(&state, &calls, 3).await;
+        assert_eq!(calls.lock().unwrap().len(), 1, "同窗只允许一条执行在跑");
+        let lead = handles.remove(0);
+        lead.abort();
+        let err = lead.await.expect_err("被撤销的 lead 必须以取消收尾");
+        assert!(err.is_cancelled(), "撤销完成后守卫的 Drop 已运行");
+        assert!(lock_unpoisoned(&state.admission.fresh_slot).is_none());
+        for handle in handles {
+            let resp = tokio::time::timeout(Duration::from_secs(30), handle)
+                .await
+                .expect("lead 被撤销后等待者必须拿到共享终值")
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+            let v: serde_json::Value = serde_json::from_str(&body_of(resp).await).unwrap();
+            assert_eq!(v["error"]["code"], "busy");
+        }
+        assert_eq!(
+            calls.lock().unwrap().len(),
+            1,
+            "等待者不得因 lead 被撤销而各自重打链路"
+        );
     }
 
     /// 判据：`ERROR_CODES` 的每一枚都有明确的状态码归属，且期望表与码表**同项同序同长度**。

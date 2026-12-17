@@ -19,7 +19,7 @@
 //! ✓ 死代码豁免逐条挂（口径同 `model` 文件头）：只挂**本文件内也没有消费点**的项
 //!   ——`READ_COMMANDS`（端点只引 `is_mutation` 与 `ALLOWED_COMMANDS`，读清单今天只作
 //!   对账数据）与 `Executor` 及其构造器（生产变体 `Live` 的构造点在运行期启停层）。
-//!   位置：回收条件 = 对应消费点接线后逐条摘除豁免，✗ 不得改成整文件豁免。
+//!   位置：回收线 = 运行期起线后逐条回收，✗ 不得改成整文件豁免。
 //! ⚠ 被已豁免项引用到的条目（`parse_command` / `RemoteCommand` / `GROUP_CATEGORIES` 等）
 //!   不会再单独报 never used，多挂一层只是给将来留账（逐条试摘后 check 与 clippy 零警告）。
 
@@ -27,6 +27,8 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
+#[cfg(test)]
+use tokio::sync::Semaphore;
 
 use crate::commands::{PINNED_TASKBAR_LIMIT, TRAY_DEVICE_LIMIT};
 use crate::config::{clamp_display_name, CONN_KINDS, DEVICE_TYPES, MAX_DISPLAY_NAME_CHARS};
@@ -758,6 +760,17 @@ pub enum Executor {
     Live { app: tauri::AppHandle },
     /// 测试路径：只记录变体名并回 `Null`，✗ 不触碰任何本机状态。
     Recording(Arc<Mutex<Vec<String>>>),
+    /// 测试路径（仅门控执行器）：先记录变体名，再等闸门的令牌——令牌耗尽即停在执行中段，
+    /// 闸门 `close()` 则把停在闸口的调用折成 `shutting-down` 失败。
+    /// ✓ 只为准钉「在途合并共享的那一瞬」而存在（`close()` 让停在闸口的等待者拿到可共享的
+    ///   终值，而不是永远悬着）；`Recording` 臂一次 poll 就跑完，共享窗口不存在，
+    ///   用它做合并类断言会退化成「删掉合并也照样绿」的假可证伪。
+    /// ✗ 生产构造点不得使用本变体，测试之外的编译图里它根本不存在。
+    #[cfg(test)]
+    Gated {
+        calls: Arc<Mutex<Vec<String>>>,
+        gate: Arc<Semaphore>,
+    },
 }
 
 #[allow(dead_code)]
@@ -766,6 +779,23 @@ impl Executor {
     pub fn recording() -> (Self, Arc<Mutex<Vec<String>>>) {
         let calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         (Self::Recording(Arc::clone(&calls)), calls)
+    }
+
+    /// 测试构造点：返回（门控执行器, 调用记录句柄, 闸门）三元组。闸门初始 0 枚令牌 ⇒
+    /// 第一条调用记录名字后停在闸口；`add_permits(n)` 放行 n 条，`close()` 让停在闸口的
+    /// 全部等待者拿到 `Closed` ⇒ 折成 `shutting-down` 失败（失败同样是要被共享出去的结局）。
+    #[cfg(test)]
+    pub fn gated() -> (Self, Arc<Mutex<Vec<String>>>, Arc<Semaphore>) {
+        let calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let gate = Arc::new(Semaphore::new(0));
+        (
+            Self::Gated {
+                calls: Arc::clone(&calls),
+                gate: Arc::clone(&gate),
+            },
+            calls,
+            gate,
+        )
     }
 
     /// ✓ `run` 必须是 `async fn`：`Live` 分支触达的底层实现走 COM / WinRT / WMI /
@@ -778,6 +808,16 @@ impl Executor {
         match self {
             Self::Recording(calls) => {
                 calls.lock().unwrap().push(cmd_name(&cmd).to_string());
+                Ok(Value::Null)
+            }
+            #[cfg(test)]
+            Self::Gated { calls, gate } => {
+                calls.lock().unwrap().push(cmd_name(&cmd).to_string());
+                let _lane = gate
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| LanError::new("shutting-down"))?;
                 Ok(Value::Null)
             }
             Self::Live { app } => run_live(app, cmd).await,
