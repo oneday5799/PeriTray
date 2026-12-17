@@ -163,6 +163,20 @@
   }
 
   // ── 命令通道 ────────────────────────────────────────────
+  // ✓ 判据：页面级 offline 只由事件腿驱动——命令腿这一笔失败、而事件源 `readyState === OPEN`
+  //   （流还活着）时，只 reject 当次调用、保留 ready，✗ 不得 setState("offline") 连坐整页只读。
+  //   流不在（未开 / CONNECTING / CLOSED）才按既有口径进退避。
+  // 依据：命令 fetch 抛错可能只是一次往返抖动，此时 `onFrame` 还在分发业务帧，连坐就把
+  //   「报离线 + 只读 + 数据仍在刷新」叠成三态；且退避位只在流 `open` 归零，退避窗口
+  //   （1→2→4…15 s）里 `ensureAttempt` 把所有 `lanInvoke` 就地拒绝，写腿跟着整页被拒。
+  // 位置：命令腿的连坐判定只在本函数，✗ 两个调用点不再各判一遍 `readyState`。
+  // ⚠ 挂账：单次抖动让整页闪一次只读态的观感仍需真机判，本判据只消掉「写腿被整页拒」这一档。
+  function commandLegFault() {
+    if (source && source.readyState === EventSource.OPEN) return t("popup.lan.command-failed");
+    scheduleRetry();
+    return t("popup.lan.offline");
+  }
+
   async function postCommand(command, args) {
     reqSeq += 1;
     // ✓ 判据：`request_id` 用自增短串，形状受 `server.rs` 的 `request_id_ok` 判
@@ -182,8 +196,7 @@
       });
     } catch (e) {
       console.error("[lan] command transport failed:", command, e);
-      scheduleRetry();
-      throw t("popup.lan.offline");
+      throw commandLegFault();
     }
     // ✓ 判据：非 2xx 不会让 `fetch` 抛（只有网络层抛）⇒ 必须先读体再判 `ok`，体优先于状态码。
     // 依据：命令端点的业务失败带 `{request_id, ok:false, error}` 契约体（`command_error`），
@@ -207,10 +220,9 @@
     if (resp.status === 401) {
       // 会话掉了：先跳登录页，再让这条调用失败——顺序反了用户会先看到一句错误再被换页。
       gotoLogin();
-    } else {
-      scheduleRetry();
+      throw t("popup.lan.offline");
     }
-    throw t("popup.lan.offline");
+    throw commandLegFault();
   }
 
   // ✓ 判据：`lanInvoke` 一律排在 `ensureAttempt()` 之后——就绪前的调用挂在同一条引导 Promise 上，

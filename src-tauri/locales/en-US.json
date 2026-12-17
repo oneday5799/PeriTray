@@ -298,6 +298,7 @@
   "popup.device.tray-remove": "Remove from tray",
   "popup.device.pin-taskbar": "Pin to taskbar",
   "popup.device.unpin-taskbar": "Unpin from taskbar",
+  "popup.lan.command-failed": "That step didn't reach the computer. Try again.",
   "popup.lan.offline": "Lost connection to the computer",
   "popup.lan.mismatch": "This page does not match the app version; reopen it from the computer",
   "popup.lan.menu-label": "More actions",
