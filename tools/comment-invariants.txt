@@ -333,25 +333,38 @@ src-tauri/src/lan_control/model.rs	fn stopped	✗	1
 src-tauri/src/lan_control/network.rs	<file>	✓	3
 src-tauri/src/lan_control/network.rs	<file>	✗	3
 src-tauri/src/lan_control/network.rs	const ENUM_BUF_TRIES	✗	1
-src-tauri/src/lan_control/network.rs	fn ansi_to_string	✓	1
+src-tauri/src/lan_control/network.rs	fn ansi_name_without_terminator_drops_the_row	✗	1
+src-tauri/src/lan_control/network.rs	fn ansi_to_string	✓	2
 src-tauri/src/lan_control/network.rs	fn ansi_to_string	✗	1
+src-tauri/src/lan_control/network.rs	fn enumerate	✓	1
 src-tauri/src/lan_control/network.rs	fn enumerate	✗	1
-src-tauri/src/lan_control/network.rs	fn first_private_v4	✗	1
-src-tauri/src/lan_control/network.rs	fn host_allowed	✓	1
+src-tauri/src/lan_control/network.rs	fn first_private_v4	✗	2
+src-tauri/src/lan_control/network.rs	fn host_allowed	✓	2
 src-tauri/src/lan_control/network.rs	fn host_allowed	✗	2
 src-tauri/src/lan_control/network.rs	fn is_private_v4	✓	2
 src-tauri/src/lan_control/network.rs	fn is_private_v4	✗	1
-src-tauri/src/lan_control/network.rs	fn name_of	✓	2
+src-tauri/src/lan_control/network.rs	fn name_fallback_is_friendly_then_description_then_id	✗	2
+src-tauri/src/lan_control/network.rs	fn name_of	✓	3
 src-tauri/src/lan_control/network.rs	fn name_of	✗	1
+src-tauri/src/lan_control/network.rs	fn origin_allowed	✓	1
 src-tauri/src/lan_control/network.rs	fn origin_allowed	✗	1
 src-tauri/src/lan_control/network.rs	fn peer_allowed	✓	1
 src-tauri/src/lan_control/network.rs	fn peer_allowed	✗	1
-src-tauri/src/lan_control/network.rs	fn private_ranges_exclude_link_local_loopback_and_zero	✗	1
+src-tauri/src/lan_control/network.rs	fn pick_default_interface	✗	1
+src-tauri/src/lan_control/network.rs	fn private_ranges_exclude_link_local_loopback_and_zero	✗	2
 src-tauri/src/lan_control/network.rs	fn rows_in_buffer	✓	1
+src-tauri/src/lan_control/network.rs	fn rows_in_buffer	✗	2
 src-tauri/src/lan_control/network.rs	fn same_v4_authority	✗	1
-src-tauri/src/lan_control/network.rs	fn span_ok	✗	2
+src-tauri/src/lan_control/network.rs	fn self_len_ok	✓	1
+src-tauri/src/lan_control/network.rs	fn self_len_ok	✗	3
+src-tauri/src/lan_control/network.rs	fn split_authority	✗	1
+src-tauri/src/lan_control/network.rs	fn syn_layout	✗	1
+src-tauri/src/lan_control/network.rs	fn syn_put_wide	✗	1
+src-tauri/src/lan_control/network.rs	fn syn_row	✗	1
+src-tauri/src/lan_control/network.rs	fn synthetic_buffer_rejects_misaligned_name_pointer	✗	1
 src-tauri/src/lan_control/network.rs	fn v4_of	✓	1
 src-tauri/src/lan_control/network.rs	fn v4_of	✗	1
+src-tauri/src/lan_control/network.rs	mod tests	✗	1
 src-tauri/src/main.rs	const EVENT_LOOP_TICK	✗	1
 src-tauri/src/main.rs	fn format_item_debug	✗	1
 src-tauri/src/main.rs	fn handle_window_event	✗	1
@@ -1129,4 +1142,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2085
+# FLOOR	✗+✓ 总数下界	2106
