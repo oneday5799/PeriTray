@@ -15,7 +15,6 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CDP_TOOL = path.join(ROOT, "tools", "cdp-eval.mjs");
-const PORT = 17890;
 const CDP_PORT = process.env.CDP_PORT || "9222";
 const TARGET = "settings";
 
@@ -449,6 +448,14 @@ function writeHeaders(origin, extra = {}) {
 
 // ── live 主流程 ──────────────────────────────────────────────
 
+/** 端口现取：优先 `desired.port`，缺席时从 `address` 尾段解析；两者都拿不到返回 0。 */
+function portOf(status) {
+  const declared = Number(status && status.desired && status.desired.port);
+  if (Number.isInteger(declared) && declared > 0) return declared;
+  const tail = Number(String((status && status.address) || "").split(":").pop());
+  return Number.isInteger(tail) && tail > 0 ? tail : 0;
+}
+
 async function runLive() {
   const findings = [];
   const note = (id, ok, got) => {
@@ -471,11 +478,23 @@ async function runLive() {
   }
 
   const original = first.desired;
+  // ✓ 判据：端口从状态现取、脚本只用这一个来源——下发取 `first.desired.port`（保持用户既有
+  //   端口），请求与 origin 取返回值里的端口；两处都拿不到端口按「前置条件缺席」非零退出，
+  //   ✗ 不得回落常量（写死端口会对着没人听的端口发请求，一整屏红全是假失败）。
+  // 依据：`config.rs` 把 `lan_control_port` 钳在 [MIN_LAN_PORT, MAX_LAN_PORT] 且越界缺省回落
+  //   `DEFAULT_LAN_PORT`，故状态里的 0 只能是「状态没交出来」，不可能是主机真意。
+  // 位置：端口的解析口径只在 `portOf`，✗ 调用点不再各拆一次字符串。
+  const initialPort = portOf(first);
+  if (!initialPort) {
+    console.error("前置条件缺席：get_lan_control_status 既无 desired.port 也无可解析的 address。");
+    return 2;
+  }
+  let srvPort = initialPort;
   const gated = CHECKS.map((c) => c.id);
   // ✓ 恢复动作进 finally：中途抛错也要把开关还原，否则脚本把用户的机器留在开着的状态。
   try {
     const started = await cdpInvoke("set_lan_control_options", {
-      options: { enabled: true, port: PORT, interface_id: "" },
+      options: { enabled: true, port: initialPort, interface_id: "" },
     });
     if (started.phase !== "running" || !started.address) {
       console.error(`服务未起来：phase=${started.phase} address=${started.address ?? "（无）"} error=${JSON.stringify(started.error ?? null)}`);
@@ -483,17 +502,23 @@ async function runLive() {
       return report(findings);
     }
     const host = started.address.replace(/:\d+$/, "");
-    const origin = `http://${host}:${PORT}`;
+    srvPort = portOf(started);
+    if (!srvPort) {
+      console.error(`前置条件缺席：running 态的 address 解析不出端口（address=${started.address}）。`);
+      failAll(gated, "状态未交出端口");
+      return report(findings);
+    }
+    const origin = `http://${host}:${srvPort}`;
 
-    note("R1", ...apply("R1", OBS.redirect(await request(host, PORT, { path: POPUP_PATH }))));
-    note("R2", ...apply("R2", OBS.status(await request(host, PORT, { path: "/settings.html" }))));
+    note("R1", ...apply("R1", OBS.redirect(await request(host, srvPort, { path: POPUP_PATH }))));
+    note("R2", ...apply("R2", OBS.status(await request(host, srvPort, { path: "/settings.html" }))));
     note(
       "R3",
       ...apply(
         "R3",
         OBS.traversal([
-          await request(host, PORT, { path: "/../Cargo.toml" }),
-          await request(host, PORT, { path: "/%2e%2e/%2e%2e/Cargo.toml" }),
+          await request(host, srvPort, { path: "/../Cargo.toml" }),
+          await request(host, srvPort, { path: "/%2e%2e/%2e%2e/Cargo.toml" }),
         ]),
       ),
     );
@@ -502,7 +527,7 @@ async function runLive() {
       ...apply(
         "R4",
         OBS.cookie(
-          await request(host, PORT, {
+          await request(host, srvPort, {
             method: "POST",
             path: SESSION_PATH,
             headers: writeHeaders(origin),
@@ -518,7 +543,7 @@ async function runLive() {
     } catch (e) {
       console.error(`访问码读取失败：${String(e.message).split("\n")[0]}`);
     }
-    const login = await request(host, PORT, {
+    const login = await request(host, srvPort, {
       method: "POST",
       path: SESSION_PATH,
       headers: writeHeaders(origin),
@@ -544,7 +569,7 @@ async function runLive() {
       ...apply(
         "R6",
         OBS.command(
-          await request(host, PORT, {
+          await request(host, srvPort, {
             method: "POST",
             path: COMMAND_PATH,
             headers: writeHeaders(origin, authed),
@@ -559,7 +584,7 @@ async function runLive() {
       ...apply(
         "R7",
         OBS.command(
-          await request(host, PORT, {
+          await request(host, srvPort, {
             method: "POST",
             path: COMMAND_PATH,
             headers: csrfd,
@@ -573,7 +598,7 @@ async function runLive() {
       ...apply(
         "R8",
         OBS.command(
-          await request(host, PORT, {
+          await request(host, srvPort, {
             method: "POST",
             path: COMMAND_PATH,
             headers: csrfd,
@@ -582,7 +607,7 @@ async function runLive() {
         ),
       ),
     );
-    note("R9", ...apply("R9", await helloObservation(host, origin, setCookie, started.generation)));
+    note("R9", ...apply("R9", await helloObservation(host, srvPort, origin, setCookie, started.generation)));
     let rotated = null;
     try {
       rotated = await cdpInvoke("reset_lan_control_access_code");
@@ -595,13 +620,13 @@ async function runLive() {
         "R10",
         rotated === null
           ? { status: 0 }
-          : OBS.status(await request(host, PORT, { method: "GET", path: EVENTS_PATH, headers: authed })),
+          : OBS.status(await request(host, srvPort, { method: "GET", path: EVENTS_PATH, headers: authed })),
       ),
     );
     const stopped = await cdpInvoke("set_lan_control_options", {
-      options: { enabled: false, port: original.port || PORT, interface_id: original.interface_id ?? "" },
+      options: { enabled: false, port: original.port || srvPort, interface_id: original.interface_id ?? "" },
     });
-    const err = await connectPort(host, PORT);
+    const err = await connectPort(host, srvPort);
     note("R11", ...apply("R11", err ? OBS.refused(err) : { connected: true, code: "" }));
     console.log(`（关停回话 phase=${stopped.phase}）`);
   } catch (e) {
@@ -612,7 +637,7 @@ async function runLive() {
       await cdpInvoke("set_lan_control_options", {
         options: {
           enabled: Boolean(original.enabled),
-          port: original.port || PORT,
+          port: original.port || srvPort,
           interface_id: original.interface_id ?? "",
         },
       });
@@ -625,10 +650,10 @@ async function runLive() {
 }
 
 /** 事件流首帧：只读够一帧就断连（长连接不该由验收脚本占着名额）。 */
-function helloObservation(host, origin, cookie, statusGeneration) {
+function helloObservation(host, port, origin, cookie, statusGeneration) {
   return new Promise((resolve) => {
     const req = http.request(
-      { host, port: PORT, path: EVENTS_PATH, method: "GET", headers: { Host: `${host}:${PORT}`, Cookie: cookie, Origin: origin }, timeout: 8000 },
+      { host, port, path: EVENTS_PATH, method: "GET", headers: { Host: `${host}:${port}`, Cookie: cookie, Origin: origin }, timeout: 8000 },
       (res) => {
         let buf = "";
         res.setEncoding("utf8");

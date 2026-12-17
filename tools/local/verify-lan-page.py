@@ -5,8 +5,10 @@
       Edge 渲染的页面上核对，而不是只读磁盘 CSS。
 前置条件：已开启的局域网控制服务（地址从本机的 dev 实例 `get_lan_control_status` 取，
       或由调用方显式给 `--url`）+ 本机装了 Edge 或 Chrome；脚本自己起浏览器进程。
-用法：python tools/local/verify-lan-page.py [--url http://<ip>:<port>] [--code <访问码>]
+用法：python tools/local/verify-lan-page.py [--url http://<ip>:<port>]
       python tools/local/verify-lan-page.py --selftest
+凭据入口：访问码只经环境变量 LAN_ACCESS_CODE 传入（LAN_PAGE_URL 同样可代 --url），
+      ✗ 不接命令行入参——判据见 run_live 的取参段。
 退出码：0 全绿 / 1 有断言红 / 2 前置条件缺席 / 3 脚本自身出错
 判据（定位口径）：浏览器窗口只按**类名 + 自己起的进程 PID** 认领。
       ✗ 绝不按用户可见文案 `FindWindow`——界面翻成英文后那批脚本会静默跳过而不是红
@@ -422,20 +424,27 @@ def page_target(port, want_sub):
 
 def run_live(argv):
     url = None
-    code = None
     i = 0
     while i < len(argv):
         if argv[i] == "--url" and i + 1 < len(argv):
             url = argv[i + 1]
             i += 2
-        elif argv[i] == "--code" and i + 1 < len(argv):
-            code = argv[i + 1]
-            i += 2
         else:
-            print("未知参数 %s" % argv[i])
+            # 未知参数一律非零退出，回话里点明凭据的入口口径。
+            print("未知参数 %s（访问码只经环境变量 LAN_ACCESS_CODE 传入）" % argv[i])
             return 3
     url = url or os.environ.get("LAN_PAGE_URL")
-    code = code or os.environ.get("LAN_ACCESS_CODE")
+    # ✓ 判据：访问码只准经环境变量进进程。
+    # ✗ 不得接命令行入参。
+    # 依据：Windows 下 CreateProcess 的命令行整串可被同机任意进程经工具快照读到（任务管理器
+    #   详细信息列、Get-CimInstance Win32_Process 都算），环境块则要调试权限才读得到；
+    #   这枚串能换取接管主机的会话，故按凭据对待。地址不是凭据，`--url` 留在命令行。
+    # 位置：本脚本的凭据入口只有这一行，✗ 下游取码处不再各读一遍环境变量。
+    code = os.environ.get("LAN_ACCESS_CODE")
+    if not code:
+        # 早退排在起浏览器之前：缺码时登录腿必红，先起进程再报会把「前置条件缺席」拖成一次浏览器启动。
+        print("前置条件缺席：LAN_ACCESS_CODE 为空，登录腿取不到访问码。")
+        return 2
     if not url:
         print("前置条件缺席：未给 --url（LAN 服务地址）且 LAN_PAGE_URL 为空。")
         print("地址必须从运行中实例的 get_lan_control_status 现取，✗ 不写死网卡与 IP。")
@@ -494,10 +503,10 @@ def run_live(argv):
         ws = CdpWs(target["webSocketDebuggerUrl"])
         ws.call("Runtime.enable")
         ws.call("Page.enable")
-        raw = ws.evaluate(LOGIN_JS % json.dumps(code or ""))
+        raw = ws.evaluate(LOGIN_JS % json.dumps(code))
         login = json.loads(raw) if raw else {}
         if login.get("status") != 200:
-            print("前置条件缺席：登录未成功（status=%s），需已开启的局域网控制与有效访问码。" % login.get("status"))
+            print("前置条件缺席：登录未成功（status=%s），需已开启的局域网控制与 LAN_ACCESS_CODE 里的有效访问码。" % login.get("status"))
             return 2
         ws.call("Page.navigate", url=origin + "/popup.html")
         if not wait_for_page(ws, 30):
