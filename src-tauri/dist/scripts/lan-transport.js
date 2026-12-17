@@ -91,7 +91,10 @@
   // ✓ 判据：引导载荷的形状摘要只出「类型 + 成员存在性」，
   // ✗ 不得带任何成员值——载荷含
   //   `csrf_token`（`server.rs` 的 `bootstrap_payload`），整包进 devtools 控制台等于把凭据落盘。
-  // 依据：本文件其余 `console.*` 打的是异常对象 / 版本号 / 命令名 / 状态码 / 事件名，无凭据。
+  // 依据：本文件其余 `console.*` 不外泄凭据靠的是两处结构口径，不是清单枚举——命令失败腿
+  //   打的 `json` 是 `server.rs` 里 `CommandResponse::failed` 的三键体（`request_id` /
+  //   `ok` / `error`），SSE 帧原文 `event.data` 的载荷由 `model.rs` 的 `RemoteConfig`
+  //   字段白名单投影；两处白名单一旦加字段，这里的日志面就随之变宽，须同批复核。
   // 位置：引导失败的日志口径只在本函数，✗ 调用点不得再打印 `info` 本身。
   function bootstrapShape(info) {
     const usable = !!info && typeof info === "object";

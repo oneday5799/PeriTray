@@ -111,10 +111,11 @@ window.showLanHostOnlyToast = function () {
   const retry = document.getElementById("lan-reconnect");
   const logout = document.getElementById("lan-logout");
   if (!bar || !label || !retry || !logout) {
-    // ✓ 判据：早退日志必须点名本处取的四枚节点
-    // （✗ 不得只写「状态条节点缺失」一类的概括）——
-    //   四枚里缺哪一枚决定了是 HTML 结构被改还是脚本取错了 id。
-    // 依据：这是运行时日志文本、不是界面文案，不进语言包。
+    // ✓ 判据：早退日志必须点名本处取的四枚节点 id——缺哪一枚才能区分「HTML 结构被改」
+    //   与「脚本取错了 id」；这是运行时日志文本、不是界面文案，不进语言包。
+    // ✗ 不得只写「状态条节点缺失」一类的概括口径。
+    // 依据：四枚 id 的登记点只有 `popup.html` 与本函数两处，而 `check.mjs` 第 1 类只管
+    //   页面引用到的**文件**在不在、不管 id 存在性 ⇒ 取错 id 只能靠这条日志在现场定位。
     console.error("[lan] popup.html nodes missing:",
       "lan-status-bar=" + !!bar, "lan-status-text=" + !!label,
       "lan-reconnect=" + !!retry, "lan-logout=" + !!logout);
