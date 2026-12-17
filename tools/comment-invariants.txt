@@ -526,7 +526,7 @@ src-tauri/src/lan_control/runtime.rs	fn shutdown	✓	1
 src-tauri/src/lan_control/runtime.rs	fn shutdown	✗	1
 src-tauri/src/lan_control/runtime.rs	fn shutdown_now	✗	1
 src-tauri/src/lan_control/runtime.rs	fn shutdown_revokes_sessions_and_closes_streams	✓	2
-src-tauri/src/lan_control/runtime.rs	fn shutdown_revokes_sessions_and_closes_streams	✗	4
+src-tauri/src/lan_control/runtime.rs	fn shutdown_revokes_sessions_and_closes_streams	✗	5
 src-tauri/src/lan_control/runtime.rs	fn start	✓	4
 src-tauri/src/lan_control/runtime.rs	fn start	✗	4
 src-tauri/src/lan_control/runtime.rs	fn status	✓	2
@@ -1426,4 +1426,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2655
+# FLOOR	✗+✓ 总数下界	2656

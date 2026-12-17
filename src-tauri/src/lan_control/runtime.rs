@@ -1364,8 +1364,9 @@ mod tests {
     ///   上界再 abort ⇒ `timeout` 支转红（此前该腿只被「既不通知又不收尾」的合成注入间接覆盖）。
     /// 依据：兜底那一档的下界就是常量 `GRACEFUL_SHUTDOWN_MS` = 2000ms，阈值取其一半 ⇒ 慢侧
     ///   必然 ≥2 倍于阈值、快侧实测 0.2ms 量级远低于阈值，两侧之间不存在负载误判的中间带。
-    /// ⚠ ✗ 不得用 `sleep` 赌它「大概跑完了」；也不得开 `start_delay`（那是给晚到启动结果
-    ///   准备的注入，会让本用例量到的不再是「通知腿」这件事）。
+    /// ✗ 不得用 `sleep` 赌它「大概跑完了」——通知腿的耗时判据会被固定睡眠直接抹平。
+    /// ✗ 也不得开 `start_delay`：那是给晚到启动结果准备的注入，会让本用例量到的不再是
+    ///   「通知腿」这件事。
     #[tokio::test(flavor = "current_thread")]
     async fn disable_completes_inside_the_graceful_window() {
         let h = harness(None);
