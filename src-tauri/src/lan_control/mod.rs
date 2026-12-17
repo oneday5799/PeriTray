@@ -70,7 +70,7 @@ pub fn install(app: &AppHandle) {
 ///   ⇒ 「命令回 200 但改动永远不落盘」，正是 AGENTS 纪律 4 的反面。
 /// ✓ 拿不到单例就直接返回：装配未跑（安装失败）与退出竞态里的重复投递都是无后果路径，
 ///   没有第二种结局可报（`✗ 忽略 Result 要写明为什么安全` 的「无状态后果」一档）。
-/// 位置：两条退出腿里 `process::set_exiting()` 之后的唯一 LAN 动作。
+/// 位置：三处退出腿里 `process::set_exiting()` 之后的唯一 LAN 动作。
 pub fn request_shutdown() {
     let Some(sup) = SUPERVISOR.get() else {
         return;
