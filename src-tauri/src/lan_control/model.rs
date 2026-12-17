@@ -128,7 +128,8 @@ pub fn error_key(code: &str) -> &'static str {
 pub struct LanStatus {
     pub desired: LanControlOptions,
     pub phase: LanPhase,
-    /// 服务代际：每次成功启停自增，事件与页面据此丢弃跨代残留。
+    /// 服务代际：只在**成功起线**时自增一次（自增点唯一，见 `runtime.rs::next_generation`），
+    ///   事件与页面据此丢弃跨代残留。
     pub generation: u64,
     pub address: Option<String>,
     pub error: Option<LanError>,
