@@ -231,15 +231,24 @@ mod tests {
     /// 依据：漏登记在真机上表现为该条引用 404、页面半瞎；而按表自证的三条用例（分发命中、
     ///   MIME 对账、磁盘对账）与 `check.mjs` 都只比对表自身 ↔ 磁盘，看不出「表少了页面要的那行」。
     ///   引用集取两支页面的**并集**：只扫一支就等于让另一支脱保。
+    /// ✓ 非空守卫必须逐页各断言一次：并集非空挡不住单页归零，恒绿的不是断言而是循环。
+    /// 依据：`local_refs` 跳过含 `:` 的取值，所以「把某页引用整批改成外链」与「那页没写引用」
+    ///   同形；单页归零后并集仍非空，循环照跑但只覆盖另一支页面。
     /// 可证伪：删掉 `("/scripts/i18n.js", …)` 或 `("/scripts/lan-login.js", …)` 那一行 ⇒
     ///   本条单独转红（注入实测）。
     #[test]
     fn every_page_reference_is_registered() {
-        let refs: Vec<String> = local_refs(POPUP_HTML)
-            .into_iter()
-            .chain(local_refs(LOGIN_HTML))
-            .collect();
-        assert!(!refs.is_empty(), "一条引用都没提到 ⇒ 本条恒绿，判据失效");
+        let popup_refs = local_refs(POPUP_HTML);
+        let login_refs = local_refs(LOGIN_HTML);
+        assert!(
+            !popup_refs.is_empty(),
+            "popup 页一条本地引用都没提到 ⇒ 循环空转，本条恒绿"
+        );
+        assert!(
+            !login_refs.is_empty(),
+            "登录页一条本地引用都没提到 ⇒ 循环空转，本条恒绿"
+        );
+        let refs: Vec<String> = popup_refs.into_iter().chain(login_refs).collect();
         for path in &refs {
             assert!(
                 ASSETS.iter().any(|(p, ..)| *p == path.as_str()),
@@ -250,6 +259,8 @@ mod tests {
 
     /// 判据：`ASSETS` 里不得有两支页面都用不到的登记项（多登记 = 把未引用资产摆上局域网）。
     /// ✗ 不得为了消掉假红把比对放宽成子串 / 前缀匹配 —— 放宽后本条与上一条同时失效。
+    /// ✓ 非空守卫同款：逐页断言引用非空，并断言剔除例外后登记表非空——恒绿的不是断言而是循环。
+    /// 依据：登记表只剩两枚页面路径时 `for` 一轮不跑，本条对「登记了什么」就完全不设防。
     /// 可证伪：加一行 `("/scripts/settings.js", "text/javascript; charset=utf-8", …)`——正文取
     ///   该文件的磁盘真身（`include_str!`），免把「正文 ↔ 磁盘」那一判混进红集合 ⇒ 本条与
     ///   `server` 侧「白名单外路径 404」那一判同时转红（注入实测）。
@@ -257,10 +268,21 @@ mod tests {
     fn no_registered_asset_goes_unreferenced() {
         // 逐条例外：两枚页面路径都是本体，HTML 不会自引用自己，它们由页面路由分发而非资产分发。
         let exceptions: &[&str] = &[POPUP_PATH, LOGIN_PATH];
-        let refs: Vec<String> = local_refs(POPUP_HTML)
-            .into_iter()
-            .chain(local_refs(LOGIN_HTML))
-            .collect();
+        let popup_refs = local_refs(POPUP_HTML);
+        let login_refs = local_refs(LOGIN_HTML);
+        assert!(
+            !popup_refs.is_empty(),
+            "popup 页一条本地引用都没提到 ⇒ 循环空转，本条恒绿"
+        );
+        assert!(
+            !login_refs.is_empty(),
+            "登录页一条本地引用都没提到 ⇒ 循环空转，本条恒绿"
+        );
+        assert!(
+            ASSETS.len() > exceptions.len(),
+            "剔除页面路径后无可对账的登记项 ⇒ 循环空转，本条恒绿"
+        );
+        let refs: Vec<String> = popup_refs.into_iter().chain(login_refs).collect();
         for (path, ..) in ASSETS {
             if exceptions.contains(path) {
                 continue;
