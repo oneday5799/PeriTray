@@ -273,6 +273,8 @@
   "popup.device.tray-remove": "从托盘移除",
   "popup.device.pin-taskbar": "钉到任务栏",
   "popup.device.unpin-taskbar": "移出任务栏",
+  "popup.lan.offline": "与主机的连接已断开",
+  "popup.lan.mismatch": "页面与程序版本不匹配，请在电脑上重新打开",
   "lan.title": "局域网控制",
   "lan.heading": "请输入访问码以继续",
   "lan.placeholder": "访问码",

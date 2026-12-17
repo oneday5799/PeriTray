@@ -1,13 +1,13 @@
 /* popup-devices.js — 主窗口·设备信息 tab：设备列表对账式渲染/右键菜单/连接与托盘项/
  *            A2DP 音频接收接入（可接收设备的连接/断开改走 Sink 会话 + 「音频接收」标签）
- * 加载序 4/5（i18n → common → popup-audio → 本文件 → popup.js）
+ * 加载序 6/7（i18n → lan-transport → common → popup-lan → popup-audio → 本文件 → popup.js）
  * 提供：loadDevices(fresh24g, opts)（供 popup.js 的刷新按钮/focus 刷新调用，
  *       刷新按钮传 true 走 get_devices_fresh 强制现查 2.4G 电量）；
  *       loadA2dpSnapshot()（a2dp-changed 订阅内部调用）；
  *       快照水合与 24g-battery-updated/devices-changed/a2dp-changed 推送订阅（静默重拉）
  * 依赖：common.js（getInvoke/onTauriEvent/CATEGORIES/getDisplayName/showToast/registerContextMenu/
  *       clampMenuPosition/hideAllContextMenus/showDeviceInfoDialog/createSubmenuShell/reconcileCards/
- *       enumLabel/errDetail）/ i18n.js（t/tf）
+ *       enumLabel/errDetail）/ i18n.js（t/tf）/ lan-transport.js（isLanRuntime：快照与埋点的早退）
  */
 // ── 蓝牙状态：数据值与显示词分离 ──────────────────────────
 // ✓ 后端 `wmi_query.rs:20-21` 的 `BT_STATUS_CONNECTED`/`BT_STATUS_PAIRED` 是中文常量，
@@ -97,7 +97,12 @@ function applyDeviceConfig(config) {
 
 const SNAPSHOT_KEY = "pm_devices_snapshot";
 
+// ✓ 判据：局域网页面不落本机快照——快照的意义是「同一台机器重启后秒显」，
+//   存到访客浏览器里既无收益又泄露设备清单（含用户起的别名）。
+// 依据：本文件与下方 `hydrateFromSnapshot` 是这对读写点的唯一实现处，早退在函数内
+//   ⇒ 调用点一律不动，原生窗口行为零变化。
 function saveDevicesSnapshot() {
+  if (window.isLanRuntime()) return;
   try {
     if (!Array.isArray(allDevices) || allDevices.length === 0) return;
     localStorage.setItem(SNAPSHOT_KEY, JSON.stringify({ devices: allDevices }));
@@ -105,6 +110,8 @@ function saveDevicesSnapshot() {
 }
 
 async function hydrateFromSnapshot() {
+  // 判据与位置见 `saveDevicesSnapshot` 头部（读写两点同一条判据）
+  if (window.isLanRuntime()) return false;
   const invoke = getInvoke();
   if (!invoke) return false;
   try {
@@ -145,6 +152,13 @@ function showListPlaceholder(list, text) {
 //   包只装「给用户看」的串，这条边界要有机械表达。
 // ✗ 不得为压低裸中文预算把它塞进语言包。
 function feLog(msg) {
+  // ✓ 判据：局域网页面只 `console`，不发 `frontend_log`——访客的埋点不该落到主机的运行日志里。
+  // 依据：该命令不在 `dispatch::ALLOWED_COMMANDS`，而本函数每次后端推送都会走一遍，
+  //   漏挡就是按秒刷 403（`config-changed` 与电量上报都在上面）。
+  if (window.isLanRuntime()) {
+    console.log("[popup]", msg);
+    return;
+  }
   const invoke = getInvoke();
   if (invoke) invoke("frontend_log", { tag: "popup", msg }).catch(() => {});
 }
