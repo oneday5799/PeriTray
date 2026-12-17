@@ -406,6 +406,10 @@ function createSliderTooltip(slider) {
 
   slider.addEventListener("input", showTooltip);
 
+  // ✓ 判据：滚轮腿自己写值，并成对派发 `input` + `change` 两枚事件。
+  // 依据：Chromium / Edge 实测原生滚轮对 `input[type=range]` 既不改值也不派发任何事件，
+  //   值与两枚事件全由本腿产出；漏掉 `change` 就没有收尾腿——回滚写进模型的真值无人读回
+  //   （两枚守卫见 `updateSliderValue`，收尾口径见 `rollbackDeviceVolume`）。
   slider.addEventListener("wheel", (e) => {
     e.preventDefault();
     const min = parseFloat(slider.min);
@@ -419,6 +423,7 @@ function createSliderTooltip(slider) {
     val = Math.min(Math.max(val, min), max);
     slider.value = val;
     slider.dispatchEvent(new Event("input"));
+    slider.dispatchEvent(new Event("change"));
   }, { passive: false });
 }
 
@@ -1213,8 +1218,12 @@ async function rollbackDeviceVolume(invoke, deviceId, volume) {
   //   （判据见函数头），屏幕上继续留那条更晚的乐观值。
   if (cur && cur.volume !== volume) return;
   if (fresh && cur) cur.volume = fresh.volume;
-  // 拖动中的滑块由 `updateSliderValue` 的 `_isDragging` 守卫挡下回写（唯一写点），
-  // 拇指松开后 `change` 腿的读回才把真值画上——本处不需要额外判拖动。
+  // ✓ 判据：回滚落在守卫期内时，真值由 `change` 腿的「blur + 读回」收尾，两枚守卫各有一条腿交还：
+  //   `_isDragging` 由指针抬起后原生派发的 `change` 覆盖，
+  //   `document.activeElement === slider` 由同一条腿里的 `blur` 覆盖。
+  // 依据：滚轮与键盘改值不经指针事件，靠 `createSliderTooltip` 的滚轮腿自己派发 `change`；
+  //   少这一枚，聚焦中的滚轮微调会把拇指永久留在假值上，而 `updateMuteButton` 不受该守卫
+  //   保护、按真值画 ⇒ 界面自相矛盾。
   renderAudioDevices();
 }
 
