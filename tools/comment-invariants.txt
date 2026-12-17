@@ -336,8 +336,8 @@ src-tauri/src/lan_control/events.rs	const FORWARDED_EVENTS	✓	1
 src-tauri/src/lan_control/events.rs	const FORWARDED_EVENTS	✗	1
 src-tauri/src/lan_control/events.rs	const HELLO_EVENT	✓	1
 src-tauri/src/lan_control/events.rs	const HELLO_EVENT	✗	1
-src-tauri/src/lan_control/events.rs	const RESYNC_EVENT	✓	5
-src-tauri/src/lan_control/events.rs	const RESYNC_EVENT	✗	4
+src-tauri/src/lan_control/events.rs	const RESYNC_EVENT	✓	6
+src-tauri/src/lan_control/events.rs	const RESYNC_EVENT	✗	6
 src-tauri/src/lan_control/events.rs	fn clear	✓	1
 src-tauri/src/lan_control/events.rs	fn close_session	✓	1
 src-tauri/src/lan_control/events.rs	fn control_frame	✗	1
@@ -357,7 +357,7 @@ src-tauri/src/lan_control/events.rs	fn into_stream impl	✓	1
 src-tauri/src/lan_control/events.rs	fn into_stream impl	✗	2
 src-tauri/src/lan_control/events.rs	fn listener_callback_body_stays_bounded	✓	1
 src-tauri/src/lan_control/events.rs	fn live_session	✓	1
-src-tauri/src/lan_control/events.rs	fn new	✓	2
+src-tauri/src/lan_control/events.rs	fn new	✓	3
 src-tauri/src/lan_control/events.rs	fn new	✗	4
 src-tauri/src/lan_control/events.rs	fn now_ms	✗	1
 src-tauri/src/lan_control/events.rs	fn one_stream_per_session_with_replacement	✗	1
@@ -370,6 +370,7 @@ src-tauri/src/lan_control/events.rs	fn published_config_is_filtered_by_the_allow
 src-tauri/src/lan_control/events.rs	fn stream_ends_when_session_expires	✗	1
 src-tauri/src/lan_control/events.rs	fn subscribe	✓	3
 src-tauri/src/lan_control/events.rs	fn subscribe	✗	2
+src-tauri/src/lan_control/events.rs	fn subscribe_rejects_are_typed	✗	1
 src-tauri/src/lan_control/events.rs	fn subscriber_count	✗	1
 src-tauri/src/lan_control/events.rs	fn take_resync_flag	✗	1
 src-tauri/src/lan_control/events.rs	fn total_cap_rejects_new_subscription	✗	1
@@ -515,7 +516,7 @@ src-tauri/src/lan_control/server.rs	fn router	✓	2
 src-tauri/src/lan_control/server.rs	fn run_admitted	✓	2
 src-tauri/src/lan_control/server.rs	fn run_admitted	✗	4
 src-tauri/src/lan_control/server.rs	fn run_fresh	✓	3
-src-tauri/src/lan_control/server.rs	fn run_fresh	✗	5
+src-tauri/src/lan_control/server.rs	fn run_fresh	✗	6
 src-tauri/src/lan_control/server.rs	fn serve_asset	✓	1
 src-tauri/src/lan_control/server.rs	fn session_login	✓	3
 src-tauri/src/lan_control/server.rs	fn session_login	✗	3
@@ -1311,4 +1312,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2425
+# FLOOR	✗+✓ 总数下界	2431

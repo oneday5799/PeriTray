@@ -3,7 +3,7 @@
 //! 依赖：`assets::ASSETS`（可服务路径的唯一口径）、
 //!       `auth::{AuthManager, CSRF_HEADER, SESSION_COOKIE}`、
 //!       `dispatch::{ALLOWED_COMMANDS, execute, is_mutation, parse_command, Executor}`、
-//!       `events::{EventBus, Subscriber}`、
+//!       `events::{EventBus, SubReject, Subscriber}`、
 //!       `model::{BootstrapInfo, CommandRequest, CommandResponse, LanInterface, Limits,
 //!       REMOTE_PROTOCOL_VERSION}`、`network` 的三个纯判定函数、
 //!       `commands::get_locale_pack`、`process::append_verbose_log`、`state::lock_unpoisoned`
@@ -36,7 +36,7 @@ use crate::commands::get_locale_pack;
 use crate::lan_control::assets::{self, ASSETS, POPUP_PATH};
 use crate::lan_control::auth::{AuthManager, CSRF_HEADER, SESSION_COOKIE};
 use crate::lan_control::dispatch::{self, Executor};
-use crate::lan_control::events::{EventBus, SubscriberStream};
+use crate::lan_control::events::{EventBus, SubReject, SubscriberStream};
 use crate::lan_control::model::{
     BootstrapInfo, CommandRequest, CommandResponse, LanError, LanInterface, Limits,
     REMOTE_PROTOCOL_VERSION,
@@ -619,15 +619,18 @@ async fn run_fresh(
 ///   会话）：撤销与到期都在那里断流，✗ 不得把长连接的存活判定推回门里（门只在这条请求上跑一次）。
 /// 依据：§9 明文「会话期限必须在长连接存活期间复核，不能只在握手校验」；订阅成功即占
 ///   §5 的一格名额，直到流析构（`events::SubscriberStream::drop` 摘行）才归还。
-/// ✓ 订阅被拒（总额 16 已满）⇒ 走 `deny(429)` 空体，与门的其他拒绝同一形态；
-///   ✗ 不得挤掉别的会话的连接腾名额（会话归属归认证层裁决，本层只管额度）。
+/// ✓ 订阅被拒按 `SubReject` 两档分流：满额走 `deny(429)`、已关停走 `deny(503)`，与 §7 的
+///   「429 限额 / 503 关停或队列不可用」逐档对齐；✗ 不得挤掉别的会话的连接腾名额
+///   （会话归属归认证层裁决，本层只管额度），✗ 也不得回查总线内部状态区分两档（原因由类型带上）。
 /// 位置：Cookie 缺席这一支今天不可达（门先挡），仍按 fail-closed 取空串——空 token 订阅到的
 ///   流在第一轮 poll 因 `session_is_live("")` 为假即结束；✗ 不得改成 `expect`（panic 会把
 ///   整条连接崩掉，且那条链上没有可上报的调用方）。
 async fn events_stream(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let token = cookie_value(&headers, SESSION_COOKIE).unwrap_or_default();
-    let Ok(subscriber) = state.bus.subscribe(&token) else {
-        return deny(StatusCode::TOO_MANY_REQUESTS);
+    let subscriber = match state.bus.subscribe(&token) {
+        Ok(subscriber) => subscriber,
+        Err(SubReject::Full) => return deny(StatusCode::TOO_MANY_REQUESTS),
+        Err(SubReject::Closed) => return deny(StatusCode::SERVICE_UNAVAILABLE),
     };
     sse_build(subscriber.into_stream(state.auth.clone()))
 }
@@ -2852,5 +2855,44 @@ mod tests {
             frame_of(&mut first_frames).await.is_none(),
             "重连后旧流不得继续占线"
         );
+    }
+
+    /// 判据：总线已关停时新订阅落 **503**（§7「503 关停或队列不可用」档），与满额的 429 不同档。
+    /// 依据：关停是本代际的服务级前提不满足（客户端要等新代际），满额只是限额（退避即可再试）
+    ///   ——两档动作不同，折成一档就是让客户端按错误的原因重试。
+    /// 可证伪：把 `SubReject::Closed` 一支的状态码改回 `TOO_MANY_REQUESTS` ⇒ 本条转红；
+    ///   把 `subscribe` 的关停支折成 `Full` ⇒ 本条同样转红（类型层就分不出两档）。
+    /// ⚠ 本条只钉「关停后的新订阅被拒」，在途长连接的收尾归 `runtime` 的关停链用例。
+    #[tokio::test]
+    async fn events_stream_answers_service_unavailable_when_bus_closed() {
+        let (state, code) = state_with_code().await;
+        let cookie = login_cookie(&state, &code).await;
+        let live = router(state.clone())
+            .oneshot(events_req(Some(&cookie), EVENTS_PATH))
+            .await
+            .unwrap();
+        assert_eq!(live.status(), StatusCode::OK, "关停前必须订阅得上");
+        assert_eq!(state.bus.subscriber_count(), 1, "夹具必须真占了一格");
+        state.bus.shutdown();
+        assert_eq!(
+            state.bus.subscriber_count(),
+            0,
+            "关停必须当场把名额还回去（不等心跳）"
+        );
+        let resp = router(state.clone())
+            .oneshot(events_req(Some(&cookie), EVENTS_PATH))
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "已关停的总线不得回 429（那是在告诉客户端「少开一条连接」）"
+        );
+        assert_eq!(
+            state.bus.subscriber_count(),
+            0,
+            "被拒的一档不得在已关停的表里留行"
+        );
+        assert!(resp.headers().contains_key(header::CONTENT_SECURITY_POLICY));
     }
 }

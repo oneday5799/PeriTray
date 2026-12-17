@@ -97,6 +97,20 @@ struct Slot {
     resync: AtomicBool,
 }
 
+/// 订阅被拒的原因档。
+/// ✓ 两档必须由变体区分（AGENTS 架构纪律 11「两条出口语义不同时必须由类型区分」）：
+///   端点据此分别回 503 / 429，✗ 不得折成一枚 `Err(())` 让调用侧猜。
+/// 依据：协议 §7 的状态归属把「关停或队列不可用」定在 503、「限额」定在 429；两者对客户端
+///   的动作不同——关停要等**新代际**（退避重连才有意义），满额只要少开一条连接。
+/// 位置：分支判定只在 `EventBus::subscribe`，✗ 端点不得回查总线内部状态再判一次。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubReject {
+    /// 本代际总线已关停（`shutdown` 之后不再接受任何订阅）。
+    Closed,
+    /// 总额度 `Limits::MAX_SSE_TOTAL` 已满，且本会话没有可顶掉的旧行。
+    Full,
+}
+
 /// 订阅表的一行：发送端 + 该订阅者的状态。
 /// ✓ `tx` 的唯一持有者就是这张表：`publish` 靠它入队，行被摘掉即 `tx` 析构，
 ///   流侧的 `poll_recv` 随之结束（不必另发关闭信号）。
@@ -149,17 +163,18 @@ impl EventBus {
 
     /// 判据：按会话订阅一条流——同一 token 的旧订阅被**顶掉**（旧流必须收到结束信号），
     ///   ✗ 不得并存两条（那会让一个会话吃掉两格总额度）。
-    /// ✓ 新会话超总额度即拒（`Err(())`，端点折成 429），✗ 不得挤掉别人的连接：会话数上界
+    /// ✓ 新会话超总额度即拒（`Err(SubReject::Full)`，端点折成 429），✗ 不得挤掉别人的连接：会话数上界
     ///   归认证层管，本层不越权替它决定谁该断线。
+    /// ✓ 已关停的总线回 `Err(SubReject::Closed)`（端点折成 503），与满额不同档（判据见 `SubReject`）。
     /// 依据：协议 §5「每会话 1 条，总计最多 16；重复连接替换本会话旧连接」。本函数真正判的
     ///   限额只有总额度一枚，数值取自 `Limits::MAX_SSE_TOTAL`；「每会话 1 条」由「表按 token
     ///   一行 + 插入即顶替」的结构保证，✗ 不得另写一支数 `Limits::MAX_SSE_PER_SESSION` 的分支
     ///   ——那枚常量是口径声明，在本层没有判据地位（无消费点）。
     /// 位置：返回的 `Subscriber` 已占住接收端，`into_stream` 之前事件照样入队——
     ///   「先订阅队列再发 hello」的次序由此保证（见 `HELLO_EVENT` 依据）。
-    pub fn subscribe(&self, session_token: &str) -> Result<Subscriber, ()> {
+    pub fn subscribe(&self, session_token: &str) -> Result<Subscriber, SubReject> {
         if self.shared.closed.load(Ordering::Acquire) {
-            return Err(());
+            return Err(SubReject::Closed);
         }
         let (tx, rx) = mpsc::channel(Limits::EVENT_QUEUE);
         let slot = Arc::new(Slot {
@@ -170,7 +185,7 @@ impl EventBus {
         let mut table = lock_unpoisoned(&self.shared.table);
         // ✓ 先判额度再改表：满则原地返回，旧行原样保留（失败路径不留半新半旧的状态）。
         if !table.contains_key(session_token) && table.len() >= Limits::MAX_SSE_TOTAL {
-            return Err(());
+            return Err(SubReject::Full);
         }
         let baseline = self.shared.seq.load(Ordering::Acquire);
         if let Some(replaced) = table.insert(
@@ -705,6 +720,30 @@ mod tests {
             "被拒的订阅不得在表里留行"
         );
         let _ = again;
+    }
+
+    /// 判据：满额与关停两档拒绝**必须由变体区分**（架构纪律 11），✗ 不得折成同一档。
+    /// 可证伪：把关停支的 `SubReject::Closed` 改成 `Full` ⇒ 第二条转红；把满额支改成
+    ///   `Closed` ⇒ 第一条转红（两条各钉一档，任一折档都只可能同时满足一条）。
+    #[test]
+    fn subscribe_rejects_are_typed() {
+        let bus = EventBus::new(7);
+        for i in 0..Limits::MAX_SSE_TOTAL {
+            let kept = bus.subscribe(&format!("t{i}")).expect("额度内必须接受");
+            assert!(!kept.is_closed());
+        }
+        assert_eq!(
+            bus.subscribe("latecomer").err(),
+            Some(SubReject::Full),
+            "超总额度必须是 Full 一档"
+        );
+        let closed = EventBus::new(8);
+        closed.shutdown();
+        assert_eq!(
+            closed.subscribe("t0").err(),
+            Some(SubReject::Closed),
+            "已关停的总线必须是 Closed 一档，不得与满额同形"
+        );
     }
 
     /// 判据：队列溢出置 `resync_needed`，✗ 不得静默丢事件（前端只能靠序列号缺口触发重拉，
