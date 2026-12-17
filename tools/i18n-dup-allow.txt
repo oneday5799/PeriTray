@@ -20,3 +20,5 @@ enum.category.audio	tray.audio-devices	音频设备	Audio devices	Audio devices	
 enum.category.usb	popup.volume.input	输入设备	Input devices	Input device	语义分档：类目用复数（一类设备），音量行用单数（这一台设备）——数量本身就是语义
 popup.volume.shortcut	settings.nav.shortcut	快捷键	Shortcut	Shortcuts	语义分档：弹窗字段是单条快捷键（Shortcut），设置导航是整页（Shortcuts）
 settings.nav.audio	tray.volume-control	音量控制	Volume control	Volume	语义分档：设置页用全称 Volume control 说明这是一页，托盘菜单按短标签惯例只写 Volume
+error.lan.rate-limited	lan.rate-limited	尝试次数过多，请稍后再试	Too many attempts; try again later	Too many attempts; try again later	刻意同值：错误码表那一枚由 ERROR_CODES 对账、登录页这一枚走 data-i18n，两个 surface 各留一键（✗ 不得合并成一键）
+lan.submit	popup.device.connect	连接	Connect	Connect	刻意同值：同一个动词在登录按钮与设备卡片两处同形，各归自己的页面

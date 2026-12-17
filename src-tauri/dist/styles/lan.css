@@ -1,0 +1,148 @@
+/* lan.css — 局域网控制外观：登录壳 + popup 的连接状态条与断线只读态
+ * 目录：登录壳 → LAN 状态条 → 断线只读态
+ * 依赖：base.css 的主题令牌（本文件只引令牌名，不引它的组件类名）
+ * 提供：.lan-login 一族（login.html）、.lan-status-bar 一族与 .lan-readonly（popup.html 的 LAN 档）
+ * ✓ 颜色一律取 base.css 的真实令牌名且不带回退值：令牌名不在任何闸门里，写错就是静默无色，
+ *   回退值会把这种失败伪装成设计选择。深色态由 base.css 的 html[data-theme="dark"] 整块换值 ⇒
+ *   ✗ 不得在本文件另写第二份深色色值。
+ * ✓ 触控控件取 44px 高度：本页面唯一的读者是手机与平板浏览器，桌面 32px 那一档够不到手指。 */
+
+/* ── 登录壳 ─────────────────────────────────────────── */
+.lan-login {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 16px;
+  padding: 24px;
+  background: var(--page-bg);
+  color: var(--text-primary);
+  font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+}
+
+.lan-login-title {
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.lan-login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lan-code-input {
+  box-sizing: border-box;
+  height: 44px;
+  padding: 0 12px;
+  font-size: 16px; /* 移动端低于 16px 会在聚焦时自动放大页面 */
+  letter-spacing: 2px;
+  border: 1px solid var(--field-border);
+  border-bottom-color: var(--field-border-strong);
+  border-radius: 6px;
+  background: var(--field-bg);
+  color: var(--field-text);
+  outline: none;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.lan-code-input:focus {
+  border-color: var(--field-border-strong);
+  background: var(--field-bg-focus);
+}
+
+.lan-submit {
+  height: 44px;
+  padding: 0 16px;
+  border: none;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--text-on-accent);
+  font-family: inherit;
+  font-size: 15px;
+  cursor: pointer;
+  transition: background 0.167s var(--ease-standard);
+}
+
+.lan-submit:hover {
+  background: var(--accent-hover);
+}
+
+.lan-submit:disabled {
+  opacity: .5;
+  cursor: default;
+}
+
+/* 失败提示恒占一行：出现与消失都不推动下面的说明文字移位 */
+.lan-error-text {
+  color: var(--danger);
+  font-size: 13px;
+  min-height: 18px;
+}
+
+.lan-note {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* 只给读屏与输入法留可访问名，视觉上不占位（同页文案仍走 data-i18n） */
+.lan-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* ── LAN 状态条 ─────────────────────────────────────── */
+.lan-status-bar {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--panel-border);
+  background: var(--page-bg);
+  color: var(--text-secondary);
+}
+
+.lan-status-bar.show {
+  display: flex;
+}
+
+.lan-status-bar--offline {
+  color: var(--danger);
+}
+
+.lan-status-bar button {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--field-border);
+  border-radius: 4px;
+  background: var(--control-bg);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.lan-status-bar button:hover {
+  background: var(--control-bg-hover);
+}
+
+/* ── 断线只读态 ─────────────────────────────────────── */
+/* ✓ 判据：断线期间只让这两类按钮不可点。
+ * ✗ 不得扩成整页 `pointer-events: none`——音量滑块在局域网下仍然可用。
+ * 依据：`.connect-btn` 由 `popup-devices.js:339` 生成、`.mute-btn` 由 `popup-audio.js:681`
+ *   生成，两支都不在 `popup.html` 里 ⇒ 定位只能用类名，✗ 不得改成 id 选择器。
+ * 位置：`.lan-readonly` 整页类由 popup 侧的连接状态施加，本文件只管呈现。 */
+.lan-readonly .connect-btn,
+.lan-readonly .mute-btn {
+  pointer-events: none;
+  opacity: .55;
+}

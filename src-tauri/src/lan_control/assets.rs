@@ -1,12 +1,13 @@
-//! 局域网控制的静态资产白名单：编译期内嵌 popup 运行所需的文件与「路径 → 内容」路由表。
+//! 局域网控制的静态资产白名单：编译期内嵌两支页面运行所需的文件与「路径 → 内容」路由表。
 //!
 //! 依赖：无运行期依赖（内容在编译期由 `include_str!` 从 `src-tauri/dist` 取磁盘副本）
-//! 提供：`ASSETS` / `POPUP_PATH` / `POPUP_HTML` / `BASE_CSS` / `POPUP_CSS` / `I18N_JS` /
-//!       `COMMON_JS` / `POPUP_AUDIO_JS` / `POPUP_DEVICES_JS` / `POPUP_JS` /
+//! 提供：`ASSETS` / `POPUP_PATH` / `LOGIN_PATH` / `POPUP_HTML` / `LOGIN_HTML` / `BASE_CSS` /
+//!       `POPUP_CSS` / `LAN_CSS` / `I18N_JS` / `COMMON_JS` / `POPUP_AUDIO_JS` /
+//!       `POPUP_DEVICES_JS` / `POPUP_JS` / `LAN_LOGIN_JS` /
 //!       `render_popup_html` / `mime_of`
 //!
-//! ✓ 白名单即「编译期内嵌的文件清单」：新增 popup 依赖必须同批登记，漏登记会在真机上表现为
-//!   控制台 404 而页面半瞎（`check.mjs` 只查磁盘与 HTML 引用一致，运行期那一档看不见）。
+//! ✓ 白名单即「编译期内嵌的文件清单」：新增 popup 或登录页的依赖必须同批登记，漏登记会在真机上
+//!   表现为该条引用 404、页面半瞎（`check.mjs` 只查磁盘与 HTML 引用一致，运行期那一档看不见）。
 //!   引用集 ↔ 登记集的双向对账由本文件末尾两条用例兜。
 //! ✗ 不得改成「按请求路径读磁盘」：安装目录在 MSIX 下只读且 frontendDist 已编译期内嵌
 //!   （见 AGENTS「开发与调试」），运行时读盘 = 发布件必然 404。
@@ -18,21 +19,33 @@
 ///   标记只在远端响应上由 `render_popup_html` 注入。
 pub const POPUP_HTML: &str = include_str!("../../dist/popup.html");
 
-/// popup 的两条样式与五条脚本 = `dist/popup.html:7-8` 与 `:68-72` 的实测引用清单。
+/// 两支页面各自的样式与脚本引用清单：popup = `dist/popup.html:7-8` 与 `:68-72`（两条样式 +
+/// 五条脚本），登录壳 = `dist/login.html:7-8` 与 `:25-26`（两条样式 + 两支脚本）。
 /// ⚠ 行序按引用序排，纯为读表对齐：`ASSETS` 是按键查表的常量表，浏览器里的执行序只由 HTML
 ///   的标签序决定（popup 顶层代码隐式依赖 `common.js` 先执行，见 AGENTS「前端架构备忘」），
 ///   表序对运行期零影响。引用集与登记集的互相覆盖由两条测试对账：
-///   `every_popup_reference_is_registered` 与 `no_registered_asset_goes_unreferenced`。
+///   `every_page_reference_is_registered` 与 `no_registered_asset_goes_unreferenced`。
 pub const BASE_CSS: &str = include_str!("../../dist/styles/base.css");
 pub const POPUP_CSS: &str = include_str!("../../dist/styles/popup.css");
+pub const LAN_CSS: &str = include_str!("../../dist/styles/lan.css");
 pub const I18N_JS: &str = include_str!("../../dist/scripts/i18n.js");
 pub const COMMON_JS: &str = include_str!("../../dist/scripts/common.js");
 pub const POPUP_AUDIO_JS: &str = include_str!("../../dist/scripts/popup-audio.js");
 pub const POPUP_DEVICES_JS: &str = include_str!("../../dist/scripts/popup-devices.js");
 pub const POPUP_JS: &str = include_str!("../../dist/scripts/popup.js");
+pub const LAN_LOGIN_JS: &str = include_str!("../../dist/scripts/lan-login.js");
+
+/// 登录壳页面本体：只有访问码输入框，✗ 不得扩成第二套控制页面（控制面在 popup）。
+/// ✓ 与 popup 的磁盘副本同一口径——不带运行时标记，也不经任何渲染改写。
+pub const LOGIN_HTML: &str = include_str!("../../dist/login.html");
 
 /// popup 的请求路径（唯一口径：路由表、页面判定与渲染入口都引这里）。
 pub const POPUP_PATH: &str = "/popup.html";
+
+/// 登录页的请求路径（未认证时的跳转目标）。
+/// ✗ 不得在 `server` 侧再留同值私有常量：页面路径与这张表同源，两处各改一半就是
+///   「表里有、门里无」那一类缺陷。
+pub const LOGIN_PATH: &str = "/login.html";
 
 // ── 路由表 ──────────────────────────────────────────────
 
@@ -46,8 +59,10 @@ pub const POPUP_PATH: &str = "/popup.html";
 ///   两者的一致性由 `asset_table_mimes_agree_with_mime_of` 逐行钉住。
 pub const ASSETS: &[(&str, &str, &str)] = &[
     (POPUP_PATH, "text/html; charset=utf-8", POPUP_HTML),
+    (LOGIN_PATH, "text/html; charset=utf-8", LOGIN_HTML),
     ("/styles/base.css", "text/css; charset=utf-8", BASE_CSS),
     ("/styles/popup.css", "text/css; charset=utf-8", POPUP_CSS),
+    ("/styles/lan.css", "text/css; charset=utf-8", LAN_CSS),
     (
         "/scripts/i18n.js",
         "text/javascript; charset=utf-8",
@@ -72,6 +87,11 @@ pub const ASSETS: &[(&str, &str, &str)] = &[
         "/scripts/popup.js",
         "text/javascript; charset=utf-8",
         POPUP_JS,
+    ),
+    (
+        "/scripts/lan-login.js",
+        "text/javascript; charset=utf-8",
+        LAN_LOGIN_JS,
     ),
 ];
 
@@ -118,7 +138,7 @@ pub fn render_popup_html() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{mime_of, ASSETS, POPUP_HTML, POPUP_PATH};
+    use super::{mime_of, ASSETS, LOGIN_HTML, LOGIN_PATH, POPUP_HTML, POPUP_PATH};
 
     /// 判据：`ASSETS` 每行的 MIME 字面量必须与 `mime_of(路径)` 同值，且路径唯一、
     ///   以 `/` 开头、不含 `..`。
@@ -139,13 +159,20 @@ mod tests {
         }
     }
 
-    /// 判据：popup 的页面路径必须登记在表里（`server` 的页面判定与 302 目标都靠它）。
-    /// 可证伪：删掉 `ASSETS` 里 `POPUP_PATH` 那一行 ⇒ 断言转红。
+    /// 判据：两支页面（popup 与登录页）的页面路径都必须登记在表里（`server` 的页面判定、
+    ///   无会话可读名单与 302 目标都靠它）。
+    /// 依据：页面路径不在 HTML 的引用清单里（没有页面自引用），双向对账看不见它 ⇒ 缺席时
+    ///   真机表现是「302 到 /login.html 拿到 404」，与漏登记一条样式同一类缺陷。
+    /// 可证伪：删掉 `ASSETS` 里 `POPUP_PATH` 或 `LOGIN_PATH` 那一行 ⇒ 对应断言转红。
     #[test]
-    fn popup_page_is_registered() {
+    fn page_paths_are_registered() {
         assert!(
             ASSETS.iter().any(|(p, ..)| *p == POPUP_PATH),
             "popup 页面缺席白名单"
+        );
+        assert!(
+            ASSETS.iter().any(|(p, ..)| *p == LOGIN_PATH),
+            "登录页缺席白名单"
         );
         assert!(
             !POPUP_HTML.contains("data-runtime"),
@@ -176,8 +203,9 @@ mod tests {
 
     /// 判据（测试侧口径）：从 HTML 取 `src="…"` / `href="…"` 的属性值，只留**本地**形态，
     ///   并按页面的挂载位置补成绝对路径。
-    /// 依据：popup 的引用全是无斜杠开头的相对路径，而页面同时挂在 `/popup.html` 与 `/` 下 ⇒
-    ///   两种挂载位置的解析结果同为 `/styles/…` 与 `/scripts/…`，与 `ASSETS` 的行同形可比。
+    /// 依据：两支页面的引用全是无斜杠开头的相对路径，popup 又同时挂在 `/popup.html` 与 `/` 下 ⇒
+    ///   两种挂载位置的解析结果同为 `/styles/…` 与 `/scripts/…`（登录页只挂 `/login.html` 一处），
+    ///   与 `ASSETS` 的行同形可比。
     ///   外链 / `data:` / 片段形态一律跳过：它们本来就不该进白名单（取值含 `:` 即这两类之一）。
     /// ⚠ 本函数只读 HTML、不查表 ⇒ 才能作为「登记集」之外的独立一侧。
     fn local_refs(html: &str) -> Vec<String> {
@@ -199,39 +227,47 @@ mod tests {
         out
     }
 
-    /// 判据：`popup.html` 引用的每一条本地资产都必须登记在 `ASSETS` 里。
+    /// 判据：`popup.html` 与 `login.html` 引用的每一条本地资产都必须登记在 `ASSETS` 里。
     /// 依据：漏登记在真机上表现为该条引用 404、页面半瞎；而按表自证的三条用例（分发命中、
-    ///   MIME 对账、磁盘对账）与 `check.mjs` 都只比对表自身 ↔ 磁盘，看不出「表少了 popup 要的那行」。
-    /// 可证伪：删掉 `("/scripts/i18n.js", …)` 那一行 ⇒ 本条单独转红（注入实测）。
+    ///   MIME 对账、磁盘对账）与 `check.mjs` 都只比对表自身 ↔ 磁盘，看不出「表少了页面要的那行」。
+    ///   引用集取两支页面的**并集**：只扫一支就等于让另一支脱保。
+    /// 可证伪：删掉 `("/scripts/i18n.js", …)` 或 `("/scripts/lan-login.js", …)` 那一行 ⇒
+    ///   本条单独转红（注入实测）。
     #[test]
-    fn every_popup_reference_is_registered() {
-        let refs = local_refs(POPUP_HTML);
+    fn every_page_reference_is_registered() {
+        let refs: Vec<String> = local_refs(POPUP_HTML)
+            .into_iter()
+            .chain(local_refs(LOGIN_HTML))
+            .collect();
         assert!(!refs.is_empty(), "一条引用都没提到 ⇒ 本条恒绿，判据失效");
         for path in &refs {
             assert!(
                 ASSETS.iter().any(|(p, ..)| *p == path.as_str()),
-                "popup 引用未登记进白名单: {path}"
+                "页面引用未登记进白名单: {path}"
             );
         }
     }
 
-    /// 判据：`ASSETS` 里不得有 popup 用不到的登记项（多登记 = 把未引用资产摆上局域网）。
+    /// 判据：`ASSETS` 里不得有两支页面都用不到的登记项（多登记 = 把未引用资产摆上局域网）。
     /// ✗ 不得为了消掉假红把比对放宽成子串 / 前缀匹配 —— 放宽后本条与上一条同时失效。
     /// 可证伪：加一行 `("/scripts/settings.js", "text/javascript; charset=utf-8", …)`——正文取
     ///   该文件的磁盘真身（`include_str!`），免把「正文 ↔ 磁盘」那一判混进红集合 ⇒ 本条与
     ///   `server` 侧「白名单外路径 404」那一判同时转红（注入实测）。
     #[test]
     fn no_registered_asset_goes_unreferenced() {
-        // 逐条例外：`POPUP_PATH` 是页面本体，HTML 不会自引用它，它由页面路由分发而非资产分发。
-        let exceptions: &[&str] = &[POPUP_PATH];
-        let refs = local_refs(POPUP_HTML);
+        // 逐条例外：两枚页面路径都是本体，HTML 不会自引用自己，它们由页面路由分发而非资产分发。
+        let exceptions: &[&str] = &[POPUP_PATH, LOGIN_PATH];
+        let refs: Vec<String> = local_refs(POPUP_HTML)
+            .into_iter()
+            .chain(local_refs(LOGIN_HTML))
+            .collect();
         for (path, ..) in ASSETS {
             if exceptions.contains(path) {
                 continue;
             }
             assert!(
                 refs.iter().any(|r| r == path),
-                "登记了 popup 未引用的资产: {path}"
+                "登记了页面未引用的资产: {path}"
             );
         }
     }

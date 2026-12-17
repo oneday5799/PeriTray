@@ -60,7 +60,7 @@ import { execFileSync } from "node:child_process";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const DIST = path.join(ROOT, "src-tauri", "dist");
-const PAGES = ["popup.html", "settings.html"];
+const PAGES = ["popup.html", "settings.html", "login.html"];
 
 const KEYWORDS = new Set(
   ("if for while switch catch function return var let const new delete typeof void " +
@@ -82,6 +82,9 @@ const BROWSER_GLOBALS = new Set(
     "open", "close", "focus", "blur", "scrollTo", "scrollBy", "structuredClone",
     "crypto", "navigator", "location", "history", "screen", "performance",
     "RegExp", "Map", "Set", "Symbol", "Proxy", "Reflect", "Function",
+    // EventSource：局域网侧的事件流构造器。依据：Node 无这枚全局，而第 2 类审计按
+    //   `new EventSource(` 抓标识符（负向后顾只看前一个字符）⇒ 不登记就是必然的假红。
+    "EventSource",
   ],
 );
 

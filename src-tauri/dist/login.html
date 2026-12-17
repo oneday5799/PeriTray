@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-i18n="lan.title">局域网控制</title>
+  <link rel="stylesheet" href="styles/base.css">
+  <link rel="stylesheet" href="styles/lan.css">
+</head>
+<body>
+  <!-- 认证壳：只有一个访问码输入框，✗ 不得扩成第二套控制页面（控制面在 popup.html）。
+       ✓ 样式只引 base.css + lan.css、脚本只引 i18n.js + lan-login.js：四者都在
+         assets::ASSETS 在册，漏一条登记真机就是 404 的空白页。
+       ✗ 不得写内联 style 属性或事件属性：远端 CSP 的 script-src / style-src 只放 'self'。 -->
+  <main class="lan-login">
+    <h1 class="lan-login-title" data-i18n="lan.heading">请输入访问码以继续</h1>
+    <form class="lan-login-form" id="lan-form">
+      <label class="lan-sr-only" for="lan-code" data-i18n="lan.placeholder">访问码</label>
+      <input class="lan-code-input" id="lan-code" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" data-i18n-placeholder="lan.placeholder" placeholder="访问码">
+      <button class="lan-submit" id="lan-submit" type="submit" data-i18n="lan.submit">连接</button>
+    </form>
+    <p class="lan-error-text" id="lan-error" role="alert"></p>
+    <p class="lan-note" data-i18n="lan.note">只有同一局域网内的设备能访问；传输未加密</p>
+  </main>
+  <script src="scripts/i18n.js"></script>
+  <script src="scripts/lan-login.js"></script>
+</body>
+</html>

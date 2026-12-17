@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Semaphore, SetOnce};
 
 use crate::commands::get_locale_pack;
-use crate::lan_control::assets::{self, ASSETS, POPUP_PATH};
+use crate::lan_control::assets::{self, ASSETS, LOGIN_PATH, POPUP_PATH};
 use crate::lan_control::auth::{AuthManager, CSRF_HEADER, SESSION_COOKIE};
 use crate::lan_control::dispatch::{self, Executor};
 use crate::lan_control::events::{EventBus, SubReject, SubscriberStream};
@@ -47,12 +47,6 @@ use crate::state::lock_unpoisoned;
 
 // ── 路径口径 ────────────────────────────────────────────
 
-/// 登录页路径：未认证时的跳转目标。
-/// ⚠ 这里只登记**路径**，不登记内容——登录页文件缺席磁盘，登记进 `assets::ASSETS`
-///   会让那一侧编译失败（`include_str!` 的路径必须已存在）。
-/// ⚠ 因此 302 的目标现在**返回 404**：登录页内容尚未登记，登记后由 `ASSETS` 分发。
-///   ✗ 不得为这条中间态改路由，也不得在门里特判登录页。
-const LOGIN_PATH: &str = "/login.html";
 /// 引导端点：无会话即可取「协议版本 + 语言 + 是否已认证」。
 const BOOTSTRAP_PATH: &str = "/api/v1/bootstrap";
 /// 会话端点：换取 / 撤销 Cookie（POST 与 DELETE 同路径）。
@@ -105,6 +99,9 @@ fn known_path(path: &str) -> bool {
 ///   POST 它的目的就是换会话，要求先有会话是循环。
 /// 依据：登录页要在「无会话」状态下就能加载 ⇒ 它引用的样式与脚本必须公开；页面本身承载
 ///   控制面结构，不属于这一档。
+/// ✓ 登录页的内容随 `assets::ASSETS` 登记 ⇒ `redirect_to_login` 的 302 目标可达，分发走
+///   `fallback(serve_asset)` 按表命中即可。✗ 不得为它单开一条 `.route`，也不得在本判之外
+///   再加第二处登录页特判（同一档位两处各判一半 = 改一处就漏）。
 fn public_path(path: &str) -> bool {
     if path == LOGIN_PATH || path == BOOTSTRAP_PATH || path == SESSION_PATH {
         return true;
@@ -993,6 +990,7 @@ fn insert_session_cookie(resp: &mut Response, token: &str, max_age_secs: u64) {
 /// 未登录访问页面 → 302 到登录页。
 /// 依据：顶层导航只有 GET 会走到这里，302 与 303/307 对 GET 的处理一致；取 302 与协议
 ///   §7 那张表的说法对齐（✗ 不得改成 307：那要求客户端保留方法与请求体）。
+/// 位置：目标路径口径 = `assets::LOGIN_PATH`。
 fn redirect_to_login() -> Response {
     let mut resp = deny(StatusCode::FOUND);
     resp.headers_mut()
@@ -1214,15 +1212,16 @@ mod tests {
     }
 
     /// 判据：页面与资产响应都带 CSP，且 `connect-src 'self'` —— 页面不得再向别的主机发请求。
-    /// ⚠ 探针用 `/styles/popup.css`（公开资产，恒 200），不用 `/login.html`：登录页只登记了
-    ///   路径、文件还不存在，用它拿到的 404 会把「响应头齐全」这条判据悄悄验成假。
+    /// 依据：探针取 `/login.html`——它是页面档、由 `fallback(serve_asset)` 按 `ASSETS` 分发，
+    ///   于是同一判顺带钉住「登录页已登记且 302 目标可达」（未登记时这里拿到 404）。
+    /// 可证伪：删掉 `ASSETS` 里 `LOGIN_PATH` 那一行 ⇒ 本条红在状态码断言上。
     #[tokio::test]
     async fn responses_carry_csp() {
         let app = router(test_state().await);
         let resp = app
             .oneshot(
                 Request::builder()
-                    .uri("/styles/popup.css")
+                    .uri("/login.html")
                     .header("Host", "192.168.1.10:17890")
                     .body(Body::empty())
                     .unwrap(),
