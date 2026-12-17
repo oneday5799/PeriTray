@@ -1212,6 +1212,15 @@ async function rollbackDeviceVolume(invoke, deviceId, volume) {
     console.error("Failed to re-read volume after write failure:", e);
     return;
   }
+  // ✓ 判据：非数组载荷与读失败走同一条腿（留 console、直接 return），本支 ✗ 不得向上抛穿写腿。
+  // 依据：`devices.find` 在 try 之外，`lan-transport` 允许「成功但 `data: null`」的合法形态，
+  //   抛穿会把整支 `setDeviceVolume` 转成 reject，并给 `toggleDeviceMute` 那条
+  //   「`.now` 能抛的只有两种」的枚举添上第三种（判据见那里）。
+  // 位置：回滚腿的容错只在这一处，✗ 调用点不再各判一遍 `Array.isArray`。
+  if (!Array.isArray(devices)) {
+    console.error("Failed to re-read volume after write failure: non-array payload");
+    return;
+  }
   const fresh = devices.find(d => d.id === deviceId);
   const cur = audioDevices.find(d => d.id === deviceId);
   // ⚠ 不等 = 往返窗口里已有更晚的意图进模型 ⇒ 本笔回滚作废：不动模型也不上屏
