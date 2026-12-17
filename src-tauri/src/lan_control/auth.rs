@@ -277,7 +277,6 @@ impl AuthManager {
     /// 当前访问码。✓ 只由本机命令调用（设置页展示/复制）。
     /// ⚠ 空串 = 随机源不可用的唯一表达：调用方必须按空串走失败分支，
     ///   ✗ 不得把空串当合法码上屏（那时任何输入都配不上它，界面却会显示成「码是空的」）。
-    #[allow(dead_code)]
     pub fn access_code(&self) -> String {
         self.access_code.clone().unwrap_or_default()
     }
@@ -289,7 +288,6 @@ impl AuthManager {
     ///   一条借用户之手重置锁定的通道。
     /// ✓ 随机源失败时旧码与既有会话一律不动、返回空串（口径同 `access_code` 的空串信号）：
     ///   先赋值后判失败会留下「码变空 + 全员被踢」，重启前无人能再登录。
-    #[allow(dead_code)]
     pub fn rotate_access_code(&mut self) -> String {
         let Some(fresh) = random_url_safe(ACCESS_CODE_BYTES) else {
             return String::new();
@@ -938,7 +936,9 @@ mod tests {
     }
 
     /// 判据：换发访问码后旧码一律失效、新码可登录，且新码与旧码不同。
-    /// 可证伪：`rotate_access_code` 里漏掉 `revoke_all` 由上一条用例覆盖；漏掉换码 ⇒ 本条转红。
+    /// 可证伪：漏掉换码 ⇒ 本条转红；`rotate_access_code` 里漏掉 `revoke_all` 本条测不到
+    ///   （换码前未建会话），该档的机械钉是 `server.rs::reset_access_code_revokes_live_sessions`
+    ///   的换码后旧 Cookie 打命令端点 401 一档。
     #[test]
     fn rotated_code_replaces_the_old_one() {
         let now = clock_at(0);

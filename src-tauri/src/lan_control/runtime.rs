@@ -350,12 +350,18 @@ impl Supervisor {
     ///   放宽成对外 API（`Supervisor::auth` 那枚测试面不是生产出口）。
     /// ✓ 锁序同 `Inner::peek`：`LAN_RUNTIME` 临界区里只克隆句柄，出临界区才摸 `LAN_AUTH`
     ///   （成对持有即新边，判据见 `state.rs` 第二节「`LAN_RUNTIME` → 其余 LAN 锁 = 不存在」）。
-    /// ⚠ 服务未起（认证器缺失）⇒ 返回空串：沿用 `AuthManager::access_code` 的「空 = 无码」
-    ///   口径，✗ 不得为「无码」新增错误码——设置页在关闭态也要渲染这个事实。
+    /// ✓ 三档口径：① 未起服务（拿不到认证器句柄）、② 已起服务但访问码缺失（随机源失败，
+    ///   口径见 `auth.rs::AuthManager::access_code` 的「空串 = 随机源不可用的唯一表达」）
+    ///   一律回 `None`，③ 有码回 `Some`。未装配没有 `Supervisor`，那一档由命令层自持。
+    /// 依据：①② 对用户的动作一致（无码可上屏 ⇒ 重试 / 检查系统熵），✗ 不得为区分两档
+    ///   再引一枚枚举（第三档没有独立处置）。
+    /// ⚠ 下游交接：命令层把 `None` 投成空串（`get_lan_control_access_code`），设置页读到
+    ///   空串必须按「无访问码」渲染，✗ 不得渲染成「码是空的」。
     /// 位置：`AuthManager::{access_code, rotate_access_code}` 在生产编译图的唯一消费点。
-    pub fn access_code(&self) -> String {
-        self.auth_handle()
-            .map_or_else(String::new, |auth| lock_unpoisoned(&auth).access_code())
+    pub fn access_code(&self) -> Option<String> {
+        let auth = self.auth_handle()?;
+        let code = lock_unpoisoned(&auth).access_code();
+        (!code.is_empty()).then_some(code)
     }
 
     /// 判据：重置 = 换发新码并撤销全部会话，两步在同一动作内完成，唯一实现点是
@@ -363,11 +369,12 @@ impl Supervisor {
     ///   也在那一函数里），✗ 不得在本层再写一枚 `revoke_all`——同一判据两处各写必改一半。
     /// 依据：重置的动机是踢掉已连着的设备；只换码不撤会话，旧 Cookie 在 TTL 内仍可控制本机，
     ///   重置就退化成只影响新登录的弱操作。
-    /// ⚠ 空串 = 未起或随机源失败（口径见 `Supervisor::access_code`），由调用方分流。
-    pub fn rotate_access_code(&self) -> String {
-        self.auth_handle().map_or_else(String::new, |auth| {
-            lock_unpoisoned(&auth).rotate_access_code()
-        })
+    /// ✓ 三档口径同 `Supervisor::access_code`（①② 回 `None`、③ 回 `Some` 新码）；
+    ///   命令层把 `None` 档投成 `busy` 失败（写命令失败腿不得回 `Ok`，纪律 4）。
+    pub fn rotate_access_code(&self) -> Option<String> {
+        let auth = self.auth_handle()?;
+        let fresh = lock_unpoisoned(&auth).rotate_access_code();
+        (!fresh.is_empty()).then_some(fresh)
     }
 
     /// 判据：访问码两条腿与测试面 `Supervisor::auth` 共用的认证器句柄克隆——唯一实现点
@@ -1328,6 +1335,48 @@ mod tests {
             "同一网卡换了地址必须判失效"
         );
         assert!(!still_bound(&[], &bound), "网卡表为空必须判失效");
+    }
+
+    /// 判据：访问码两条委托腿在 `Supervisor` 层只做句柄克隆、出锁后才摸 `LAN_AUTH`——
+    ///   轮换回的新码必须与从 `sup.auth()`（起服代际的认证器）读到的码**同一枚**。
+    /// ✗ 不得只断言「返回非空」了事——那对「委托对象取错」（摸了另一枚 `AuthManager`）
+    ///   完全失明，必须与 `sup.auth()` 的读值配对才钉住委托目标。
+    /// ✓ 三档口径同 `Supervisor::access_code` 文档：未起服 ⇒ 两腿都 `None`（① 无句柄与
+    ///   ② 有句柄无码合并档）；起服后读腿轮换前回旧码、轮换后回新码。
+    /// 可证伪（注入实测）：把 `Supervisor::auth_handle` 体改成恒回 `None` ⇒ 本条起服档转红。
+    #[tokio::test(flavor = "current_thread")]
+    async fn access_code_legs_delegate_to_the_live_auth() {
+        let h = harness(None);
+        assert_eq!(
+            h.sup.access_code(),
+            None,
+            "未起服（拿不到认证器句柄）⇒ 读腿必须回 None"
+        );
+        assert_eq!(
+            h.sup.rotate_access_code(),
+            None,
+            "未起服 ⇒ 重置腿同样回 None，不得凭空发码"
+        );
+        let st = h.sup.apply(enable_opts(free_port())).await.unwrap();
+        assert_eq!(st.phase, LanPhase::Running);
+        let old = h.sup.access_code().expect("起服且随机源可用 ⇒ 必须有码");
+        let fresh = h
+            .sup
+            .rotate_access_code()
+            .expect("起服且随机源可用 ⇒ 重置必须发得出码");
+        assert!(!old.is_empty() && !fresh.is_empty(), "Some 档不得是空串");
+        assert!(fresh != old, "重置必须换发不同的码");
+        // ✓ 码值比较一律 `assert!` + 静态文案：`assert_eq`/`assert_ne` 失败会把两侧值
+        //   打进 panic 输出，访问码不得进测试日志（`auth.rs` / `server.rs` 同口径）。
+        let auth = h.sup.auth().expect("运行中的服务必须有认证器");
+        assert!(
+            lock_unpoisoned(&auth).access_code() == fresh,
+            "轮换回的码必须与起服代际认证器里的同一枚（委托对象取错即本条转红）"
+        );
+        assert!(
+            h.sup.access_code().as_deref() == Some(fresh.as_str()),
+            "轮换后读腿必须返回新码"
+        );
     }
 
     fn row(id: &str, address: &str) -> LanInterface {
