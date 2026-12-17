@@ -6,6 +6,9 @@
 // 用法：node tools/local/verify-lan-routes.mjs            # 真服务
 //       node tools/local/verify-lan-routes.mjs --selftest # 无需实例：注入假 transport 跑同一批断言
 // 退出码：0 全绿 / 1 有断言红 / 2 前置条件缺席 / 3 脚本自身出错
+//         130 收到 SIGINT / SIGTERM：尽力恢复原配置后退出；恢复腿挂死时第二次信号 131 强退
+// ⚠ 恢复腿只在 JS 还活着时生效：被强杀、控制台被关闭、断电都不进 JS ⇒ 仍可能把本机留在
+//   「服务开启」的态，需人工核对设置页。
 // 位置：本脚本**不是闸门**（不进 pre-commit / CI），判据全文与真机风险清单见 Wiki。
 import http from "node:http";
 import net from "node:net";
@@ -491,10 +494,42 @@ async function runLive() {
   }
   let srvPort = initialPort;
   const gated = CHECKS.map((c) => c.id);
-  // ✓ 恢复动作进 finally：中途抛错也要把开关还原，否则脚本把用户的机器留在开着的状态。
+  // ✓ 判据：恢复只有一支实现（`restoreOriginal`），finally 与信号腿共用——两处各写一份迟早改一半。
+  const restoreOriginal = async () =>
+    cdpInvoke("set_lan_control_options", {
+      options: {
+        enabled: Boolean(original.enabled),
+        port: original.port || srvPort,
+        interface_id: original.interface_id ?? "",
+      },
+    });
+  // ✓ 判据：收到 SIGINT / SIGTERM 必须先尽力恢复再退出——`set_lan_control_options` 经
+  //   `commit_intent` 落盘，脚本留下的是用户的配置文件而不是运行时态。
+  // 依据：恢复腿带 1500ms 上限，第二次信号直接强退 ⇒ 恢复腿挂死时用户仍能脱身（131）。
+  let signalled = false;
+  for (const sig of ["SIGINT", "SIGTERM"]) {
+    process.on(sig, () => {
+      if (signalled) process.exit(131);
+      signalled = true;
+      console.error(`收到 ${sig}：尽力恢复原配置后退出（被强杀仍可能留残留，需人工核对设置页）`);
+      Promise.race([
+        restoreOriginal().catch((e) => {
+          console.error(`恢复腿出错（需人工核对设置页）：${String(e && e.message ? e.message : e).split("\n")[0]}`);
+          return null;
+        }),
+        new Promise((r) => setTimeout(r, 1500)),
+      ]).finally(() => process.exit(130));
+    });
+  }
+  // ✓ 判据：恢复动作既进 finally 也进信号腿——finally 只覆盖 JS 异常，`process.on` 覆盖
+  //   Ctrl-C 与终止信号。
+  // ✗ 不得据此以为还原有保证：强杀、控制台被关闭、断电都不进 JS。
   try {
+    // ✓ 判据：下发不得改用户的网卡选择——网卡身份不是本脚本的依赖（请求地址从
+    //   `started.address` 现取），写 `interface_id: ""` 会让服务绑到自动选出的网卡，对刻意
+    //   锁定网卡的用户等于悄悄放宽入站边界。
     const started = await cdpInvoke("set_lan_control_options", {
-      options: { enabled: true, port: initialPort, interface_id: "" },
+      options: { enabled: true, port: initialPort, interface_id: original.interface_id ?? "" },
     });
     if (started.phase !== "running" || !started.address) {
       console.error(`服务未起来：phase=${started.phase} address=${started.address ?? "（无）"} error=${JSON.stringify(started.error ?? null)}`);
@@ -504,8 +539,9 @@ async function runLive() {
     const host = started.address.replace(/:\d+$/, "");
     srvPort = portOf(started);
     if (!srvPort) {
-      console.error(`前置条件缺席：running 态的 address 解析不出端口（address=${started.address}）。`);
-      failAll(gated, "状态未交出端口");
+      // ⚠ 服务确实起来了、只是没交出端口：这不算「环境缺席」，十一类记红收 1 比借 2 号退出码诚实。
+      console.error(`running 态未交出端口（address=${started.address}）：十一类全部记红。`);
+      failAll(gated, "running 态未交出端口");
       return report(findings);
     }
     const origin = `http://${host}:${srvPort}`;
@@ -634,14 +670,18 @@ async function runLive() {
     return 3;
   } finally {
     try {
-      await cdpInvoke("set_lan_control_options", {
-        options: {
-          enabled: Boolean(original.enabled),
-          port: original.port || srvPort,
-          interface_id: original.interface_id ?? "",
-        },
-      });
-      console.log(`已恢复开关：enabled=${Boolean(original.enabled)} port=${original.port} interface_id="${original.interface_id ?? ""}"`);
+      const back = await restoreOriginal();
+      const phase = back && back.phase;
+      // ✓ 判据：只有相位落在预期档才报「已恢复」，意外态必须点名「需人工核对」——
+      //   无条件报成功会让用户以为配置已还原而不去核对。
+      const expected = original.enabled
+        ? phase === "running"
+        : phase === "stopped" || phase === "failed";
+      if (expected) {
+        console.log(`已恢复开关：enabled=${Boolean(original.enabled)} port=${original.port} interface_id="${original.interface_id ?? ""}" phase=${phase}`);
+      } else {
+        console.error(`恢复相位意外：phase=${phase}（期望 ${original.enabled ? "running" : "stopped/failed"}）⇒ 需人工核对设置页`);
+      }
     } catch (e) {
       console.error(`恢复开关失败（需人工核对设置页）：${String(e.message).split("\n")[0]}`);
     }
