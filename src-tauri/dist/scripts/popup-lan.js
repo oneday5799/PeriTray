@@ -111,7 +111,12 @@ window.showLanHostOnlyToast = function () {
   const retry = document.getElementById("lan-reconnect");
   const logout = document.getElementById("lan-logout");
   if (!bar || !label || !retry || !logout) {
-    console.error("[lan] status bar / logout nodes missing in popup.html");
+    // ✓ 判据：早退日志必须点名本处取的四枚节点（✗ 不得只写「状态条节点缺失」一类的概括）——
+    //   四枚里缺哪一枚决定了是 HTML 结构被改还是脚本取错了 id。
+    // 依据：这是运行时日志文本、不是界面文案，不进语言包。
+    console.error("[lan] popup.html nodes missing:",
+      "lan-status-bar=" + !!bar, "lan-status-text=" + !!label,
+      "lan-reconnect=" + !!retry, "lan-logout=" + !!logout);
     return;
   }
 
