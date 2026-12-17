@@ -179,8 +179,9 @@
 /* ── 断线只读态 ─────────────────────────────────────── */
 /* ✓ 判据：断线期间只让这两类按钮不可点。
  * ✗ 不得扩成整页 `pointer-events: none`——音量滑块在局域网下仍然可用。
- * 依据：`.connect-btn` 由 `popup-devices.js:353` 生成、`.mute-btn` 由 `popup-audio.js:681`
- *   生成，两支都不在 `popup.html` 里 ⇒ 定位只能用类名，✗ 不得改成 id 选择器。
+ * 依据：`.connect-btn` 由 `popup-devices.js:353` 生成、`.mute-btn` 由 `popup-audio.js:819` 与
+ *   `:1029` 生成，两支都不在 `popup.html` 里 ⇒ 定位只能用类名。
+ * ✗ 不得改成 id 选择器。
  * 位置：`.lan-readonly` 整页类由 popup 侧的连接状态施加，本文件只管呈现。 */
 .lan-readonly .connect-btn,
 .lan-readonly .mute-btn {
@@ -251,7 +252,8 @@
  * 依据：桌面弹窗的三档宽度是 300 / 360 / 420 DIP，全部落在 560 以内 ⇒ 少了运行时限定，
  *   这段会连本机窗口的右键菜单一起改掉（`popup.rs` 的 popup_size_dims）。 */
 @media (max-width: 560px) {
-  /* ✓ 判据：菜单限高 60vh 并自带滚动，✗ 不得靠把条目缩小去凑。
+  /* ✓ 判据：菜单限高 60vh 并自带滚动。
+   * ✗ 不得靠把条目缩小去凑。
    * 依据：条目高度由 `.context-menu-item` 的 32px 下限决定，手机上十几条一列就会顶出视口；
    *   钳到 60vh 后 clampMenuPosition 量到的 offsetHeight 恒在视口内，上下都不出界。 */
   body[data-runtime="lan"] .context-menu {
@@ -259,7 +261,8 @@
     overflow-y: auto;
   }
 
-  /* ✓ 判据：二级子菜单改为同层展开（`position: static`），✗ 不再侧向弹出。
+  /* ✓ 判据：二级子菜单改为同层展开（`position: static`）。
+   * ✗ 不再侧向弹出。
    * 依据：createSubmenuShell 的 finish() 把 submenu 追加在自己的父菜单节点里 ⇒ static 之后
    *   它落在同一列的末尾；脚本写的 inline left/top 对 static 元素无效，✗ 不需要 !important 覆盖。
    * ⚠ 条目多于屏幕时子菜单出现在列表末尾，需滚动才看到——真机观感未验。 */

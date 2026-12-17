@@ -1054,7 +1054,8 @@ function createAudioSessionCard(session) {
     e.preventDefault();
     showSessionContextMenu(e.clientX, e.clientY, session);
   });
-  // ✓ 判据：同音频设备卡——按 `card.dataset.sessionId` 现查会话对象，✗ 不闭包捕获 session。
+  // ✓ 判据：同音频设备卡——按 `card.dataset.sessionId` 现查会话对象。
+  // ✗ 不闭包捕获 session。
   window.appendLanMenuButton(card, (x, y) => {
     const sess = audioSessions.find((s) => s.id === card.dataset.sessionId);
     if (sess) showSessionContextMenu(x, y, sess);
@@ -1208,9 +1209,10 @@ async function toggleDeviceMute(deviceId, volumeWriter) {
       //   绕开 `.now` 直调则与拖动腿并发、旧值可后落地。
       // ⚠ prevVolume 取的是本地 cur.volume——input 帧已同步写过它，`.now` 之前无需再读一次。
       // ✓ 判据：恢复腿失败就地吞掉、继续走读回。
-      // 依据：它有两条失败路径——音量写入的往返 reject、调用点漏传 volumeWriter（TypeError），
-      //   两条都不改变「静音已经切换」这个事实；让它冒到外层 catch 会让卡片停在「没按到的
-      //   静音态」，而紧随的 get_audio_devices 读回才是界面唯一的真相来源。
+      // 依据：这条 await 能抛的只有两种——调用点漏传 volumeWriter（TypeError）、`fn` 同步抛异常；
+      //   网络往返的失败到不了这里（`.now` 返回的 gate 成败两腿都 resolve）。两种都不改变
+      //   「静音已经切换」这个事实，而让它冒到外层 catch 会让卡片停在「没按到的静音态」——
+      //   紧随的 get_audio_devices 读回才是界面唯一的真相来源。
       try {
         if (isForceMute) {
           const intended = forceMutePrevVolume[devName];

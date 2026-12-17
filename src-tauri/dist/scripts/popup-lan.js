@@ -6,7 +6,8 @@
  *       common.js 的 hideAllContextMenus / showToast，i18n.js 的 t()（换文案要过语言包，✗ 不得内联中文）*/
 
 // ── 卡片菜单按钮（唯一实现点）─────────────────────────────
-// ✓ 判据：菜单图标逐个 createElementNS 组装，✗ 不拼 innerHTML。
+// ✓ 判据：菜单图标逐个 createElementNS 组装。
+// ✗ 不拼 innerHTML。
 // 依据：局域网响应的 CSP 是 `script-src 'self'`，且 innerHTML 会把字符串当结构解析
 //   （同 common.js 的 createChevronIcon，它是纯 createElementNS 形态；createCheckIcon 仍拼了
 //   一条 path，✗ 不照抄那一行）。
@@ -30,7 +31,8 @@ function makeDotsIcon() {
   return svg;
 }
 
-// ✓ 判据：落点只给按钮矩形，出界避让交给菜单自己；✗ 本函数不得再算一遍视口边界。
+// ✓ 判据：落点只给按钮矩形，出界避让交给菜单自己。
+// ✗ 本函数不得再算一遍视口边界。
 // 依据：各 show*ContextMenu 定位时统一调 common.js 的 clampMenuPosition（两页共用），
 //   在这里重复钳制会出现两套边界口径。
 function openAnchoredMenu(btn, openFn) {
@@ -40,7 +42,8 @@ function openAnchoredMenu(btn, openFn) {
   openFn(r.right, r.top + r.height / 2);
 }
 
-// ✓ 判据：本函数是卡片菜单按钮的唯一构造点；非局域网运行时直接返回 null，✗ 桌面不构造节点。
+// ✓ 判据：本函数是卡片菜单按钮的唯一构造点；非局域网运行时直接返回 null。
+// ✗ 桌面不构造节点。
 // 依据：运行时判据只在 window.isLanRuntime 一处实现（口径见 lan-transport.js），调用点不得再判。
 // 位置：样式在 lan.css 的 `.lan-menu-btn` 一族，幂等守卫靠类名查询 ⇒ 复用卡片不会长出第二枚。
 window.appendLanMenuButton = function (card, openFn) {
@@ -108,7 +111,7 @@ window.showLanHostOnlyToast = function () {
   const retry = document.getElementById("lan-reconnect");
   const logout = document.getElementById("lan-logout");
   if (!bar || !label || !retry || !logout) {
-    console.error("[lan] status bar nodes missing in popup.html");
+    console.error("[lan] status bar / logout nodes missing in popup.html");
     return;
   }
 
@@ -151,8 +154,9 @@ window.showLanHostOnlyToast = function () {
     }
   }
 
-  // ✓ 判据：重连走传输层的入口，✗ 不得 `location.reload()`——文档本身由主机下发，
-  //   主机没起来时刷新会把页面换成浏览器的错误页，连状态条都不剩。
+  // ✓ 判据：重连走传输层的入口。
+  // ✗ 不得 `location.reload()`——文档本身由主机下发，主机没起来时刷新会把页面换成
+  //   浏览器的错误页，连状态条都不剩。
   retry.addEventListener("click", () => window.lanReconnect());
 
   // ✓ 判据：退出入口与状态条**平级**、进入局域网态即点亮。
