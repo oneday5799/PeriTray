@@ -87,7 +87,7 @@
 //!
 //! | 符号 | 定义处 | 说明 |
 //! |---|---|---|
-//! | `LAN_RUNTIME` | `lan_control/runtime.rs::Inner::runtime` | 生命周期 actor 的代际状态位与收尾把手（`Runtime`）。✓ 锁内只搬字段与 `take()` 走句柄；绑定、枚举网卡、await、落盘、广播五类动作一律在锁外——把手留在锁里 await 会让状态读腿卡在整个关停窗口上 |
+//! | `LAN_RUNTIME` | `lan_control/runtime.rs::Inner::runtime` | 生命周期 actor 的代际状态位与收尾把手（`Runtime`）。✓ 锁内只搬字段、`take()` 走句柄，以及对**已持有**句柄的 `is_finished()`（只读任务头的一位原子量、不取第二把锁 ⇒ 不入锁序表）；绑定、枚举网卡、await、落盘、广播五类动作一律在锁外——把手留在锁里 await 会让状态读腿卡在整个关停窗口上 |
 //! | `LAN_AUTH` | `lan_control/runtime.rs::Inner::start` 构造，`server.rs::AppState::auth` 与 `runtime::Runtime::auth` 共持同一枚（包 `auth::AuthManager`） | 会话表 + 失败预算 + 访问码。锁内只做查表/建会话/撤销（纯内存），Cookie 比对与期限判定都在里面，无 IO |
 //! | `LAN_FRESH_SLOT` | `lan_control/server.rs::Admission::fresh_slot` | 强制现查的单飞登记槽。锁内只搬 `Arc`（换槽/摘槽/比对指针），等待者靠 `Notify` 在锁外被唤醒 |
 //! | `LAN_EVENT_TABLE` | `lan_control/events.rs::Shared::table` | SSE 订阅表（键是会话 token）。锁内只有克隆载荷 + 有界 `try_send` + 置原子标志，✗ 不得写日志 |

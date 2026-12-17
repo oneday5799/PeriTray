@@ -1511,8 +1511,10 @@ use crate::lan_control::network;
 use crate::lan_control::runtime::Supervisor;
 
 /// 服务状态读取：设置页状态卡首屏与事件（`lan-control-status-changed`）兜底刷新共用。
-/// ✓ 纯内存读 ⇒ 允许同步命令（口径同 `get_config`）：`Supervisor::status` 锁内只克隆
-///   内存字段，不碰 Win32 / 磁盘 / await，不属纪律 6 的主线程重活；
+/// ✓ 默认纯内存读 ⇒ 允许同步命令（口径同 `get_config`）：`Supervisor::status` 锁内只克隆
+///   内存字段，不碰 Win32 / 磁盘 / await，不属纪律 6 的主线程重活；唯一例外是 `Inner::peek`
+///   的 actor 对账支——它补写一次状态并播一次广播，仍不触 Win32 / await / 磁盘
+///   （日志腿 `append_log` 是内存入队，不同步落盘）；
 ///   ✗ 不得据此推成「LAN 命令一律同步」——下面两条含阻塞腿的都必须是 async。
 /// ✓ 未装配（`lan_control::install` 未跑）时返回 `LanStatus::stopped(desired)`，
 ///   ✗ 不得报错——装配失败态设置页也要渲染「未开启」；`desired` 现读配置快照，

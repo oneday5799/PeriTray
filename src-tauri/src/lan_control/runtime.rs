@@ -366,7 +366,7 @@ impl Supervisor {
     }
 
     /// 判据：即时读，✗ 不等消费任务——设置页每次刷新都要能拿到状态，绑定排队时也要回话。
-    /// ✓ 锁内只克隆字段，`EventBus` 的订阅表锁在出锁之后才摸（纪律 1 + 锁序，见 `state.rs`）。
+    /// ✓ 锁内只克隆字段（`peek` 的改判支另取一趟写，判据见该处），`EventBus` 的订阅表锁在出锁之后才摸（纪律 1 + 锁序，见 `state.rs`）。
     /// 依据：`client_count` 取 SSE 占用名额数而不是会话数——一格订阅确实占着 §5 的名额，
     ///   而一条会话可以暂时没有流（口径见 `events::EventBus::subscriber_count`）。
     pub fn status(&self) -> LanStatus {
