@@ -1,10 +1,10 @@
 /* settings.js — 设置页·入口框架：init 装配/导航与 tab 切换/ComboBox 装配薄壳/更新检测横切流程/
  *            NumberBox 焦点装配/材质浮层背景/config-changed 与 locale-changed 与 settings-tab 监听/自绘标题栏装配
- * 加载序 9/9（最后执行，调用各分区脚本提供的 init 系列与刷新函数）
+ * 加载序 10/10（最后执行，调用各分区脚本提供的 init 系列与刷新函数）
  * 提供：saveConfig/createCheckableMenu/bindToggle/createToggle/createExpandableCard/
  *       initComboBox/runUpdateCheck/copyToClipboard/showUpdateErrorFlyout/renderUpdateInfobar/
  *       updateFlyoutBackdrop 等框架级共享函数
- * 依赖：common.js 全局 API + 各分区脚本(settings-general/shortcut/devices/audio/taskbar/about) */
+ * 依赖：common.js 全局 API + 各分区脚本(settings-lan/general/shortcut/devices/audio/taskbar/about) */
 let config = null;
 // 「基线副本」= 本页**上次从后端收到的整份快照**。
 // saveConfig() 会把它随请求一起发回，后端据此算出用户真正改了哪些字段，
@@ -725,6 +725,7 @@ async function init() {
     acceptConfig(await invoke("get_config"), { keepLocalEdits: false });
 
     applyThemeMode(config.theme_mode || "follow_system");
+    initLanTab();
     initGeneralTab();
     initUpdateSettings();
     initLogSettings();
@@ -796,6 +797,11 @@ onTauriEvent("config-changed", async (event) => {
   //   否则用户停在任务栏 tab 上会一直看到旧名字。
   if (typeof window.refreshTaskbarWidgetCardList === "function") {
     window.refreshTaskbarWidgetCardList();
+  }
+  // LAN 卡片的三字段不在 `config` 的写入口里（`guard_lan_fields` 回填），
+  // 但服务可能在这趟广播前被别处启停 ⇒ 状态整份重读一次，口径同任务栏已添加清单。
+  if (typeof window.refreshLanStatus === "function") {
+    window.refreshLanStatus();
   }
   const listEl = document.getElementById("device-shortcut-list");
   if (listEl) initDeviceShortcutSettings();

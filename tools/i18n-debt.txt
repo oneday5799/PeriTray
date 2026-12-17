@@ -16,6 +16,7 @@ src-tauri/dist/scripts/settings-about.js	0
 src-tauri/dist/scripts/settings-audio.js	0
 src-tauri/dist/scripts/settings-devices.js	0
 src-tauri/dist/scripts/settings-general.js	0
+src-tauri/dist/scripts/settings-lan.js	0
 src-tauri/dist/scripts/settings-shortcut.js	0
 src-tauri/dist/scripts/settings-taskbar.js	0
 src-tauri/dist/scripts/settings.js	1

@@ -139,6 +139,73 @@
         </label>
       </div>
 
+      <!-- 局域网控制：明细区默认收起，由 settings-lan.js 按 desired.enabled 点亮 -->
+      <div class="card lan-card">
+        <div class="card-left">
+          <span class="card-title" data-i18n="settings.lan.title">局域网控制</span>
+          <div class="card-desc" data-i18n="settings.lan.desc">开启后，同一局域网内的设备可访问本机的控制页面</div>
+        </div>
+        <label class="toggle">
+          <input type="checkbox" id="toggle-lan-control">
+          <span class="slider"></span>
+        </label>
+        <div class="lan-details" hidden>
+          <div class="lan-status-line">
+            <span class="lan-status-text lan-phase-stopped" id="lan-status"></span>
+            <span class="lan-clients" id="lan-clients"></span>
+          </div>
+          <div class="lan-error-line" hidden>
+            <span class="lan-error" id="lan-error"></span>
+            <button class="lan-mini-btn" id="btn-lan-retry" data-i18n="settings.lan.retry">重试</button>
+          </div>
+          <div class="lan-run" hidden>
+            <div class="lan-row" id="lan-address-row">
+              <span class="lan-row-label" data-i18n="settings.lan.address">访问地址</span>
+              <span class="lan-row-value" id="lan-address"></span>
+              <button class="lan-mini-btn" id="btn-lan-copy-address" data-i18n="common.copy">复制</button>
+            </div>
+            <div class="lan-row">
+              <span class="lan-row-label" data-i18n="settings.lan.port">端口</span>
+              <input type="text" id="lan-port" class="lan-port-input" inputmode="numeric" maxlength="5">
+              <span class="lan-row-hint" id="lan-port-hint" data-i18n="settings.lan.port.hint">1024-65535；修改后立即生效</span>
+            </div>
+            <div class="lan-row">
+              <span class="lan-row-label" data-i18n="settings.lan.interface">网卡</span>
+              <div class="win-combo-box" id="combo-lan-interface">
+                <button class="win-combo-btn" role="combobox" aria-expanded="false">
+                  <span class="win-combo-content" data-i18n="settings.lan.interface.auto">自动选择</span>
+                  <span class="win-combo-chevron">
+                    <svg width="12" height="12" viewBox="0 0 8.098 4.598" fill="none" xmlns="http://www.w3.org/2000/svg">
+                      <path d="M0.195 0.195C0.39 0 0.708 0 0.903 0.195L4.049 3.342 7.195 0.195C7.39 0 7.708 0 7.903 0.195C8.098 0.39 8.098 0.708 7.903 0.903L4.403 4.403C4.208 4.598 3.89 4.598 3.695 4.403L0.195 0.903C0 0.708 0 0.39 0.195 0.195Z" fill="currentColor"/>
+                    </svg>
+                  </span>
+                </button>
+                <div class="win-combo-flyout">
+                  <div class="win-combo-items-presenter">
+                    <!-- 首项同时是 settings-lan.js 克隆网卡条目的结构模板 -->
+                    <button class="win-combo-item" data-value="">
+                      <span class="win-combo-item-layout">
+                        <span class="win-combo-item-pill"></span>
+                        <span class="win-combo-item-content" data-i18n="settings.lan.interface.auto">自动选择</span>
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="lan-row" id="lan-access-row">
+              <span class="lan-row-label" data-i18n="settings.lan.access-code">访问码</span>
+              <span class="lan-row-value" id="lan-access-code">••••••••••••••••</span>
+              <button class="lan-mini-btn" id="btn-lan-access-toggle" data-i18n="settings.lan.access-code.show">显示</button>
+              <button class="lan-mini-btn" id="btn-lan-copy-code" data-i18n="common.copy">复制</button>
+              <button class="lan-mini-btn" id="btn-lan-reset-code" data-i18n="settings.lan.access-code.reset">重置访问码</button>
+            </div>
+            <div class="lan-note" data-i18n="settings.lan.security.http">页面走 HTTP 明文，仅适合可信局域网，请勿转发到公网</div>
+            <div class="lan-note" id="lan-firewall-hint" data-i18n="settings.lan.firewall.hint">若其他设备打不开页面，请在 Windows 防火墙为 PeriTray 放行专用网络入站</div>
+          </div>
+        </div>
+      </div>
+
       <div class="card">
         <div class="card-left">
           <span class="card-title" data-i18n="settings.general.language.title">软件语言</span>
@@ -1071,6 +1138,7 @@
 
   <script src="scripts/i18n.js"></script>
   <script src="scripts/common.js"></script>
+  <script src="scripts/settings-lan.js"></script>
   <script src="scripts/settings-general.js"></script>
   <script src="scripts/settings-shortcut.js"></script>
   <script src="scripts/settings-devices.js"></script>

@@ -733,3 +733,144 @@ html[data-theme="dark"] .win-infobar.win-infobar-error {
     display: none;
   }
 }
+/* ── 局域网控制卡片（设置页·通用） ─────────────────────── */
+/* ✓ 状态色只跟 `phase` 走；整块的显隐由 settings-lan.js 的 applyLanStatus
+   切 hidden，本文件只管「显示成什么样」，✗ 不得在这里再判一次开关。 */
+.lan-card {
+  flex-wrap: wrap;
+}
+
+.lan-details {
+  flex: 0 0 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0 12px;
+}
+
+.lan-status-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.lan-status-text {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.lan-clients {
+  font-size: 12px;
+  color: var(--text-secondary, #666);
+}
+
+.lan-phase-stopped { color: var(--text-tertiary, #888); }
+.lan-phase-starting,
+.lan-phase-stopping { color: var(--text-secondary, #666); }
+.lan-phase-running { color: var(--accent); }
+.lan-phase-failed { color: var(--danger); }
+
+.lan-error-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.lan-error {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--danger);
+}
+
+.lan-run {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lan-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lan-row-label {
+  flex: 0 0 64px;
+  font-size: 13px;
+  color: var(--text-primary, #1a1a1a);
+}
+
+.lan-row-value {
+  font-size: 13px;
+  color: var(--text-secondary, #666);
+  word-break: break-all;
+}
+
+.lan-row-hint {
+  font-size: 12px;
+  color: var(--text-tertiary, #888);
+}
+
+/* ✓ 端口框用 `type=text` + `inputmode=numeric`，✗ 不用 `type=number`：原生
+   步进箭头把滚轮当成改值，非法输入还会被浏览器清成空串，回滚读数就没了。
+   高度与同行 combobox 对齐，改一处必须同改另一处。 */
+.lan-port-input {
+  width: 84px;
+  height: 30px;
+  padding: 4px 8px;
+  box-sizing: border-box;
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-size: 14px;
+  color: var(--field-text, #1a1a1a);
+  background: var(--field-bg, rgba(255, 255, 255, 0.7));
+  border: 1px solid var(--field-border-strong, #888);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  outline: none;
+  text-align: center;
+}
+
+.lan-port-input:hover {
+  background: var(--field-bg-hover, rgba(249, 249, 249, 0.5));
+}
+
+.lan-port-input:focus {
+  background: var(--field-bg-focus, #fff);
+  border-bottom-color: var(--accent);
+}
+
+.lan-mini-btn {
+  height: 30px;
+  padding: 4px 10px;
+  font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  font-size: 13px;
+  white-space: nowrap;
+  color: var(--text-primary, #1a1a1a);
+  background: transparent;
+  border: 1px solid var(--control-border, #d0d0d0);
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background 0.167s var(--ease-standard, ease), color 0.167s;
+}
+
+.lan-mini-btn:hover { background: var(--control-bg-hover, rgba(0, 0, 0, 0.04)); }
+
+.lan-mini-btn:active {
+  background: var(--control-bg-pressed, rgba(0, 0, 0, 0.08));
+  color: var(--pressed-text, #5c5c5c);
+}
+
+.lan-mini-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.lan-note {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-tertiary, #888);
+}

@@ -2438,4 +2438,80 @@ mod tests {
             );
         }
     }
+
+    /// 判据：设置页与本机 LAN 命令之间的字段名必须逐字同形（snake_case）；远程页面那套
+    ///   驼峰（`dispatch.rs` 的参数体）与本面口径相反，✗ 不得互推、也不得据本面改远程面。
+    /// 依据：`LanControlOptions` 带 `deny_unknown_fields`，`LanControlOptions` / `LanStatus`
+    ///   两个结构都无 `rename_all`（`lan_control::model`）⇒ JS 写成驼峰时命令整体反序列化
+    ///   失败、状态字段读成 `undefined`，运行时既不报错也不进闸门（JS 字面量无人比对），
+    ///   本用例是这一接缝唯一的机械防线。
+    /// ✓ 两个方向都要测：`from_value` 是命令真正走的腿，只测 `to_value` 方向对参数体失明。
+    /// 可证伪：给 `LanControlOptions` 加 `#[serde(rename_all = "camelCase")]` ⇒ ①② 同时转红；
+    ///   把 `settings-lan.js` 里的 `interface_id` 写成 `interfaceId` ⇒ ④ 转红。
+    #[test]
+    fn settings_side_options_wire_keeps_snake_case() {
+        use crate::lan_control::model::{LanControlOptions, LanStatus};
+
+        // ① snake_case 三字段必须解析成功且逐字段落位
+        let ok: LanControlOptions = serde_json::from_value(serde_json::json!({
+            "enabled": true,
+            "port": 5777,
+            "interface_id": "eth-1",
+        }))
+        .expect("`interface_id` 是本机命令真正接受的字段名");
+        assert!(ok.enabled);
+        assert_eq!(ok.port, 5777);
+        assert_eq!(ok.interface_id, "eth-1");
+
+        // ② 拒绝档：驼峰写法必须失败，✗ 不得为迁就前端把 `deny_unknown_fields` 摘掉
+        let camel = serde_json::from_value::<LanControlOptions>(serde_json::json!({
+            "enabled": true,
+            "port": 5777,
+            "interfaceId": "eth-1",
+        }));
+        assert!(
+            camel.is_err(),
+            "驼峰键必须被拒：静默忽略会让界面把已选网卡显示成「自动选择」"
+        );
+
+        // ③ 回程状态的键名同样保持 snake_case（设置页按名取值）
+        let value = serde_json::to_value(LanStatus::stopped(LanControlOptions {
+            enabled: true,
+            port: 5777,
+            interface_id: "eth-1".to_string(),
+        }))
+        .expect("LanStatus 必须可序列化");
+        let map = value.as_object().expect("状态载荷必须是对象");
+        assert!(
+            map.contains_key("client_count") && !map.contains_key("clientCount"),
+            "在线数应读 `client_count`"
+        );
+        assert_eq!(
+            map.get("phase").and_then(|v| v.as_str()),
+            Some("stopped"),
+            "phase 取小写串，✗ 既不是变体名 `Running` 也不是序号"
+        );
+        assert_eq!(
+            map.get("desired")
+                .and_then(|d| d.get("interface_id"))
+                .and_then(|v| v.as_str()),
+            Some("eth-1"),
+            "嵌套的 `desired` 内部字段名不因层级而变"
+        );
+
+        // ④ 钉调用点文本：JS 侧的字段名只能从这里对账，浏览器外没有第二个观察者
+        let js = include_str!("../dist/scripts/settings-lan.js");
+        for banned in ["interfaceId", "clientCount", "prefixLen"] {
+            assert!(
+                !js.contains(banned),
+                "settings-lan.js 出现驼峰字段 {banned}：本机管理面是 snake_case 口径"
+            );
+        }
+        for required in ["interface_id", "client_count", "set_lan_control_options"] {
+            assert!(
+                js.contains(required),
+                "settings-lan.js 未出现应有字段 {required}：对账锚点已失效"
+            );
+        }
+    }
 }
