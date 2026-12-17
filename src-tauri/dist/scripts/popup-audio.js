@@ -675,6 +675,8 @@ async function loadAudioDevices() {
     hiddenAudioDevices = cfg.hidden_audio_devices || [];
     audioDeviceNames = cfg.device_names || {};
     deviceShortcuts = cfg.device_shortcuts || {};
+    // 界面已与后端真值重新对齐 ⇒ 解除音量写腿的「本轮已报」锁（判据在 `volumeWriteFaulted` 头注释）。
+    volumeWriteFaulted.clear();
     // ✓ 右键菜单「钉到任务栏/移出任务栏」要判当前状态 ⇒ 设备就绪后拉一次共用名单。
     //    不 await：菜单在用户右键时才用，届时早已拿到；不阻塞音量页首屏。
     window.refreshTaskbarPinnedNames();
@@ -1160,14 +1162,51 @@ async function setSessionDevice(session, direction, deviceId) {
   }
 }
 
+// 音量写腿的「本轮已报」锁：记下正在被同一故障拖累的设备。
+// ✓ 判据：一轮写入连发（一次拖动的 input 帧、一次静音恢复的补发笔）至多一条 toast、一次真值回滚；
+//   锁只在界面与后端真值重新对齐时解除——写入成功腿清该设备，`loadAudioDevices` 整表读回清全部。
+// 依据：`throttle(setDeviceVolume, 150)` 把连发压成一笔在途 + 末值补发，服务不可达时每笔都失败，
+//   逐笔上屏会把一条原因刷成十几遍、逐笔读回还会与仍在途的拖动笔互相覆盖。
+// 位置：音量写腿的失败去重只在本 Set，✗ 调用点不得再各写一份计时器或计数。
+const volumeWriteFaulted = new Set();
+
 async function setDeviceVolume(deviceId, volume) {
   const invoke = getInvoke();
   if (!invoke) return;
   try {
     await invoke("set_device_volume", { deviceId, volume });
+    volumeWriteFaulted.delete(deviceId);
   } catch (e) {
     console.error("Failed to set volume:", e);
+    if (volumeWriteFaulted.has(deviceId)) return;
+    volumeWriteFaulted.add(deviceId);
+    showToast(tf("popup.volume.set-volume-failed", { detail: errDetail(e) }), null, true);
+    await rollbackDeviceVolume(invoke, deviceId);
   }
+}
+
+// 音量乐观写的反向补偿：写失败后把该设备的音量改回服务端真值。
+// ✓ 判据：回滚只读服务端真值，✗ 不得改回「本轮拖动前的本地值」——滑块 input 已把乐观值写进
+//   `audioDevices`，本地链上没有任何一格存过可信的写前值。
+// 依据：后端没改音量就不会发 `volume-changed` / `audio-devices-changed`（两条回灌腿都不会到），
+//   所以界面唯一的真相来源是再读一次 `get_audio_devices`（与 `setDeviceMute` 成功腿同一形状）。
+// 位置：音量乐观写的反向补偿只在这一支；节流与在途串行仍在 `throttle`，✗ 不在这里另立。
+async function rollbackDeviceVolume(invoke, deviceId) {
+  let devices;
+  try {
+    devices = await invoke("get_audio_devices");
+  } catch (e) {
+    // ⚠ 真值也读不到时不再叠第二条 toast：同一故障已由上面那条上屏，此处只留 console。
+    //   界面暂留乐观值由「整表读回」腿（`loadAudioDevices`）与传输层离线口径兜。
+    console.error("Failed to re-read volume after write failure:", e);
+    return;
+  }
+  const fresh = devices.find(d => d.id === deviceId);
+  const cur = audioDevices.find(d => d.id === deviceId);
+  if (fresh && cur) cur.volume = fresh.volume;
+  // 拖动中的滑块由 `updateSliderValue` 的 `_isDragging` 守卫挡下回写（唯一写点），
+  // 拇指松开后 `change` 腿的读回才把真值画上——本处不需要额外判拖动。
+  renderAudioDevices();
 }
 
 async function setDeviceMute(deviceId, muted) {

@@ -270,6 +270,7 @@
   "popup.volume.spatial-system": "空间音效（系统设置）",
   "popup.volume.spatial-failed": "设置空间音效失败：{detail}",
   "popup.volume.set-device-failed": "设置设备失败：{detail}",
+  "popup.volume.set-volume-failed": "设置音量失败：{detail}",
   "popup.volume.shortcut": "快捷键",
   "popup.volume.shortcut-title": "设置设备快捷键",
   "popup.volume.shortcut-hint": "点击输入框后按下键盘组合键，用于快速切换到此设备。在设置中开启共享开关后，多个设备可共用同一快捷键，按下时按设备列表顺序循环切换。",
