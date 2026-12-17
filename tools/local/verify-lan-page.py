@@ -436,9 +436,12 @@ def run_live(argv):
     url = url or os.environ.get("LAN_PAGE_URL")
     # ✓ 判据：访问码只准经环境变量进进程。
     # ✗ 不得接命令行入参。
-    # 依据：Windows 下 CreateProcess 的命令行整串可被同机任意进程经工具快照读到（任务管理器
-    #   详细信息列、Get-CimInstance Win32_Process 都算），环境块则要调试权限才读得到；
-    #   这枚串能换取接管主机的会话，故按凭据对待。地址不是凭据，`--url` 留在命令行。
+    # 依据：命令行与环境块同在 PEB→ProcessParameters，同用户进程读两者都要
+    #   PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ，默认 DACL 就给进程创建者，
+    #   不存在「环境块要调试权限」那档不对称；成立的差别在工具面——任务管理器的命令行
+    #   列与 Get-CimInstance Win32_Process 会整串带出，还会进 Sysmon EID 1 与 shell 历史，
+    #   环境块没有常规工具会顺手打印。这枚串能换取接管主机的会话，故按凭据对待；
+    #   地址不是凭据，`--url` 留在命令行。
     # 位置：本脚本的凭据入口只有这一行，✗ 下游取码处不再各读一遍环境变量。
     code = os.environ.get("LAN_ACCESS_CODE")
     if not code:

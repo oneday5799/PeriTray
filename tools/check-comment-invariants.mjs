@@ -427,9 +427,13 @@ function scanFile(abs) {
   const commentByLine = new Map(commentLinesOf(src, lex).map((c) => [c.no, c.text]));
   const marks = new Map();
   const commentLines = [];
-  // ⚠ 锚名语义：`X impl` = 判据位于 impl 块内（块内项没有独立符号名，锚退到所属 impl），
-  //   `<file>` = 通读全文没有可用符号锚——这两种锚按名字检索源码必然落空，
-  //   ✗ 不得据此判「这条判据本来没登记」。
+  // ⚠ 两种合成锚按名字检索源码都会落空，语义各自如下：
+  //   `<file>` = 该注释位于本文件**第一条被识别符号声明行之前**，同文件后面照样可以有
+  //     具名锚（账本里 `events.rs` 既有 `<file>` 两行、也有 `const FORWARDED_EVENTS` 等）；
+  //   `X impl` = 上一条被识别符号 `X` 之后出现过 impl 行，`X` 与该 impl **不必有隶属关系**
+  //     （账本里 `model.rs` 的 `const REMOTE_PROTOCOL_VERSION impl`：常量在文件级，
+  //     紧接的 impl 是 `impl LanError`），块内有名字的项会另起锚。
+  // ✗ 不得据此判「这条判据本来没登记」。
   let anchor = "<file>";
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i];
@@ -657,7 +661,9 @@ if (fs.existsSync(WIKI_DIR)) {
 //   同一符号双写、或 ✓ 与 ✗ 相邻连用（含仅隔空格的形态）拦：一行只写一条判据，
 //   同行多符号会让「按行锚定的登记表」与判据条目对不上号。
 //   ⚠ `STACK_RE` 只命中紧邻形态——被正文隔开的同行多判据不会转红，那一档靠评审兜；
-//   加宽正则会把存量一次刷红，等于把评审禁则硬接成闸门，故禁则宽于闸门。
+//   加宽正则会把存量一次刷红，等于把评审禁则硬接成闸门，故禁则宽于闸门；
+//   ⚠ 加宽还会命中本文件解释连用的那几行（它们自己就是两种符号同形）⇒ 真要加宽
+//     须同批给闸门文件加豁免。
 // ✓ 本条走 `SYMBOL_DIRS` 口径（含 `src-tauri/dist` 的 `.js`/`.html`/`.css` 与
 //   `tools/local/*.py`）——它与锚点无关，多覆盖一处只会多报，
 //   不会像登记表那样把粒度稀释成 `<file>`。
