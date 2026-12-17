@@ -72,6 +72,8 @@
   **需要** `PM_DEV_CDP_PORT=1` 起的 dev 实例（现取地址与访问码）；`--selftest` 一支不需要实例。
 - `local/verify-lan-page.py` —— LAN 页面在真浏览器里的四项 DOM 断言（自己起 Edge 调试端口，
   按类名 + PID 认领窗口）。**需要**已开启的局域网控制服务；`--selftest` 喂假 CDP 响应，不需要服务。
+  ⚠ 上面两支脚本的 **live 腿在本特性批次内未对真服务 / 真浏览器执行过** ⇒ **首次执行即验收
+  本身**：红与跳都要按判据口径复核，✗ 不得为了让脚本绿而改断言（`--selftest` 只证判据逻辑没坏）。
 - `skills/peri-tray-release.md` —— 发版 playbook。
 
 ## 六、命名约定
