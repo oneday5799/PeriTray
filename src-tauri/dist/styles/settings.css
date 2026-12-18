@@ -735,7 +735,7 @@ html[data-theme="dark"] .win-infobar.win-infobar-error {
 }
 /* ── 局域网控制卡片（设置页·通用） ─────────────────────── */
 /* ✓ 本段只管几何与状态色：控件外观（边框 / 底色 / 聚焦下划线 / 字号）的唯一口径是
-   base.css 的 `.dialog-input`(766) 与 `.dialog-btn`(643)，折叠骨架与行式布局走
+   base.css 的 `.dialog-input`(767) 与 `.dialog-btn`(643)，折叠骨架与行式布局走
    `.card.expandable`(313) / `.card-item`(411) 一族；✗ 不得在本段再写第二份 chrome。
    依据：主页面与弹窗共用这两个共享类，第二份 chrome 必然与它们漂移（令牌名写错更是静默无色）。
    ✓ 状态色只跟 `phase` 走；整块的显隐由 settings-lan.js 的 applyLanStatus 切 hidden，
@@ -819,8 +819,26 @@ html[data-theme="dark"] .win-infobar.win-infobar-error {
   flex: none;
 }
 
+/* ✓ 访问码框同上只改几何。依据：`maxlength="16"` 定住排印上界——16 个圆点在
+   `.dialog-input` 的 14px 下约 128px，加左右内边距 16px 后取整到 168px；明文态最长
+   16 字符同档。位置：宽度只在 `#lan-access-code` 上由本类给。 */
+.lan-field-code {
+  width: 168px;
+  flex: none;
+}
+
 .lan-note {
   font-size: 12px;
   line-height: 1.5;
   color: var(--text-tertiary, #888);
+}
+
+/* ✓ 本卡的字段行允许换行：`.card-item-controls` 是 `flex-shrink: 0` 的不换行行，
+   而访问码行有 168px 输入框加四枚 `.dialog-btn`（en 包最长一枚「Reset access code」）。
+   依据：按 `.dialog-btn` 的 `padding: 5px 11px 6px` + 14px 字号估料 ≈ 150px，四枚加
+   4×10px 间距加输入框 ≈ 590px，加字段名已接近窄窗内容列——`.card.expandable` 带
+   `overflow: hidden`，撑不下的控件不是换行而是被裁掉。
+   位置：共享的 `.card-item-controls`(base.css:457) 不改，只在本卡的行内放开。 */
+#lan-items .card-item-controls {
+  flex-wrap: wrap;
 }

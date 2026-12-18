@@ -166,14 +166,18 @@
             <span class="lan-error" id="lan-error"></span>
             <button class="dialog-btn" id="btn-lan-retry" data-i18n="settings.lan.retry">重试</button>
           </div>
-          <div class="card-item" id="lan-access-row">
+          <div class="card-item card-item--stack" id="lan-access-row">
             <span class="card-item-name" data-i18n="settings.lan.access-code">访问码</span>
             <span class="card-item-controls">
-              <span class="lan-row-value" id="lan-access-code">••••••••••••••••</span>
+              <input type="password" id="lan-access-code" class="dialog-input lan-field-code"
+                     maxlength="16" autocomplete="new-password" spellcheck="false"
+                     data-i18n-placeholder="settings.lan.access-code.placeholder">
               <button class="dialog-btn" id="btn-lan-access-toggle" data-i18n="settings.lan.access-code.show">显示</button>
               <button class="dialog-btn" id="btn-lan-copy-code" data-i18n="common.copy">复制</button>
+              <button class="dialog-btn" id="btn-lan-access-save" data-i18n="settings.lan.access-code.save">保存</button>
               <button class="dialog-btn" id="btn-lan-reset-code" data-i18n="settings.lan.access-code.reset">重置访问码</button>
             </span>
+            <span class="lan-note" data-i18n="settings.lan.access-code.remember">自定义后重启仍然有效；清空并保存则每次启动随机新码</span>
           </div>
           <div class="lan-run" id="lan-run" hidden>
             <div class="card-item" id="lan-address-row">
