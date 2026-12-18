@@ -81,8 +81,8 @@ src-tauri/src/commands.rs	fn devices_for_taskbar_within	✓	1
 src-tauri/src/commands.rs	fn devices_for_taskbar_within	✗	3
 src-tauri/src/commands.rs	fn forced_refresh_ignores_a_perfectly_fresh_cache	✗	1
 src-tauri/src/commands.rs	fn get_config	✓	1
-src-tauri/src/commands.rs	fn get_lan_control_access_code	✓	3
-src-tauri/src/commands.rs	fn get_lan_control_access_code	✗	4
+src-tauri/src/commands.rs	fn get_lan_control_access_code	✓	1
+src-tauri/src/commands.rs	fn get_lan_control_access_code	✗	1
 src-tauri/src/commands.rs	fn get_lan_control_interfaces	✓	2
 src-tauri/src/commands.rs	fn get_lan_control_interfaces	✗	3
 src-tauri/src/commands.rs	fn get_lan_control_status	✓	2
@@ -93,6 +93,7 @@ src-tauri/src/commands.rs	fn get_pinned_taskbar_list	✓	1
 src-tauri/src/commands.rs	fn get_pinned_taskbar_list	✗	1
 src-tauri/src/commands.rs	fn get_taskbar_devices	✓	1
 src-tauri/src/commands.rs	fn get_taskbar_devices	✗	2
+src-tauri/src/commands.rs	fn lan_access_code_boundary_table	✗	1
 src-tauri/src/commands.rs	fn lan_admin_section_has_no_command_layer_config_write	✓	1
 src-tauri/src/commands.rs	fn lan_admin_section_has_no_command_layer_config_write	✗	1
 src-tauri/src/commands.rs	fn non_empty_device_cache_does_not_requery	✓	1
@@ -104,13 +105,17 @@ src-tauri/src/commands.rs	fn pin_name_resolution_is_none_when_the_device_is_abse
 src-tauri/src/commands.rs	fn pinned_taskbar_entry	✓	1
 src-tauri/src/commands.rs	fn pinned_toggle_adds_then_removes	✓	1
 src-tauri/src/commands.rs	fn pinned_toggle_is_the_inverse_of_the_display_predicate	✓	1
+src-tauri/src/commands.rs	fn read_stored_code	✓	6
+src-tauri/src/commands.rs	fn read_stored_code	✗	3
 src-tauri/src/commands.rs	fn resolve_pin_key_by_name	✓	1
 src-tauri/src/commands.rs	fn resolve_pin_key_by_name	✗	1
 src-tauri/src/commands.rs	fn set_device_info	✓	1
 src-tauri/src/commands.rs	fn set_device_info	✗	1
 src-tauri/src/commands.rs	fn set_hotkey_config	✗	2
-src-tauri/src/commands.rs	fn set_lan_control_options	✓	2
-src-tauri/src/commands.rs	fn set_lan_control_options	✗	2
+src-tauri/src/commands.rs	fn set_lan_control_access_code	✓	3
+src-tauri/src/commands.rs	fn set_lan_control_access_code	✗	3
+src-tauri/src/commands.rs	fn set_lan_control_options	✓	3
+src-tauri/src/commands.rs	fn set_lan_control_options	✗	3
 src-tauri/src/commands.rs	fn settings_side_options_wire_keeps_snake_case	✗	1
 src-tauri/src/commands.rs	fn taskbar_devices_snapshot_within	✗	1
 src-tauri/src/commands.rs	fn toggle_pinned_taskbar_device	✓	4
@@ -273,7 +278,7 @@ src-tauri/src/lan_control/assets.rs	fn every_page_reference_is_registered	✗	1
 src-tauri/src/lan_control/assets.rs	fn local_refs	✓	1
 src-tauri/src/lan_control/assets.rs	fn mime_of	✓	1
 src-tauri/src/lan_control/auth.rs	<file>	✓	2
-src-tauri/src/lan_control/auth.rs	<file>	✗	3
+src-tauri/src/lan_control/auth.rs	<file>	✗	4
 src-tauri/src/lan_control/auth.rs	const NEEDLE	✗	2
 src-tauri/src/lan_control/auth.rs	const ORIGIN	✓	1
 src-tauri/src/lan_control/auth.rs	const ORIGIN	✗	1
@@ -282,7 +287,10 @@ src-tauri/src/lan_control/auth.rs	const ORIGIN impl	✗	1
 src-tauri/src/lan_control/auth.rs	const SECRET_BYTES	✓	1
 src-tauri/src/lan_control/auth.rs	const SECRET_BYTES	✗	1
 src-tauri/src/lan_control/auth.rs	fn access_code	✓	3
+src-tauri/src/lan_control/auth.rs	fn access_code	✗	1
 src-tauri/src/lan_control/auth.rs	fn constant_time_eq	✗	2
+src-tauri/src/lan_control/auth.rs	fn constant_time_eq impl	✓	2
+src-tauri/src/lan_control/auth.rs	fn csrf_and_revocation_are_enforced	✓	1
 src-tauri/src/lan_control/auth.rs	fn csrf_for	✓	1
 src-tauri/src/lan_control/auth.rs	fn limits	✓	1
 src-tauri/src/lan_control/auth.rs	fn limits	✗	1
@@ -291,6 +299,8 @@ src-tauri/src/lan_control/auth.rs	fn now_ms	✗	1
 src-tauri/src/lan_control/auth.rs	fn peer_ledger_cap_refuses_new_sources_without_resetting_locks	✗	1
 src-tauri/src/lan_control/auth.rs	fn production	✗	1
 src-tauri/src/lan_control/auth.rs	fn production_limits_come_from_the_single_source	✗	1
+src-tauri/src/lan_control/auth.rs	fn random_url_safe	✓	1
+src-tauri/src/lan_control/auth.rs	fn random_url_safe	✗	1
 src-tauri/src/lan_control/auth.rs	fn record	✓	1
 src-tauri/src/lan_control/auth.rs	fn record	✗	1
 src-tauri/src/lan_control/auth.rs	fn revoke_all	✓	1
@@ -298,13 +308,24 @@ src-tauri/src/lan_control/auth.rs	fn rotate_access_code	✓	4
 src-tauri/src/lan_control/auth.rs	fn session_cap_evicts_the_earliest_expiring	✗	1
 src-tauri/src/lan_control/auth.rs	fn session_is_live	✗	3
 src-tauri/src/lan_control/auth.rs	fn session_secrets_are_256_bit_url_safe	✗	1
+src-tauri/src/lan_control/auth.rs	fn set_access_code	✓	1
 src-tauri/src/lan_control/auth.rs	fn test_default	✓	1
 src-tauri/src/lan_control/auth.rs	fn test_default	✗	4
 src-tauri/src/lan_control/auth.rs	fn try_login	✓	4
 src-tauri/src/lan_control/auth.rs	fn try_login	✗	4
 src-tauri/src/lan_control/auth.rs	fn verify	✓	2
 src-tauri/src/lan_control/auth.rs	fn verify	✗	3
+src-tauri/src/lan_control/auth.rs	fn with_code	✓	1
 src-tauri/src/lan_control/auth.rs	mod tests	✗	1
+src-tauri/src/lan_control/code_store.rs	<file>	✓	2
+src-tauri/src/lan_control/code_store.rs	<file>	✗	3
+src-tauri/src/lan_control/code_store.rs	fn delete_at	✓	1
+src-tauri/src/lan_control/code_store.rs	fn is_valid_code	✗	2
+src-tauri/src/lan_control/code_store.rs	fn load_at	✓	1
+src-tauri/src/lan_control/code_store.rs	fn path	✗	2
+src-tauri/src/lan_control/code_store.rs	fn save_at	✗	1
+src-tauri/src/lan_control/code_store.rs	fn save_creates_missing_parent	✗	1
+src-tauri/src/lan_control/code_store.rs	mod tests	✓	1
 src-tauri/src/lan_control/dispatch.rs	<file>	✓	2
 src-tauri/src/lan_control/dispatch.rs	<file>	✗	2
 src-tauri/src/lan_control/dispatch.rs	const GROUP_CATEGORIES	✗	1
@@ -423,8 +444,8 @@ src-tauri/src/lan_control/model.rs	fn canonical_code	✓	1
 src-tauri/src/lan_control/model.rs	fn empty_args	✓	2
 src-tauri/src/lan_control/model.rs	fn empty_args	✗	2
 src-tauri/src/lan_control/model.rs	fn empty_args impl	✗	1
-src-tauri/src/lan_control/model.rs	fn error_key	✓	1
-src-tauri/src/lan_control/model.rs	fn error_key	✗	1
+src-tauri/src/lan_control/model.rs	fn error_key	✓	2
+src-tauri/src/lan_control/model.rs	fn error_key	✗	2
 src-tauri/src/lan_control/model.rs	fn from_config	✓	4
 src-tauri/src/lan_control/model.rs	fn from_config	✗	4
 src-tauri/src/lan_control/model.rs	fn new	✓	1
@@ -474,9 +495,9 @@ src-tauri/src/lan_control/runtime.rs	const STATUS_EVENT	✓	1
 src-tauri/src/lan_control/runtime.rs	const STATUS_EVENT	✗	2
 src-tauri/src/lan_control/runtime.rs	fn access_code	✓	3
 src-tauri/src/lan_control/runtime.rs	fn access_code	✗	1
-src-tauri/src/lan_control/runtime.rs	fn access_code_legs_delegate_to_the_live_auth	✓	1
-src-tauri/src/lan_control/runtime.rs	fn access_code_legs_delegate_to_the_live_auth	✗	2
-src-tauri/src/lan_control/runtime.rs	fn actor_needs_flagging	✓	3
+src-tauri/src/lan_control/runtime.rs	fn access_code_legs_delegate_to_the_live_auth	✓	2
+src-tauri/src/lan_control/runtime.rs	fn access_code_legs_delegate_to_the_live_auth	✗	1
+src-tauri/src/lan_control/runtime.rs	fn actor_needs_flagging	✓	4
 src-tauri/src/lan_control/runtime.rs	fn actor_needs_flagging	✗	2
 src-tauri/src/lan_control/runtime.rs	fn actor_needs_flagging impl	✓	1
 src-tauri/src/lan_control/runtime.rs	fn actor_needs_flagging impl	✗	1
@@ -488,6 +509,7 @@ src-tauri/src/lan_control/runtime.rs	fn auth_handle	✓	1
 src-tauri/src/lan_control/runtime.rs	fn auth_handle	✗	1
 src-tauri/src/lan_control/runtime.rs	fn bind_failure	✓	1
 src-tauri/src/lan_control/runtime.rs	fn bind_failure	✗	2
+src-tauri/src/lan_control/runtime.rs	fn bind_target	✓	1
 src-tauri/src/lan_control/runtime.rs	fn bind_target	✗	1
 src-tauri/src/lan_control/runtime.rs	fn build	✓	2
 src-tauri/src/lan_control/runtime.rs	fn calls	✓	2
@@ -500,7 +522,7 @@ src-tauri/src/lan_control/runtime.rs	fn executor	✓	3
 src-tauri/src/lan_control/runtime.rs	fn executor	✗	5
 src-tauri/src/lan_control/runtime.rs	fn executor impl	✗	1
 src-tauri/src/lan_control/runtime.rs	fn fail	✗	2
-src-tauri/src/lan_control/runtime.rs	fn for_tests	✗	1
+src-tauri/src/lan_control/runtime.rs	fn for_tests_with_code	✗	1
 src-tauri/src/lan_control/runtime.rs	fn initial	✗	1
 src-tauri/src/lan_control/runtime.rs	fn inject_finished_serve	✓	1
 src-tauri/src/lan_control/runtime.rs	fn inject_finished_serve	✗	1
@@ -513,6 +535,7 @@ src-tauri/src/lan_control/runtime.rs	fn post_restore	✓	1
 src-tauri/src/lan_control/runtime.rs	fn post_restore	✗	3
 src-tauri/src/lan_control/runtime.rs	fn post_shutdown	✗	2
 src-tauri/src/lan_control/runtime.rs	fn publish	✓	1
+src-tauri/src/lan_control/runtime.rs	fn read_stored_code	✗	1
 src-tauri/src/lan_control/runtime.rs	fn recheck	✗	3
 src-tauri/src/lan_control/runtime.rs	fn recheck_compares_the_same_adapter_not_just_the_address	✓	1
 src-tauri/src/lan_control/runtime.rs	fn recheck_compares_the_same_adapter_not_just_the_address	✗	1
@@ -525,6 +548,9 @@ src-tauri/src/lan_control/runtime.rs	fn run	✓	4
 src-tauri/src/lan_control/runtime.rs	fn run	✗	2
 src-tauri/src/lan_control/runtime.rs	fn run impl	✓	1
 src-tauri/src/lan_control/runtime.rs	fn running_bound	✗	1
+src-tauri/src/lan_control/runtime.rs	fn set_access_code	✓	1
+src-tauri/src/lan_control/runtime.rs	fn set_access_code	✗	1
+src-tauri/src/lan_control/runtime.rs	fn set_access_code_detaches_subscribers_and_respects_stopped_state	✗	2
 src-tauri/src/lan_control/runtime.rs	fn shutdown	✓	1
 src-tauri/src/lan_control/runtime.rs	fn shutdown	✗	1
 src-tauri/src/lan_control/runtime.rs	fn shutdown_now	✗	1
@@ -596,6 +622,7 @@ src-tauri/src/lan_control/server.rs	fn json_build	✓	2
 src-tauri/src/lan_control/server.rs	fn json_build	✗	3
 src-tauri/src/lan_control/server.rs	fn known_path	✓	1
 src-tauri/src/lan_control/server.rs	fn known_path	✗	3
+src-tauri/src/lan_control/server.rs	fn lan_status	✓	1
 src-tauri/src/lan_control/server.rs	fn lan_status	✗	1
 src-tauri/src/lan_control/server.rs	fn lan_status_maps_every_contract_code	✓	1
 src-tauri/src/lan_control/server.rs	fn lan_status_maps_every_contract_code	✗	1
@@ -1429,4 +1456,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2665
+# FLOOR	✗+✓ 总数下界	2711

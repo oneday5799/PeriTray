@@ -932,8 +932,9 @@ fn main() {
             commands::get_lan_control_status,
             commands::get_lan_control_interfaces,
             commands::set_lan_control_options,
-            // 访问码读取与重置（重置在同一动作内撤销全部会话）
+            // 访问码读取 / 自定义（记住与清除）/ 重置（重置在同一动作内撤销全部会话）
             commands::get_lan_control_access_code,
+            commands::set_lan_control_access_code,
             commands::reset_lan_control_access_code,
             // 蓝牙
             commands::connect_bluetooth_device,

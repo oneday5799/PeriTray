@@ -30,7 +30,7 @@
 //! | `BLE_CONN` → `BT_LOCK` | **不存在** | 与白名单第 3 条反向 |
 //! | `CONFIG` → 任一 LAN 锁 | **不存在** | 局域网那几把锁只许**单独取**。配置锁的临界区一旦跨进会话表 / 订阅表，就把「本机改配置」的持锁时长交给了一条远端连接的排队状态 |
 //! | 任一 LAN 锁 → `CONFIG` | **不存在** | 反向同判：事件桥的投影只吃**载荷**（`events.rs::publish_config_filtered` 走 `from_value::<RemoteConfig>`），✗ 不得回查 `with_config` 取真值——监听回调跑在 `app.emit` 的调用线程上，而 `CONFIG` 不可重入，同线程再取即自死锁（无栈、看门狗救不回）；启停层的落盘腿同一判据（`AppSink::commit_intent` 只在 `LAN_RUNTIME` **之外**调，挪进锁里即成新边） |
-//! | `LAN_RUNTIME` → 其余 LAN 锁 | **不存在** | 反向同判：actor 的起 / 停 / 复核三条腿与状态读腿都是「取一把、出临界区、再取下一把」（`stop_current` 五步、`peek` 的名额数在出锁后补、`Supervisor::{access_code, rotate_access_code}` 出锁后才摸 `LAN_AUTH`）。依据：摸 `LAN_RUNTIME` 的只有 actor 与装配腿，`LAN_AUTH` / `LAN_FRESH_SLOT` / `LAN_EVENT_TABLE` / `LAN_SUB_RX` 由远端连接线程摸、`LAN_EVENT_SLOT` 由本机监听腿与 actor 的换代腿摸；嵌一次就等于把 actor 的临界区跨进远端在跑的锁里，状态读腿一接入即凑齐 AB/BA 条件 |
+//! | `LAN_RUNTIME` → 其余 LAN 锁 | **不存在** | 反向同判：actor 的起 / 停 / 复核三条腿与状态读腿都是「取一把、出临界区、再取下一把」（`stop_current` 五步、`peek` 的名额数在出锁后补、`Supervisor::{access_code, set_access_code}` 出锁后才摸 `LAN_AUTH`）。依据：摸 `LAN_RUNTIME` 的只有 actor 与装配腿，`LAN_AUTH` / `LAN_FRESH_SLOT` / `LAN_EVENT_TABLE` / `LAN_SUB_RX` 由远端连接线程摸、`LAN_EVENT_SLOT` 由本机监听腿与 actor 的换代腿摸；嵌一次就等于把 actor 的临界区跨进远端在跑的锁里，状态读腿一接入即凑齐 AB/BA 条件 |
 //!
 //! ## 三、锁清单
 //!

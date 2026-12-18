@@ -2,6 +2,7 @@ use crate::config::{self, Config};
 use crate::device;
 use crate::process;
 use crate::standard_log;
+use crate::verbose_log;
 use crate::wmi_query::query_devices;
 use std::sync::OnceLock;
 use tauri::{Emitter, Manager};
@@ -1504,6 +1505,8 @@ pub fn check_material_support(material: String) -> Result<bool, String> {
 
 // ── 局域网控制（本机管理面）─────────────────────────────
 
+use crate::lan_control::auth;
+use crate::lan_control::code_store;
 use crate::lan_control::model::{
     LanControlOptions, LanError, LanInterface, LanStatus, MAX_LAN_PORT, MIN_LAN_PORT,
 };
@@ -1570,47 +1573,125 @@ pub async fn set_lan_control_options(
     sup.apply(options).await
 }
 
-/// 访问码读取：设置页展示 / 复制的数据源。
-/// ✓ 纯内存读 ⇒ 允许同步命令（判据同 `get_lan_control_status`）：`Supervisor::access_code`
-///   摸的 `LAN_AUTH` 由远端连接线程持有、锁内只有查表与克隆（有界、无 IO、无 await），
-///   不属纪律 6 的主线程重活；✗ 不得据此推成「LAN 命令一律同步」——下面重置那条按协议走 async。
-/// ✓ `Supervisor::access_code` 回 `None`（未起服务 / 随机源失败两档，口径见其文档）或未装配
-///   ⇒ `Ok(String::new())`：读命令不得报错（设置页在关闭态要渲染「无访问码」），
-///   空串是「无码」的唯一表达（口径见 `auth::AuthManager::access_code`），✗ 不得为它新增错误码。
-#[tauri::command]
-pub fn get_lan_control_access_code(app: tauri::AppHandle) -> Result<String, LanError> {
-    let Some(sup) = app.try_state::<std::sync::Arc<Supervisor>>() else {
-        return Ok(String::new());
-    };
-    Ok(sup.access_code().unwrap_or_default())
+/// 访问码读取：设置页展示 / 复制 / 填写框的数据源。
+/// ✓ 两档顺序：运行中的生效码 ⇒ 原样返回（纯内存，无磁盘腿）；拿不到（未起服务 / 随机源
+///   失败 / 未装配）⇒ `run_blocking` 读一次 `data/lan_code.txt` 里记住的码；两档都空 ⇒
+///   `Ok(String::new())`。
+/// ✓ 本命令必须是 async 命令：无码那一档含一次磁盘读（纪律 6），✗ 不得退回同步命令——
+///   原来的「纯内存读 ⇒ 允许同步」在记住码之后不再成立。
+/// 依据：用户可以在服务关闭时先把自定义码设好，停止态界面也要能把那枚码填进框里，
+///   否则「记住」只剩一半（每次重启都要重输）。
+/// ✓ 读命令不得报错：磁盘读失败与「没记住过」同一档回空串（设置页按空串渲染「无访问码」），
+///   ✗ 不得为它新增错误码；失败腿只记一行**不带取值**的说明。
+/// ✗ 码值不得进日志 / 事件载荷 / 错误对象（判据全文见 `lan_control::code_store` 文件头）。
+#[tauri::command(async)]
+pub async fn get_lan_control_access_code(app: tauri::AppHandle) -> Result<String, LanError> {
+    if let Some(sup) = app.try_state::<std::sync::Arc<Supervisor>>() {
+        if let Some(code) = sup.access_code() {
+            return Ok(code);
+        }
+    }
+    Ok(read_stored_code().await.unwrap_or_default())
 }
 
-/// 访问码重置：换发新码并连带撤销全部会话与订阅（成对语义的判据在 `Supervisor::rotate_access_code`）。
-/// ✓ 异步档位由协议 §6 钉死，而旋转腿在锁内同步完成、没有可 await 的一段 ⇒ 形态取宏的
-///   `async` 臂 + 同步 fn：Tauri 把命令体投给异步运行时 worker 线程执行
-///   （`tauri-2.11.5/src/ipc/mod.rs:375` 的 `crate::async_runtime::spawn(async move {`）。
-/// 依据：本命令是纯内存动作——持锁区只有句柄克隆与字符串换发，无 Win32 / 磁盘 / await
-///   （纪律 1），与 `run_blocking` 的 `spawn_blocking` 阻塞线程池（本文件顶部定义）不是一档。
-/// ✗ 不得为凑形态把本命令改走 `run_blocking` 塞进阻塞池——纯内存动作进阻塞池反而与
-///   纪律 6「重活才离主线程」的口径脱节。
-/// ✗ 不得为凑 async 写成无 await 腿的空 `async fn`——那是给签名装扮，不是给执行挪线程。
-/// ✓ 未装配 ⇒ `Err(unsupported)`：写命令失败腿不得回 `Ok`（纪律 4），口径同
-///   `set_lan_control_options` 的未装配档。
-/// ✓ 轮换回 `None` ⇒ `Err(busy)`：`None` 是「未起服务」与「随机源失败」共用的一道失败信号
-///   （三档口径见 `Supervisor::rotate_access_code`），两档都是「暂时发不出、起服务或下一趟再试」，
-///   与 `try_login` 的随机源失败档同码。
-/// ✗ 不得为这一档新增错误码。
-/// ✗ 访问码 / CSRF / 会话 token 一律不进错误对象、日志与事件载荷（本命令的成功腿同样只回传
-///   给调用方）。
+/// 判据：本机侧读「记住的访问码」的唯一腿——磁盘 IO 一律走 `run_blocking`（纪律 6）。
+/// ✓ 阻塞任务本身失败 ⇒ `None` + 一行不带取值的说明；文件缺席 / 内容脏由
+///   `code_store::load_at` 折成同一个 `None`（口径见该函数）。
+/// 位置：`get_lan_control_access_code` 的磁盘腿；启停腿的同形态读在 `runtime.rs::read_stored_code`
+///   （两侧都是「一次读盘 ⇒ 一次回落随机」，✗ 不得合成一处共用调用线程模型）。
+async fn read_stored_code() -> Option<String> {
+    let file = code_store::path();
+    match run_blocking(move || code_store::load_at(&file)).await {
+        Ok(code) => code,
+        Err(_) => {
+            verbose_log!("[cmd] 局域网访问码读盘任务未完成，按无码处理");
+            None
+        }
+    }
+}
+
+/// 设定 / 清除「记住的访问码」：本机管理面唯一写 `data/lan_code.txt` 的命令。
+/// ✓ 顺序判据：**文件先落、内存后改**（本函数是唯一实现点）。
+/// 依据：反向顺序在写盘失败时留下「内存已换、重启回旧码」的分裂态；先落盘则任一步失败都停在
+///   「文件与即将生效的码一致」——未运行时磁盘态就是下次启动的生效态，无残留秘密。
+/// ✓ 空串（trim 后）= 清除模式：删文件 → 成功再换发随机码；非空 = 记住模式。
+/// ✓ 非空但未过 `code_store::is_valid_code` ⇒ `bad-argument`，✗ 不得归一 / 不得截断
+///   （口径同 `set_lan_control_options` 的端口档：本机请求有用户在等反馈）。
+/// ✓ 落盘失败 ⇒ `save-failed` 且内存一律不动（纪律 4：写命令失败腿不得回 `Ok`）。
+/// ✓ 未起服务时两档都仍回 `Ok`：磁盘态即生效态，这正是「记住」的语义；
+///   ✗ 不得投成 `busy`——那会让用户以为没存上而重输一遍。
+///   ⚠ 与 `reset_lan_control_access_code` 的未起服档相反：重置的用户意图是「立刻换掉正在生效的
+///   码」，服务没在跑就没有可换的东西，那一档保持既有 `busy` 契约。
+/// ✓ 清除腿不判 `Supervisor::set_access_code` 的返回值：`None` 的两档（未起服 / 随机源失败）
+///   在文件已删之后都收敛成同一件事实——下次起服务必然是随机码，界面无需据此改口
+///   （未起服档本就无会话可撤，随机源失败档留着旧码也不比留新码更危险）。
+/// ✗ 码值不进日志 / 不进错误对象，成功腿只记「已记住 / 已清除」。
 #[tauri::command(async)]
-pub fn reset_lan_control_access_code(app: tauri::AppHandle) -> Result<String, LanError> {
+pub async fn set_lan_control_access_code(
+    app: tauri::AppHandle,
+    code: String,
+) -> Result<String, LanError> {
+    let want = code.trim().to_string();
+    if want.is_empty() {
+        let file = code_store::path();
+        let deleted = run_blocking(move || code_store::delete_at(&file)).await;
+        if !matches!(deleted, Ok(Ok(()))) {
+            standard_log!("[cmd] 局域网访问码未能清除");
+            return Err(LanError::new("save-failed"));
+        }
+        if let Some(sup) = app.try_state::<std::sync::Arc<Supervisor>>() {
+            sup.set_access_code(None);
+        }
+        standard_log!("[cmd] 局域网访问码已清除（回到每次启动随机）");
+        return Ok(String::new());
+    }
+    if !code_store::is_valid_code(&want) {
+        return Err(LanError::new("bad-argument"));
+    }
+    let file = code_store::path();
+    let to_save = want.clone();
+    let saved = run_blocking(move || code_store::save_at(&file, &to_save)).await;
+    if !matches!(saved, Ok(Ok(()))) {
+        standard_log!("[cmd] 局域网访问码未能保存");
+        return Err(LanError::new("save-failed"));
+    }
+    if let Some(sup) = app.try_state::<std::sync::Arc<Supervisor>>() {
+        sup.set_access_code(Some(want.clone()));
+    }
+    standard_log!("[cmd] 局域网访问码已记住");
+    Ok(want)
+}
+
+/// 访问码重置：换发随机码，并按「是否已记住」原位覆写文件（记住的那档不因为重置掉档）。
+/// ✓ 顺序 = 生成随机 → 文件已存在则原位覆写 → 交内存（同 `set_lan_control_access_code`
+///   的「文件先落、内存后改」，判据写在那一函数，✗ 本处不抄第二份）。
+/// ✓ 未装配 ⇒ `Err(unsupported)`：写命令失败腿不得回 `Ok`（纪律 4），口径同
+///   `set_lan_control_options` 的未装配档——**先判装配再碰磁盘**，未装配时一个字节都不写。
+/// ✓ 随机源发不出码 / 未起服务（`set_access_code` 回 `None`）⇒ `Err(busy)`：既有契约不变
+///   （验收脚本 `tools/local/verify-lan-routes.mjs` 的 R8–R10 依赖它），两档都是「暂时发不出、
+///   起服务或下一趟再试」，✗ 不得为这一档新增错误码。
+/// ⚠ 未起服务那一档文件已写成新值 ⇒ 下次启动生效，无「旧码仍在生效」的窗口（服务本来就没在跑）。
+/// ✗ 访问码 / CSRF / 会话 token 一律不进错误对象、日志与事件载荷（成功腿只回传给调用方）。
+#[tauri::command(async)]
+pub async fn reset_lan_control_access_code(app: tauri::AppHandle) -> Result<String, LanError> {
     let Some(sup) = app.try_state::<std::sync::Arc<Supervisor>>() else {
         return Err(LanError::new("unsupported"));
     };
-    let Some(fresh) = sup.rotate_access_code() else {
+    let Some(fresh) = auth::new_access_code() else {
         return Err(LanError::new("busy"));
     };
-    Ok(fresh)
+    let file = code_store::path();
+    let to_write = fresh.clone();
+    let updated = run_blocking(move || code_store::update_if_present_at(&file, &to_write)).await;
+    if !matches!(updated, Ok(Ok(()))) {
+        standard_log!("[cmd] 局域网访问码重置未能覆写已记住的码");
+        return Err(LanError::new("save-failed"));
+    }
+    let Some(applied) = sup.set_access_code(Some(fresh.clone())) else {
+        return Err(LanError::new("busy"));
+    };
+    standard_log!("[cmd] 局域网访问码已重置");
+    Ok(applied)
 }
 
 #[cfg(test)]
@@ -2518,5 +2599,71 @@ mod tests {
                 "settings-lan.js 未出现应有字段 {required}：对账锚点已失效"
             );
         }
+    }
+
+    /// 判据：`set_lan_control_access_code` 的判定表 = 命令层 `bad-argument` 档的期望表，
+    ///   长度档 5/6/16/17 与字符档（空格 / `+` / `=` / 非 ASCII）逐格钉死。
+    /// 依据：口径本体的数字推导在唯一实现点 `code_store::is_valid_code`，本表不复述推导，
+    ///   只钉「命令层引用的就是这一份」——设置页的本地粗筛与此表必须同进同退，
+    ///   两侧任一处放宽长度上界都会让另一侧静默拒绝。
+    /// 可证伪（注入实测）：把 `is_valid_code` 的上界 16 改成 15 ⇒ 16 字符格转红；
+    ///   把字符集放宽成「非空白即可」⇒ 空格 / `+` / `=` 三格转红。
+    #[test]
+    fn lan_access_code_boundary_table() {
+        use crate::lan_control::code_store::is_valid_code;
+        let five = "abcde";
+        let sixteen = "a-_9".repeat(4);
+        let seventeen = format!("{}x", sixteen);
+        for code in ["abcdef", "123456", "Ab3_-9", sixteen.as_str()] {
+            assert!(is_valid_code(code), "合法码被拒：长度与字符集档位应接受");
+        }
+        for code in [
+            "",
+            five,
+            seventeen.as_str(),
+            "abc def",
+            "Ab3+9x",
+            "Ab3=9x",
+            "访问码abcdef",
+        ] {
+            assert!(!is_valid_code(code), "越界长度或非法字符应落 bad-argument");
+        }
+    }
+
+    /// 判据：`set_lan_control_access_code` 体内 **文件先落、内存后改** 的顺序不得颠倒，
+    ///   且校验先于碰盘、清除腿的删盘先于换码。
+    /// 依据：命令需要真 `AppHandle` 而本仓没有 `tauri::test` 缝 ⇒ 只能钉调用点文本
+    ///   （同手法见本文件 `lan_admin_section_has_no_command_layer_config_write`）；
+    ///   判据全文在函数头注释（唯一实现点），本用例是把那条判据接进机械防线。
+    /// ✗ 不得用行号常量——插一行就静默失焦，故按符号名定位再比先后。
+    /// 可证伪（注入实测）：把 `save_at` 那一步挪到 `sup.set_access_code(Some(` 之后
+    ///   （或删掉 `save-failed` 提前返回）⇒ `save_before_apply` 一格转红。
+    #[test]
+    fn set_access_code_command_lands_file_before_memory() {
+        let src = include_str!("commands.rs");
+        let body = {
+            let start = src
+                .find("pub async fn set_lan_control_access_code(")
+                .expect("找不到 set_lan_control_access_code：形状断言的切片起点失效");
+            let end = src[start..]
+                .find("pub async fn reset_lan_control_access_code(")
+                .expect("切片终点（reset 命令）不存在：形状断言失焦");
+            &src[start..start + end]
+        };
+        let at = |needle: &str| {
+            body.find(needle)
+                .unwrap_or_else(|| panic!("命令体内找不到 {needle}：接线已挪走，顺序断言失去意义"))
+        };
+        let save = at("code_store::save_at");
+        let delete = at("code_store::delete_at");
+        let apply_some = at("sup.set_access_code(Some(");
+        let apply_none = at("sup.set_access_code(None)");
+        let invalid = at("bad-argument");
+        let save_failed = at("save-failed");
+        assert!(
+            invalid < save && save_failed < apply_some && save < apply_some,
+            "非空档必须先校验、再落盘、最后交内存"
+        );
+        assert!(delete < apply_none, "清除档必须先删盘成功，再换发随机码");
     }
 }

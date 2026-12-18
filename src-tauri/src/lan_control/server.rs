@@ -676,6 +676,9 @@ fn lan_status(err: &LanError) -> StatusCode {
         "bad-argument" => StatusCode::BAD_REQUEST,
         "forbidden" | "command-blocked" | "target-gone" => StatusCode::FORBIDDEN,
         "not-found" => StatusCode::NOT_FOUND,
+        // ✓ `save-failed` 落 500：本机写口令文件失败是服务端错，与调用方请求内容无关
+        //   （远端页面根本够不到那条命令，本行只为「码表穷尽」而存在，判据见函数头）。
+        "save-failed" => StatusCode::INTERNAL_SERVER_ERROR,
         "rate-limited" | "busy" | "queue-full" => StatusCode::TOO_MANY_REQUESTS,
         "timeout" => StatusCode::GATEWAY_TIMEOUT,
         "shutting-down"
@@ -2043,11 +2046,11 @@ mod tests {
     ///   旧码登录不进、新码可重新登录并恢复 200，三档缺一即「撤销」这一维无机械防线。
     /// 依据：重置的动机 = 踢掉已连着的设备；只换码不撤会话，旧 Cookie 在 TTL 内仍能控制
     ///   本机，重置退化成只影响新登录的弱操作。成对语义的唯一实现点在
-    ///   `AuthManager::rotate_access_code`（`runtime.rs::Supervisor::rotate_access_code`
+    ///   `AuthManager::set_access_code`（`runtime.rs::Supervisor::set_access_code`
     ///   只出锁克隆句柄，✗ 不得再补一份撤销）。
     /// ✓ 断言一律用自定义消息。
     /// ✗ 不得把真码插进 panic 文本或快照字符串（失败输出也是日志面）。
-    /// 可证伪（注入实测）：删 `AuthManager::rotate_access_code` 里的 `revoke_all()` 调用
+    /// 可证伪（注入实测）：删 `AuthManager::set_access_code` 里的 `revoke_all()` 调用
     ///   ⇒ 本用例旧 Cookie 那一档转红（200 而非 401）。
     #[tokio::test]
     async fn reset_access_code_revokes_live_sessions() {
@@ -2563,6 +2566,7 @@ mod tests {
             ("forbidden", StatusCode::FORBIDDEN),
             ("command-blocked", StatusCode::FORBIDDEN),
             ("bad-argument", StatusCode::BAD_REQUEST),
+            ("save-failed", StatusCode::INTERNAL_SERVER_ERROR),
             ("target-gone", StatusCode::FORBIDDEN),
             ("not-found", StatusCode::NOT_FOUND),
             ("port-in-use", StatusCode::SERVICE_UNAVAILABLE),

@@ -366,6 +366,7 @@
   "error.lan.forbidden": "This action is not allowed",
   "error.lan.command-blocked": "This action cannot be triggered remotely",
   "error.lan.bad-argument": "Invalid parameter",
+  "error.lan.save-failed": "The access code was not saved; the current one still works",
   "error.lan.target-gone": "That device or app is gone; refresh the list",
   "error.lan.not-found": "Not found",
   "error.lan.port-in-use": "That port is in use by another app; pick another one",

@@ -308,7 +308,7 @@ impl EventBus {
     /// 依据：`closed` 只落在各行自己的 `Slot` 上，与 `subscribe` 顶掉旧行、`close_session`
     ///   摘单行是同一枚收尾原语（旧流下一轮 poll 见 `Ready(None)`，✗ 不靠「队列空了」隐式收尾）。
     /// 位置：本方法是「换码但服务照跑」这一档的整排摘行原语，生产侧唯一入口是
-    ///   `Supervisor::rotate_access_code` 的成功腿，`shutdown` 置位后也复用本方法——
+    ///   `Supervisor::set_access_code` 的成功腿，`shutdown` 置位后也复用本方法——
     ///   摘行的循环**只在这一处**（发送端在锁区之外析构的判据随之只写在这里）。
     pub fn close_all_sessions(&self) {
         let drained: HashMap<String, Subscription> = {

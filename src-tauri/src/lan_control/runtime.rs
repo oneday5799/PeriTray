@@ -2,7 +2,7 @@
 //!
 //! 依赖：`config::{with_config, with_config_mut}`（意图落盘）、`process::{append_log,
 //!       append_verbose_log, is_exiting}`、`state::lock_unpoisoned`、
-//!       `lan_control::{auth, dispatch, events, model, network, server}`、`tauri`、`tokio`
+//!       `lan_control::{auth, code_store, dispatch, events, model, network, server}`、`tauri`、`tokio`
 //! 提供：`AppSink` / `Supervisor` / `spawn_loop`
 //!
 //! ✓ 本文件是 LAN 模块唯一「起 TCP、结束服务、提交意图」的地方：`server` 只组装路由、
@@ -21,6 +21,7 @@ use tokio::sync::{mpsc, oneshot, Notify};
 
 use crate::config;
 use crate::lan_control::auth::{AuthLimits, AuthManager, MonotonicClock};
+use crate::lan_control::code_store;
 use crate::lan_control::dispatch::Executor;
 use crate::lan_control::events::{EventBus, EventBusSlot, CONFIG_EVENT};
 use crate::lan_control::model::{
@@ -282,6 +283,12 @@ struct Inner {
     ///   `late_start_result_cannot_resurrect_a_stopped_generation`）。
     #[cfg(test)]
     start_delay: Option<Duration>,
+    /// ✓ 三档注入：`None` = 走真读盘腿（临时目录里通常没有该文件 ⇒ 随机码），
+    ///   `Some(Some(c))` = 假装文件里记着 `c`，`Some(None)` = 假装文件不存在。
+    /// 依据：起服务时「记住的码有没有交给认证器」只能在这里注入才能被用例看见
+    ///   （判据见 `stored_code`）。
+    #[cfg(test)]
+    stored_code: Option<Option<String>>,
 }
 
 impl Supervisor {
@@ -290,10 +297,10 @@ impl Supervisor {
     /// 依据：`desired` 由调用方从配置快照给出（`LanControlOptions::from_config`），本层不读
     ///   `CONFIG`——✗ 不得在构造路径里取配置锁（锁序判据见 `state.rs`）。
     pub fn new(sink: AppSink, slot: Arc<EventBusSlot>, desired: LanControlOptions) -> Arc<Self> {
-        // `build` 的两枚注入参数只在测试编译图里存在，故两支按各自的签名调用同一函数。
+        // `build` 的三枚注入参数只在测试编译图里存在，故两支按各自的签名调用同一函数。
         #[cfg(test)]
         {
-            Self::build(sink, slot, desired, None, None)
+            Self::build(sink, slot, desired, None, None, None)
         }
         #[cfg(not(test))]
         {
@@ -310,16 +317,37 @@ impl Supervisor {
         loopback: IpAddr,
         start_delay: Option<Duration>,
     ) -> Arc<Self> {
-        Self::build(sink, slot, desired, Some(loopback), start_delay)
+        Self::build(sink, slot, desired, Some(loopback), start_delay, None)
     }
 
-    /// 判据：两个构造点共用本函数，✗ 不得各写一份初始化（漏挂消费任务就是漏挂周期复核）。
+    /// 测试构造点：在回环注入之上再注入「记住的访问码」三档（判据见 `Inner::stored_code`）。
+    #[cfg(test)]
+    pub fn for_tests_with_code(
+        sink: AppSink,
+        slot: Arc<EventBusSlot>,
+        desired: LanControlOptions,
+        loopback: IpAddr,
+        start_delay: Option<Duration>,
+        stored_code: Option<Option<String>>,
+    ) -> Arc<Self> {
+        Self::build(
+            sink,
+            slot,
+            desired,
+            Some(loopback),
+            start_delay,
+            stored_code,
+        )
+    }
+
+    /// 判据：构造点共用本函数，✗ 不得各写一份初始化（漏挂消费任务就是漏挂周期复核）。
     fn build(
         sink: AppSink,
         slot: Arc<EventBusSlot>,
         desired: LanControlOptions,
         #[cfg(test)] loopback: Option<IpAddr>,
         #[cfg(test)] start_delay: Option<Duration>,
+        #[cfg(test)] stored_code: Option<Option<String>>,
     ) -> Arc<Self> {
         let (tx, rx) = mpsc::channel(Limits::ACTOR_QUEUE);
         let inner = Arc::new(Inner {
@@ -330,6 +358,8 @@ impl Supervisor {
             loopback,
             #[cfg(test)]
             start_delay,
+            #[cfg(test)]
+            stored_code,
         });
         // ✓ 消费任务只持 `Arc<Inner>`，不持 `Sender`：最后一个 `Supervisor` 析构即通道关闭，
         //   任务随之收尾（判据见 `run` 的 `None` 臂）。
@@ -384,33 +414,44 @@ impl Supervisor {
     ///   再引一枚枚举（第三档没有独立处置）。
     /// ⚠ 下游交接：命令层把 `None` 投成空串（`get_lan_control_access_code`），设置页读到
     ///   空串必须按「无访问码」渲染，✗ 不得渲染成「码是空的」。
-    /// 位置：`AuthManager::{access_code, rotate_access_code}` 在生产编译图的唯一消费点。
+    /// 位置：`AuthManager::access_code` 在生产编译图的唯一消费点。
     pub fn access_code(&self) -> Option<String> {
         let auth = self.auth_handle()?;
         let code = lock_unpoisoned(&auth).access_code();
         (!code.is_empty()).then_some(code)
     }
 
-    /// 判据：重置 = 换发新码 + 撤销全部会话 + 摘掉本代际订阅行，三步在同一动作内完成；
-    ///   前两步的唯一实现点是 `AuthManager::rotate_access_code`（失败腿「随机源发不出新码
-    ///   则既有会话一律不动」也在那一函数里），✗ 不得在本层再写一枚 `revoke_all`——同一判据
-    ///   两处各写必改一半。
-    /// 依据：重置的动机是踢掉已连着的设备；只换码不撤会话，旧 Cookie 在 TTL 内仍可控制本机；
+    /// 判据：换码 = 装码 + 撤销全部会话 + 摘掉本代际订阅行，三步在同一动作内完成；
+    ///   前两步的唯一实现点是 `AuthManager::set_access_code`（失败腿「随机源发不出新码
+    ///   则既有码与既有会话一律不动」也在那一函数里），✗ 不得在本层再写一枚 `revoke_all`——
+    ///   同一判据两处各写必改一半。
+    /// 依据：换码的动机是踢掉已连着的设备；只换码不撤会话，旧 Cookie 在 TTL 内仍可控制本机；
     ///   撤了会话却不摘订阅行，空闲长连接要等到下一次心跳（`SSE_KEEPALIVE_MS`）才发现会话已死，
-    ///   这段时间里状态里的 `client_count` 与「已重置」的读值互相矛盾。
-    /// ✓ 摘行只接在成功腿：失败腿返回空串 ⇒ 总线一律不动（失败路径不留半新半旧的状态）。
+    ///   这段时间里状态里的 `client_count` 与「已换码」的读值互相矛盾。
+    /// ✓ 摘行只接在成功腿：失败腿回 `None` ⇒ 总线一律不动（失败路径不留半新半旧的状态）。
     /// ✓ 锁序仍走「取一枚、出临界区、再取下一枚」：摸 `LAN_AUTH` 的守卫随赋值语句释放，
     ///   `close_all` 里取 `LAN_EVENT_TABLE` 时不再持有前两把锁（`state.rs` 白名单第二节）。
-    /// ✓ 三档口径同 `Supervisor::access_code`（①② 回 `None`、③ 回 `Some` 新码）；
-    ///   命令层把 `None` 档投成 `busy` 失败（写命令失败腿不得回 `Ok`，纪律 4）。
-    pub fn rotate_access_code(&self) -> Option<String> {
+    /// ✓ 三档口径同 `Supervisor::access_code`（①② 回 `None`、③ 回 `Some` 生效码）；
+    ///   `None` 档怎么投给界面由命令层按命令语义分流（判据见 `commands.rs` 的两条写命令）。
+    /// 位置：本文件唯一摸 `AuthManager::set_access_code` 的地方，`rotate_access_code` 是它的
+    ///   随机档薄壳。
+    pub fn set_access_code(&self, next: Option<String>) -> Option<String> {
         let auth = self.auth_handle()?;
-        let fresh = lock_unpoisoned(&auth).rotate_access_code();
-        let code = (!fresh.is_empty()).then_some(fresh);
+        let code = lock_unpoisoned(&auth).set_access_code(next);
         if code.is_some() {
             self.inner.slot.close_all();
         }
         code
+    }
+
+    /// 判据：换发随机码 = `set_access_code(None)` 的薄壳。
+    /// ✓ 只给测试用：生产侧的随机档由命令层显式发码后交 `Some`（顺序判据在
+    ///   `commands.rs::reset_lan_control_access_code` 头上），本方法没有能调它的生产点。
+    /// 依据：`#[cfg(test)]` 把「生产不得绕过落盘直接换码」变成编译期约束，
+    ///   ✗ 不用 `#[allow(dead_code)]` 留一条无人调用的生产腿。
+    #[cfg(test)]
+    pub fn rotate_access_code(&self) -> Option<String> {
+        self.set_access_code(None)
     }
 
     /// 判据：访问码两条腿与测试面 `Supervisor::auth` 共用的认证器句柄克隆——唯一实现点
@@ -589,9 +630,10 @@ impl Inner {
         // ✓ 总线与代际号同一枚数（`AppState::bus` 的同源判据），认证器同批新建：
         //   换代即换认证器，旧 Cookie 与旧 CSRF 在新代上不存在（不跨代复用会话）。
         let bus = Arc::new(EventBus::new(generation));
-        let auth = Arc::new(Mutex::new(AuthManager::new(
+        let auth = Arc::new(Mutex::new(AuthManager::with_code(
             AuthLimits::production(),
             Arc::new(MonotonicClock),
+            self.read_stored_code().await,
         )));
         // ✓ 新总线先入槽再建 `AppState`：监听只装一次、按当前槽路由，入槽在前的那一趟
         //   `commit_intent` 触发的 `config-changed` 才会投进本代际而不是落空。
@@ -895,6 +937,29 @@ impl Inner {
         Ok((bound, SocketAddr::new(ip, opts.port)))
     }
 
+    /// 判据：起服务这一趟读一次记住的访问码，读盘必须包在 `spawn_blocking` 里。
+    /// 依据：同一启动序列的网卡枚举走同一接缝（见 `bind_target`）——`start` 跑在异步运行时的
+    ///   任务上，同步文件 IO 会占住 worker 线程（AGENTS 纪律 6 / 14）；文件只在启动与界面命令
+    ///   时读写，量级是一次 `read_to_string`，但它仍是磁盘腿，✗ 不得就地直调。
+    /// ✓ 阻塞任务本身失败（`JoinError`：取消 / panic）回 `None` ⇒ 走随机码，并记一行
+    ///   **不带取值**的说明；读盘失败与「没有记住过」在 `code_store::load_at` 已合成 `None`。
+    /// 位置：本文件唯一读 `data/lan_code.txt` 的地方；写侧全在 `commands.rs` 的本机管理面。
+    async fn read_stored_code(&self) -> Option<String> {
+        #[cfg(test)]
+        {
+            if let Some(injected) = self.stored_code.clone() {
+                return injected;
+            }
+        }
+        match tokio::task::spawn_blocking(|| code_store::load_at(&code_store::path())).await {
+            Ok(code) => code,
+            Err(_) => {
+                append_verbose_log("[lan] 记住的访问码未能读出，本次起服务用随机码");
+                None
+            }
+        }
+    }
+
     /// 判据：代际号只在**成功起线**时自增一次，且 `LanStatus.generation` 与封套里的
     ///   `generation` 取同一个数（同源判据见 `AppState::bus`）。
     /// 位置：自增只在此处，✗ 失败支与关停支不得各自再加（加了就出现「界面比事件多一代」）。
@@ -1038,6 +1103,24 @@ mod tests {
             disable_opts(),
             LOOPBACK,
             start_delay,
+        );
+        Harness { sup, slot, calls }
+    }
+
+    /// 测试脚手架（带「记住的访问码」注入档，判据见 `Inner::stored_code`）。
+    fn harness_with_code(
+        start_delay: Option<Duration>,
+        stored_code: Option<Option<String>>,
+    ) -> Harness {
+        let (sink, calls) = AppSink::recording();
+        let slot = Arc::new(EventBusSlot::new());
+        let sup = Supervisor::for_tests_with_code(
+            sink,
+            Arc::clone(&slot),
+            disable_opts(),
+            LOOPBACK,
+            start_delay,
+            stored_code,
         );
         Harness { sup, slot, calls }
     }
@@ -1635,6 +1718,62 @@ mod tests {
         assert!(
             h.sup.access_code().as_deref() == Some(fresh.as_str()),
             "轮换后读腿必须返回新码"
+        );
+    }
+
+    /// 判据：起服务时把记住的码交给认证器——注入 `Some(Some(c))` ⇒ 生效码就是 `c`；
+    ///   注入「文件不存在」档 ⇒ 拿到 16 字符随机码（服务一启动就能登录）。
+    /// ✓ 断言用 `assert!` 而非 `assert_eq`：后者的失败输出会带上码值（口径见
+    ///   `access_code_legs_delegate_to_the_live_auth`）。
+    /// 可证伪：把 `AuthManager::with_code` 的第三参数写死 `None` ⇒ 第一条转红（记住的码失效）、
+    ///   第二条照样绿——它测的是回落档，✗ 不得声称两条都钉住同一改动。
+    #[tokio::test(flavor = "current_thread")]
+    async fn stored_code_is_applied_when_starting() {
+        let h = harness_with_code(None, Some(Some("Ab3_-9".to_string())));
+        let st = h.sup.apply(enable_opts(free_port())).await.unwrap();
+        assert_eq!(st.phase, LanPhase::Running);
+        assert!(
+            h.sup.access_code().as_deref() == Some("Ab3_-9"),
+            "记住的码必须是起服后的生效码"
+        );
+        let r = harness_with_code(None, Some(None));
+        let st2 = r.sup.apply(enable_opts(free_port())).await.unwrap();
+        assert_eq!(st2.phase, LanPhase::Running);
+        let random = r.sup.access_code().expect("无存储码档也必须发得出码");
+        assert!(random.len() == 16, "回落档必须是 16 字符随机码");
+    }
+
+    /// 判据：`Supervisor::set_access_code` 的 `Some` 档同样要当场摘掉本代际订阅行（与随机档
+    ///   共用同一条成功腿），且未起服时一律回 `None`（命令层据此分流「下次启动生效」）。
+    /// 可证伪：删掉 `set_access_code` 成功腿的 `slot.close_all()` ⇒ 计数那条转红；
+    ///   把未起服档的 `auth_handle()?` 删掉 ⇒ 最后一条转红。
+    #[tokio::test(flavor = "current_thread")]
+    async fn set_access_code_detaches_subscribers_and_respects_stopped_state() {
+        let h = harness_with_code(None, Some(Some("Ab3_-9".to_string())));
+        let st = h.sup.apply(enable_opts(free_port())).await.unwrap();
+        assert_eq!(st.phase, LanPhase::Running);
+        let bus = {
+            let mut grabbed = None;
+            h.slot.with(|installed| grabbed = Some(installed.clone()));
+            grabbed.expect("成功启动必须把本代际总线装进槽位")
+        };
+        let first = bus.subscribe("dev-a").expect("首格订阅必须拿到名额");
+        assert_eq!(h.sup.status().client_count, 1);
+        let got = h.sup.set_access_code(Some("other-12".to_string()));
+        assert!(
+            got.as_deref() == Some("other-12"),
+            "返回值必须是本次生效的码"
+        );
+        assert_eq!(bus.subscriber_count(), 0, "换码返回的同一刻订阅表必须已空");
+        assert!(first.is_closed(), "旧流必须立即结束，✗ 不得等心跳");
+        // 关掉服务再摸一次：`stop_current` 已把认证器句柄摘走（判据见其 `rt.auth.take()`）。
+        let off = h.sup.apply(disable_opts()).await.unwrap();
+        assert_eq!(off.phase, LanPhase::Stopped);
+        assert!(
+            h.sup
+                .set_access_code(Some("late-000".to_string()))
+                .is_none(),
+            "未起服 ⇒ 无认证器句柄，必须回 None 由命令层分流"
         );
     }
 

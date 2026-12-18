@@ -1439,6 +1439,7 @@ mod tests {
             "get_lan_control_status",
             "get_lan_control_interfaces",
             "set_lan_control_options",
+            "set_lan_control_access_code",
             "reset_lan_control_access_code",
             "open_24g_device_file",
             "frontend_log",

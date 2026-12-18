@@ -366,6 +366,7 @@
   "error.lan.forbidden": "该操作不被允许",
   "error.lan.command-blocked": "该操作不允许远程控制",
   "error.lan.bad-argument": "参数无效",
+  "error.lan.save-failed": "访问码未能保存，已保持原样",
   "error.lan.target-gone": "目标设备或应用已不在，请刷新",
   "error.lan.not-found": "未找到对应内容",
   "error.lan.port-in-use": "端口已被其他程序占用，请换一个端口",

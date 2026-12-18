@@ -7,6 +7,7 @@
 //   里的 `request_shutdown`；✗ 不得在调用方直接摸 `runtime` 的类型。
 pub(crate) mod assets;
 pub(crate) mod auth;
+pub(crate) mod code_store;
 pub(crate) mod dispatch;
 pub(crate) mod events;
 pub(crate) mod model;

@@ -74,6 +74,7 @@ pub const ERROR_CODES: &[&str] = &[
     "forbidden",
     "command-blocked",
     "bad-argument",
+    "save-failed",
     "target-gone",
     "not-found",
     "port-in-use",
@@ -112,6 +113,10 @@ pub fn error_key(code: &str) -> &'static str {
         "forbidden" => "error.lan.forbidden",
         "command-blocked" => "error.lan.command-blocked",
         "bad-argument" => "error.lan.bad-argument",
+        // ✓ 判据：`save-failed` 的文案必须落在「未保存、原样可用」口径——它是本机写口令文件
+        //   失败那一档（`commands.rs::set_lan_control_access_code` / 重置腿），内存态与盘上
+        //   都没变，✗ 不得写成「操作失败」让用户以为服务出了问题。
+        "save-failed" => "error.lan.save-failed",
         "target-gone" => "error.lan.target-gone",
         "not-found" => "error.lan.not-found",
         "port-in-use" => "error.lan.port-in-use",

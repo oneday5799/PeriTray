@@ -4,12 +4,15 @@
 //! 提供：`Clock` / `MonotonicClock` / `AuthManager` / `Session` / `AuthLimits` /
 //!       `SESSION_COOKIE` / `CSRF_HEADER` / `constant_time_eq`
 //!
-//! ✗ 三类秘密（访问码、会话 token、CSRF）只许活在内存：不落盘、不进任何级别的日志、
-//!   不进事件 payload、不进 `Debug`/`Display` 实现。
-//! 依据：首版是 HTTP 明文 + 同子网可读包，秘密一旦落盘就多出一条与本服务生命周期无关的
-//!   读取路径；`Debug` 一旦存在，`{x:?}` 形态的调试输出就能把它顺手带进日志——所以本文件
-//!   的 `AuthManager` / `Session` 刻意不 derive `Debug`。
-//! 位置：秘密的唯一持有者在本文件，`model::LanError` 只带码与已本地化文案。
+//! ✗ 会话 token 与 CSRF 只许活在内存：永不落盘、不进任何级别的日志、不进事件 payload、
+//!   不进 `Debug`/`Display` 实现。
+//! ✗ 访问码同样不进日志、不进事件载荷；唯一例外是**用户自定义的那一枚**按
+//!   `data/lan_code.txt` 落盘（用户要求跨重启记住它）。
+//! 依据：会话与 CSRF 落盘对本服务毫无价值（换代即换认证器，旧 Cookie 在新代上不存在），
+//!   却凭空多出一条与本服务生命周期无关的读取路径；`Debug` 一旦存在，`{x:?}` 形态的调试
+//!   输出就能把秘密顺手带进日志——所以本文件的 `AuthManager` / `Session` 刻意不 derive `Debug`。
+//! 位置：秘密的内存侧唯一持有者在本文件，`model::LanError` 只带码与已本地化文案；
+//!   落盘那一档的唯一读写点在 `lan_control::code_store`。
 //!
 //! ✓ 死代码豁免逐条挂（口径同 `model` 文件头）：只挂**该项在生产编译图里确实没有消费点**的
 //!   条目，✗ 不得改成整文件豁免。
@@ -19,6 +22,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
+use crate::lan_control::code_store::is_valid_code;
 use crate::lan_control::model::{LanError, Limits};
 
 // ── 对外常量 ────────────────────────────────────────────
@@ -205,6 +209,15 @@ fn random_url_safe(bytes: usize) -> Option<String> {
     Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw))
 }
 
+/// 随机访问码的唯一发码出口（`AuthManager::with_code` 的回落腿与命令层的清档腿都用它）。
+/// ✓ 全仓只许经本函数取随机码。
+/// ✗ 不得在调用点再写一份 `random_url_safe(ACCESS_CODE_BYTES)`（两处各写必然改一半长度档）。
+/// 位置：段长 `ACCESS_CODE_BYTES` 的口径只在本文件出现，`code_store::is_valid_code` 的上界
+///   与它同源（依据见该函数）。
+pub(crate) fn new_access_code() -> Option<String> {
+    random_url_safe(ACCESS_CODE_BYTES)
+}
+
 /// 一次抽取切出会话 token 与 CSRF（规格 §5 的「各 32 字节同源」= 同一趟随机源）。
 fn mint_pair() -> Option<(String, String)> {
     use base64::Engine;
@@ -253,10 +266,20 @@ pub struct AuthManager {
 }
 
 impl AuthManager {
-    /// 新建一份认证状态：立刻生成访问码（服务一启动就能登录，不留「无码窗口」）。
-    pub fn new(opts: AuthLimits, clock: Arc<dyn Clock>) -> Self {
+    /// 新建一份认证状态：有记住的码就用它，否则立刻生成随机码。
+    /// ✓ 两档都必须装配完成即有码可用：服务一启动就能登录，不留「无码窗口」。
+    /// ✓ 收到**非空但非法**的码按「无码」处理（忽略它、回落随机码）。
+    /// 依据：`code_store::load_at` 已挡一道，这里是第二道防线——将来新增的读盘调用点绕过
+    ///   那层兜底时，装进认证器的会是一枚谁都配不上的码（服务在跑却无人能登录）。
+    ///   回落随机不会放大风险：随机码本来就是未记住时的生效档。
+    /// 位置：内存侧「用哪一枚码」的唯一决策点；生产建认证器只经本函数（判据见 `new`）。
+    pub fn with_code(opts: AuthLimits, clock: Arc<dyn Clock>, code: Option<String>) -> Self {
+        let access_code = match code.filter(|c| is_valid_code(c)) {
+            Some(stored) => Some(stored),
+            None => new_access_code(),
+        };
         Self {
-            access_code: random_url_safe(ACCESS_CODE_BYTES),
+            access_code,
             opts,
             clock,
             sessions: HashMap::new(),
@@ -267,6 +290,16 @@ impl AuthManager {
                 start_ms: 0,
             },
         }
+    }
+
+    /// 无存储码档的薄壳，等价于 `with_code(opts, clock, None)`。
+    /// ✓ 只给测试用：生产侧建认证器必须走 `with_code` 并交出读盘结果。
+    /// 依据：`data/lan_code.txt` 里那枚码只有在 `runtime::start` 那一趟读得到，生产若还能
+    ///   用「不带码」的构造点起服务，「记住自定义码」就会在这条路上静默失效——把它做成
+    ///   仅测试可见的构造点是结构约束，比注释提醒可靠。
+    #[cfg(test)]
+    pub fn new(opts: AuthLimits, clock: Arc<dyn Clock>) -> Self {
+        Self::with_code(opts, clock, None)
     }
 
     #[allow(dead_code)]
@@ -281,20 +314,35 @@ impl AuthManager {
         self.access_code.clone().unwrap_or_default()
     }
 
-    /// 换发新访问码并**撤销全部会话**。
-    /// ✓ 两步必须同一个动作里做完：只换码不撤会话，旧 token 仍能继续控制本机，
-    ///   「重置访问码」这个用户意图就成了假承诺（用户重置码的原因恰恰是怀疑码泄露了）。
-    /// ✓ 失败预算**不随之清零**：旋转的是口令，与「谁在爆破」无关，清账等于给攻击者
+    /// 装入指定访问码（`None` = 现取随机）并**撤销全部会话**。
+    /// ✓ 换码与撤会话必须在同一个动作里做完：只换码不撤会话，旧 token 仍能继续控制本机，
+    ///   「换访问码」这个用户意图就成了假承诺（用户换码的原因恰恰是怀疑码已泄露）。
+    /// ✓ 失败预算**不随之清零**：换的是口令，与「谁在爆破」无关，清账等于给攻击者
     ///   一条借用户之手重置锁定的通道。
-    /// ✓ 随机源失败时旧码与既有会话一律不动、返回空串（口径同 `access_code` 的空串信号）：
-    ///   先赋值后判失败会留下「码变空 + 全员被踢」，重启前无人能再登录。
-    pub fn rotate_access_code(&mut self) -> String {
-        let Some(fresh) = random_url_safe(ACCESS_CODE_BYTES) else {
-            return String::new();
+    /// ✓ `None` 档取不到随机码时，既有码与既有会话一律不动并回 `None`（依据同
+    ///   `access_code` 的空串信号：先赋值后判失败会留下「码变空 + 全员被踢」，
+    ///   重启前无人能再登录）。
+    /// 位置：「换码必撤会话」的唯一实现点；`Some` 档不判合法性——校验只有两处口径
+    ///   （命令层入参、`with_code` 的读盘兜底），✗ 不得在本函数抄第三份。
+    pub fn set_access_code(&mut self, next: Option<String>) -> Option<String> {
+        let code = match next {
+            Some(code) => code,
+            None => new_access_code()?,
         };
-        self.access_code = Some(fresh.clone());
+        self.access_code = Some(code.clone());
         self.revoke_all();
-        fresh
+        Some(code)
+    }
+
+    /// 换发随机访问码 = `set_access_code(None)` 的薄壳（契约不变：失败回空串 `String`）。
+    /// ✓ 只给测试用：生产侧换码一律走 `Supervisor::set_access_code`，随机档由命令层显式
+    ///   `auth::new_access_code()` 拿到码、落盘成功后再交 `Some`（顺序判据在
+    ///   `commands.rs::reset_lan_control_access_code` 头上）。
+    /// 依据：命令层改造后本方法只剩测试引用，`#[cfg(test)]` 让「生产不得忽略落盘直接换码」
+    ///   由编译期挡住，而不是靠 dead-code lint 的事后提醒。
+    #[cfg(test)]
+    pub fn rotate_access_code(&mut self) -> String {
+        self.set_access_code(None).unwrap_or_default()
     }
 
     /// 口令校验 + 建会话。
@@ -583,6 +631,64 @@ mod tests {
             a.verify(&s2.token, &s2.csrf, true).is_none(),
             "重置访问码必须撤销全部既有会话"
         );
+    }
+
+    /// 判据：`with_code` 拿到合法存储码 ⇒ 原样装上；拿到非法码或 `None` ⇒ 回落 16 字符随机码，
+    ///   两档都必须「装配完成即有码可用」。
+    /// ✓ 断言一律 `assert!` + 静态文案：`assert_eq` 失败会把两侧打进 panic 输出，
+    ///   两侧里就可能有访问码 ⇒ 码不得进测试日志（口径同 `runtime.rs` 的访问码用例）。
+    /// 可证伪：摘掉 `with_code` 的合法性过滤 ⇒ 非法码那一档转红（装上一枚谁都配不上的码）；
+    ///   把回落腿写成 `None` ⇒ 后两档转红。
+    #[test]
+    fn with_code_prefers_the_stored_one_and_falls_back_to_random() {
+        let now = clock_at(0);
+        let limits = AuthLimits::test_default();
+        let stored = AuthManager::with_code(limits, now.clone(), Some("Ab3_-9".to_string()));
+        assert!(stored.access_code() == "Ab3_-9", "记住的码必须原样生效");
+        let dirty = AuthManager::with_code(limits, now.clone(), Some("ab cdef".to_string()));
+        assert!(
+            dirty.access_code() != "ab cdef",
+            "非法码必须被忽略，不得装进认证器"
+        );
+        assert!(
+            dirty.access_code().len() == 16,
+            "忽略非法码后仍要有可用的随机码，不留无码窗口"
+        );
+        assert!(
+            AuthManager::with_code(limits, now, None)
+                .access_code()
+                .len()
+                == 16,
+            "无存储码档 = 随机码"
+        );
+    }
+
+    /// 判据：`set_access_code(Some)` 装入指定码并撤销全部既有会话；`None` 档现取随机，
+    ///   返回值就是生效码。
+    /// 可证伪：删掉本函数里的 `revoke_all()` ⇒ 既有会话那条转红（旧 token 换码后仍能控制本机）。
+    #[test]
+    fn set_access_code_installs_the_code_and_revokes_sessions() {
+        let now = clock_at(0);
+        let mut a = auth_at(now);
+        let old = a.access_code();
+        let s = a.try_login("192.0.2.9:1", &old).unwrap();
+        let got = a.set_access_code(Some("custom-1".to_string()));
+        assert!(
+            got.as_deref() == Some("custom-1"),
+            "返回值必须是本次生效的码"
+        );
+        assert!(a.access_code() == "custom-1", "指定码必须立即生效");
+        assert!(
+            a.verify(&s.token, &s.csrf, true).is_none(),
+            "换码必须撤销既有会话"
+        );
+        assert!(
+            a.try_login("192.0.2.9:1", "custom-1").is_ok(),
+            "新码必须立即可登录"
+        );
+        let random = a.set_access_code(None).expect("随机档必须发得出码");
+        assert!(random.len() == 16, "随机档仍是 16 字符");
+        assert!(a.access_code() == random, "返回的码就是生效的那一枚");
     }
 
     /// 判据：访问码是 16 字符 URL-safe 且相邻实例不同（随机源真的在动）。
@@ -904,7 +1010,7 @@ mod tests {
 
     /// 判据：撤销动作（单条 / 全表 / 换码）只影响会话，✗ 不得洗白失败预算与窗口。
     /// 可证伪：在 `revoke_all` 里清 `peers`/`global` ⇒ 撤销后两条计数断言转红；
-    ///   在 `rotate_access_code` 里清 ⇒ 换码后两条计数断言转红（其余用例不受影响）。
+    ///   在 `set_access_code` 里清 ⇒ 换码后两条计数断言转红（其余用例不受影响）。
     #[test]
     fn revocation_does_not_reset_failure_budgets() {
         let now = clock_at(0);
@@ -938,7 +1044,7 @@ mod tests {
     }
 
     /// 判据：换发访问码后旧码一律失效、新码可登录，且新码与旧码不同。
-    /// 可证伪：漏掉换码 ⇒ 本条转红；`rotate_access_code` 里漏掉 `revoke_all` 本条测不到
+    /// 可证伪：漏掉换码 ⇒ 本条转红；`set_access_code` 里漏掉 `revoke_all` 本条测不到
     ///   （换码前未建会话），该档的机械钉是 `server.rs::reset_access_code_revokes_live_sessions`
     ///   的换码后旧 Cookie 打命令端点 401 一档。
     #[test]
