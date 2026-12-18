@@ -139,38 +139,59 @@
         </label>
       </div>
 
-      <!-- 局域网控制：明细区默认收起，由 settings-lan.js 按 desired.enabled 点亮 -->
-      <div class="card lan-card">
+      <!-- 局域网控制：折叠卡，明细区的显隐由 settings-lan.js 单点驱动 -->
+      <div class="card expandable" id="lan-card">
         <div class="card-left">
           <span class="card-title" data-i18n="settings.lan.title">局域网控制</span>
           <div class="card-desc" data-i18n="settings.lan.desc">开启后，同一局域网内的设备可访问本机的控制页面</div>
         </div>
-        <label class="toggle">
-          <input type="checkbox" id="toggle-lan-control">
-          <span class="slider"></span>
-        </label>
-        <div class="lan-details" hidden>
-          <div class="lan-status-line">
-            <span class="lan-status-text lan-phase-stopped" id="lan-status"></span>
-            <span class="lan-clients" id="lan-clients"></span>
+        <div class="card-actions">
+          <label class="toggle">
+            <input type="checkbox" id="toggle-lan-control">
+            <span class="slider"></span>
+          </label>
+          <div class="card-arrow" id="arrow-lan">
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2 4L6 8L10 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </div>
-          <div class="lan-error-line" hidden>
+        </div>
+        <div class="card-items" id="lan-items">
+          <div class="card-item lan-status-line">
+            <span class="card-item-name" data-i18n="settings.lan.state">状态</span>
+            <span class="card-item-controls">
+              <span class="lan-status-text lan-phase-stopped" id="lan-status"></span>
+              <span class="lan-clients" id="lan-clients"></span>
+            </span>
+          </div>
+          <div class="card-item lan-error-line" hidden>
             <span class="lan-error" id="lan-error"></span>
-            <button class="lan-mini-btn" id="btn-lan-retry" data-i18n="settings.lan.retry">重试</button>
+            <button class="dialog-btn" id="btn-lan-retry" data-i18n="settings.lan.retry">重试</button>
           </div>
-          <div class="lan-run" hidden>
-            <div class="lan-row" id="lan-address-row">
-              <span class="lan-row-label" data-i18n="settings.lan.address">访问地址</span>
-              <span class="lan-row-value" id="lan-address"></span>
-              <button class="lan-mini-btn" id="btn-lan-copy-address" data-i18n="common.copy">复制</button>
+          <div class="card-item" id="lan-access-row">
+            <span class="card-item-name" data-i18n="settings.lan.access-code">访问码</span>
+            <span class="card-item-controls">
+              <span class="lan-row-value" id="lan-access-code">••••••••••••••••</span>
+              <button class="dialog-btn" id="btn-lan-access-toggle" data-i18n="settings.lan.access-code.show">显示</button>
+              <button class="dialog-btn" id="btn-lan-copy-code" data-i18n="common.copy">复制</button>
+              <button class="dialog-btn" id="btn-lan-reset-code" data-i18n="settings.lan.access-code.reset">重置访问码</button>
+            </span>
+          </div>
+          <div class="lan-run" id="lan-run" hidden>
+            <div class="card-item" id="lan-address-row">
+              <span class="card-item-name" data-i18n="settings.lan.address">访问地址</span>
+              <span class="card-item-controls">
+                <span class="lan-row-value" id="lan-address"></span>
+                <button class="dialog-btn" id="btn-lan-copy-address" data-i18n="common.copy">复制</button>
+              </span>
             </div>
-            <div class="lan-row">
-              <span class="lan-row-label" data-i18n="settings.lan.port">端口</span>
-              <input type="text" id="lan-port" class="lan-port-input" inputmode="numeric" maxlength="5">
-              <span class="lan-row-hint" id="lan-port-hint" data-i18n="settings.lan.port.hint">1024-65535；修改后立即生效</span>
+            <div class="card-item">
+              <span class="card-item-name" data-i18n="settings.lan.port">端口</span>
+              <span class="card-item-controls">
+                <input type="text" id="lan-port" class="dialog-input lan-field-narrow" inputmode="numeric" maxlength="5">
+                <span class="lan-row-hint" id="lan-port-hint" data-i18n="settings.lan.port.hint">1024-65535；修改后立即生效</span>
+              </span>
             </div>
-            <div class="lan-row">
-              <span class="lan-row-label" data-i18n="settings.lan.interface">网卡</span>
+            <div class="card-item">
+              <span class="card-item-name" data-i18n="settings.lan.interface">网卡</span>
               <div class="win-combo-box" id="combo-lan-interface">
                 <button class="win-combo-btn" role="combobox" aria-expanded="false">
                   <span class="win-combo-content" data-i18n="settings.lan.interface.auto">自动选择</span>
@@ -192,13 +213,6 @@
                   </div>
                 </div>
               </div>
-            </div>
-            <div class="lan-row" id="lan-access-row">
-              <span class="lan-row-label" data-i18n="settings.lan.access-code">访问码</span>
-              <span class="lan-row-value" id="lan-access-code">••••••••••••••••</span>
-              <button class="lan-mini-btn" id="btn-lan-access-toggle" data-i18n="settings.lan.access-code.show">显示</button>
-              <button class="lan-mini-btn" id="btn-lan-copy-code" data-i18n="common.copy">复制</button>
-              <button class="lan-mini-btn" id="btn-lan-reset-code" data-i18n="settings.lan.access-code.reset">重置访问码</button>
             </div>
             <div class="lan-note" data-i18n="settings.lan.security.http">页面走 HTTP 明文，仅适合可信局域网，请勿转发到公网</div>
             <div class="lan-note" id="lan-firewall-hint" data-i18n="settings.lan.firewall.hint">若其他设备打不开页面，请在 Windows 防火墙为 PeriTray 放行专用网络入站</div>

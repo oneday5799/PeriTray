@@ -734,28 +734,22 @@ html[data-theme="dark"] .win-infobar.win-infobar-error {
   }
 }
 /* ── 局域网控制卡片（设置页·通用） ─────────────────────── */
-/* ✓ 状态色只跟 `phase` 走；整块的显隐由 settings-lan.js 的 applyLanStatus
-   切 hidden，本文件只管「显示成什么样」，✗ 不得在这里再判一次开关。 */
-.lan-card {
-  flex-wrap: wrap;
-}
+/* ✓ 本段只管几何与状态色：控件外观（边框 / 底色 / 聚焦下划线 / 字号）的唯一口径是
+   base.css 的 `.dialog-input`(766) 与 `.dialog-btn`(643)，折叠骨架与行式布局走
+   `.card.expandable`(313) / `.card-item`(411) 一族；✗ 不得在本段再写第二份 chrome。
+   依据：主页面与弹窗共用这两个共享类，第二份 chrome 必然与它们漂移（令牌名写错更是静默无色）。
+   ✓ 状态色只跟 `phase` 走；整块的显隐由 settings-lan.js 的 applyLanStatus 切 hidden，
+   ✗ 不得在这里再判一次开关。 */
 
 /* ✓ 靠 `hidden` 开关的块只要写了作者级 `display`，就必须同批补一条 `[hidden]` 兜底规则。
    依据：作者正常声明在层叠中恒胜过 UA 的 `[hidden] { display: none }`（层叠起源优先级，
-   与特异度无关），漏一条那块就常显。
+   与特异度无关），漏一条那块就常显；`.card-item`(base.css:411) 与 `.dialog-btn`(base.css:654)
+   都声明了 `display`，所以复制地址那枚按钮也在这条列表里。
    位置：本页先例见 `.win-infobar.win-infobar-card[hidden]`；显隐开关仍是 JS 的 `el.hidden`。 */
-.lan-details[hidden],
 .lan-error-line[hidden],
-.lan-run[hidden] {
+.lan-run[hidden],
+#btn-lan-copy-address[hidden] {
   display: none;
-}
-
-.lan-details {
-  flex: 0 0 100%;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 4px 0 12px;
 }
 
 .lan-status-line {
@@ -801,19 +795,6 @@ html[data-theme="dark"] .win-infobar.win-infobar-error {
   gap: 8px;
 }
 
-.lan-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.lan-row-label {
-  flex: 0 0 64px;
-  font-size: 13px;
-  color: var(--text-primary, #1a1a1a);
-}
-
 .lan-row-value {
   font-size: 13px;
   color: var(--text-secondary, #666);
@@ -827,56 +808,15 @@ html[data-theme="dark"] .win-infobar.win-infobar-error {
 
 /* ✓ 端口框用 `type=text` + `inputmode=numeric`。
    ✗ 不用 `type=number`：原生步进箭头把滚轮当成改值，非法输入还会被浏览器清成空串，
-   回滚读数就没了。高度与同行 combobox 对齐，改一处必须同改另一处。 */
-.lan-port-input {
-  width: 84px;
-  height: 30px;
-  padding: 4px 8px;
-  box-sizing: border-box;
-  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
-  font-size: 14px;
-  color: var(--field-text, #1a1a1a);
-  background: var(--field-bg, rgba(255, 255, 255, 0.7));
-  border: 1px solid var(--field-border-strong, #888);
-  border-bottom-width: 2px;
-  border-radius: 4px;
-  outline: none;
-  text-align: center;
-}
-
-.lan-port-input:hover {
-  background: var(--field-bg-hover, rgba(249, 249, 249, 0.5));
-}
-
-.lan-port-input:focus {
-  background: var(--field-bg-focus, #fff);
-  border-bottom-color: var(--accent);
-}
-
-.lan-mini-btn {
-  height: 30px;
-  padding: 4px 10px;
-  font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
-  font-size: 13px;
-  white-space: nowrap;
-  color: var(--text-primary, #1a1a1a);
-  background: transparent;
-  border: 1px solid var(--control-border, #d0d0d0);
-  border-radius: 4px;
-  cursor: pointer;
-  transition: background 0.167s var(--ease-standard, ease), color 0.167s;
-}
-
-.lan-mini-btn:hover { background: var(--control-bg-hover, rgba(0, 0, 0, 0.04)); }
-
-.lan-mini-btn:active {
-  background: var(--control-bg-pressed, rgba(0, 0, 0, 0.08));
-  color: var(--pressed-text, #5c5c5c);
-}
-
-.lan-mini-btn:disabled {
-  opacity: 0.5;
-  cursor: default;
+   回滚读数就没了。
+   ✓ 宽度类只许出现几何属性（border / background / color / font / box-shadow 与 `:focus`
+   一律属共享类），依据：`.dialog-input` 是 `flex: 1; width: 100%`，不摘掉伸缩就会把同排
+   按钮挤出卡片——`.card.expandable` 带 `overflow: hidden`，被裁掉的按钮等于没有出口。
+   数值取自 `maxlength` 的排印上界：5 位数字 + 左右内边距 16px 落在 96px 内。
+   位置：端口框 `#lan-port` 的宽度只在本类，共享类不动。 */
+.lan-field-narrow {
+  width: 96px;
+  flex: none;
 }
 
 .lan-note {

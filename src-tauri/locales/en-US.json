@@ -111,6 +111,7 @@
   "settings.lan.status.running": "Running",
   "settings.lan.status.stopping": "Stopping",
   "settings.lan.status.failed": "Failed to start",
+  "settings.lan.state": "Status",
   "settings.lan.address": "Address",
   "settings.lan.address.none": "No usable network address",
   "settings.lan.port": "Port",

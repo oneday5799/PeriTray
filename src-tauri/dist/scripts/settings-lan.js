@@ -15,10 +15,24 @@ let lanAccessCode = "";
 let lanAccessShown = false;
 let lanComboBound = false;
 
-// 掩码固定 16 格：按真实码长掩码会把长度一并投进截图。
-const LAN_CODE_MASK = "••••••••••••••••";
-// 无码占位符：标点而非文案（`get_lan_control_access_code` 用空串表达「无访问码」）。
-const LAN_NO_CODE_MARK = "—";
+// ── 折叠骨架 ────────────────────────────────────────────
+
+// ✓ 展开高度取固定 "999px"、✗ 不得取 "content"。依据：卡内行随状态事件增删（`#lan-run`
+//   三行与错误行进出），"content" 量的是切换瞬间的 scrollHeight，后来出现的行会被裁掉；
+//   本卡行数上界固定（状态 / 错误 / 访问码 / 运行块 ≤ 6 行）⇒ 999px 恒够用。
+const LAN_FOLD_HEIGHT = "999px";
+// 展开态的唯一记录点：首帧收起，之后由标题点击与开关成功腿改它。
+let lanExpanded = false;
+let lanFold = null;
+
+/// 判据：展开/收起只在 `lanSetExpanded` 一处落 DOM 与 `lanExpanded`——✗ 调用点不得再直接
+///   切 `.card-items` 的 `show` 类或 `style.maxHeight`（两份口径会互相顶掉）。
+/// 位置：骨架本体在 `settings.js::createExpandableCard`，本页各折叠卡共用同一份机制。
+function lanSetExpanded(expanded) {
+  if (!lanFold) return;
+  lanExpanded = expanded;
+  lanFold.set(expanded, LAN_FOLD_HEIGHT);
+}
 
 function lanEl(id) {
   return document.getElementById(id);
@@ -77,8 +91,6 @@ function applyLanStatus(s) {
 
   const toggle = lanEl("toggle-lan-control");
   if (toggle) toggle.checked = enabled;
-  const details = lanQuery(".lan-details");
-  if (details) details.hidden = !enabled;
 
   const status = lanEl("lan-status");
   if (status) {
@@ -183,6 +195,8 @@ async function onLanToggleChange(input) {
   input.disabled = true;
   try {
     await lanQueueWrite({ enabled: wanted });
+    // ✓ 开关落定即联动展开/收起（口径同低电量卡）：失败腿不动折叠，界面与服务保持一致。
+    lanSetExpanded(wanted);
   } catch (e) {
     input.checked = !wanted;
     showToast(tf("settings.lan.failed", { detail: lanErrDetail(e) }), null, true);
@@ -272,7 +286,24 @@ async function lanLoadInterfaces() {
 
 /// 判据：拉取顺序固定「先状态、后网卡」——下拉的初值取状态里的 `interface_id`，
 ///   反过来会在首帧选错项（`getSelectedIndex()` 匹配不到时塌回首项）。
+/// ✓ 折叠接线必须在本函数内：`createExpandableCard` / `bindHeaderClick` 的宿主 `settings.js`
+///   是本页最后加载的一支（本文件 3/10），模块顶层引用会 `ReferenceError`，而 check.mjs 的
+///   加载序审计拦不住它（AGENTS「防护边界」）。本函数由 `settings.js` 的装配序列调用一次。
 function initLanTab() {
+  const card = lanEl("lan-card");
+  const items = lanEl("lan-items");
+  const arrow = lanEl("arrow-lan");
+  if (card && items && arrow) {
+    lanFold = createExpandableCard(items, arrow);
+    lanFold.setInstant(lanExpanded, LAN_FOLD_HEIGHT);
+    // ✓ `extraGuards` 排除开关、按钮与输入框：点在控件上只做控件自己的事，✗ 不得顺手收起卡片。
+    lanFold.bindHeaderClick(card, {
+      extraGuards: [".toggle", "button", "input"],
+      expandHeight: LAN_FOLD_HEIGHT,
+      onChanged: (v) => { lanExpanded = v; },
+    });
+  }
+
   const toggle = lanEl("toggle-lan-control");
   if (toggle) toggle.addEventListener("change", () => onLanToggleChange(toggle));
 
@@ -313,7 +344,12 @@ function initLanTab() {
 
   // 状态事件只在本机设置页订阅：协议 §9 的转发清单不含它（判据见 runtime.rs::STATUS_EVENT）。
   onTauriEvent("lan-control-status-changed", (event) => applyLanStatus(lanEventPayload(event)));
-  refreshLanStatus().then(lanLoadInterfaces);
+  refreshLanStatus().then(() => {
+    // ✓ 进页时服务已开启 ⇒ 明细区直接展开：可见域跟 `desired.enabled` 走，✗ 不得等用户
+    //   再点一次开关才看得到地址。状态未到（首帧 lanStatus 为 null）时保持折叠。
+    if (lanStatus && lanStatus.desired && lanStatus.desired.enabled) lanSetExpanded(true);
+    return lanLoadInterfaces();
+  });
 }
 
 /// 判据：复制走 `settings.js::copyToClipboard` 这一份出口——它的兜底腿把值写进临时

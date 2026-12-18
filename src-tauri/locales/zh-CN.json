@@ -111,6 +111,7 @@
   "settings.lan.status.running": "运行中",
   "settings.lan.status.stopping": "正在停止",
   "settings.lan.status.failed": "启动失败",
+  "settings.lan.state": "状态",
   "settings.lan.address": "访问地址",
   "settings.lan.address.none": "暂无可用网卡地址",
   "settings.lan.port": "端口",
