@@ -25,6 +25,11 @@ let lanCodeDraft = false;
 // 提交在途标记：判据与唯一改点在 `lanCommitAccessCode`；本行不再有按钮可转灰（失焦即保存），
 //   ✗ 不得再引第二处「按钮忙」状态位。
 let lanCodeBusy = false;
+// 记住访问码的档位（`"random"` / `"custom"` / `"open"`）：只由 `lanLoadCodeMode` 从后端取，
+//   ✗ 不得在前端按「框空不空」推断——停止态下随机档的框也是空的，两个档会同形。
+// 依据：档位的唯一口径是 `data/lan_code.txt` 的形态（判据见 `code_store.rs` 文件头），
+//   本变量只是它的一份只读投影，用于决定「回到每次随机」入口要不要现身。
+let lanCodeMode = "random";
 // 在途那一次提交的 promise：赋值点只有 `initLanTab` 的 blur 腿。读取端（眼睛 / 复制 / 随机）
 //   一律先 `await lanSettleCode()` 再碰模型——✗ 不得拿点下按钮那一刻的内存值当生效码。
 let lanCodeFlight = null;
@@ -37,10 +42,11 @@ let lanComboHandle = null;
 
 // ✓ 展开高度取固定 "999px"、✗ 不得取 "content"。依据：卡内行随状态事件增删（`#lan-run` 与
 //   错误行进出），"content" 量的是切换瞬间的 scrollHeight，后来出现的行会被裁掉。
-//   999px 恒不裁的算法：本卡明细区最多 4 行，行高上界取「控件换行 + 描述行」档 ≈ 102px
-//   （`.card-item` 上下 padding 20 + 两行 32px 控件 + 一行 12px×1.5=18px 描述），
-//   4 × 102 = 408px ⇒ 远小于 999px。
-//   ⚠ 固定值的代价是收起动画有死时间：`max-height` 从 999px 过渡回 0，只有末段约 410px 真有
+//   999px 恒不裁的算法：本卡明细区最多 4 行，行高上界取「控件换行」档 ≈ 94px
+//   （`.card-item` 上下 padding 20 + `.card-item-controls` 放开 wrap 后两行 32px 控件加
+//   10px 间距 = 74，字段名 + 描述行的左列 17 + 2 + 17 = 36 不及它），4 × 94 = 376px
+//   ⇒ 远小于 999px。控件高 32px 见 base.css:650，描述行行高见 settings.css 的 `.lan-row-left .lan-note`。
+//   ⚠ 固定值的代价是收起动画有死时间：`max-height` 从 999px 过渡回 0，只有末段约 380px 真有
 //   可见位移（过渡见 base.css:404）。
 const LAN_FOLD_HEIGHT = "999px";
 // 展开态的唯一记录点：首帧收起，之后由标题点击与开关成功腿改它。
@@ -254,6 +260,12 @@ function lanRenderAccess() {
   const copy = lanEl("btn-lan-copy-code");
   // ✓ 同值不发命令这条式子在提交腿（`lanCommitAccessCode` 头上）；此处只有「无码可复制」的档。
   if (copy) copy.disabled = lanAccessShown && lanAccessCode === "";
+  // ✓ 「回到每次随机」只在文件真记着东西时现身（自定义档与无码档）：随机档下没有可撤的记住态，
+  //   那一档里它能做的唯一一件事是换一枚码——那是「随机」按钮的活儿，两个入口做同一件事必然
+  //   有一个是多余的。用 `hidden` 而不是 `disabled`，口径同 `lanRenderAddress` 的「回到自动」
+  //   （`.setting-link` 不声明 `display`，UA 的 `[hidden]` 直接生效）。
+  const modeLink = lanEl("btn-lan-random-mode");
+  if (modeLink) modeLink.hidden = lanCodeMode === "random";
 }
 
 /// 判据：框内值一变就走本函数重算草稿位（式子取 `lanCodeSameAsModel`）并重刷 DOM；
@@ -279,8 +291,8 @@ async function lanSettleCode() {
 /// 判据：拉码只在「内存为空」时发一次，取到就填进内存并重刷 DOM。
 /// 依据：`get_lan_control_access_code` 无生效码时才回落读 `data/lan_code.txt`，未起服也回记住的码
 ///   ⇒ 内存为空只说明「还没取过」，不能当成「没有码」；后端回空串才是真的没有码。
-/// 位置：眼睛 / 复制 / 清除成功腿共用的唯一取码点（提交的非空腿不取码，它自带送审值），
-///   ✗ 各写一份 invoke 会重复读盘。
+/// 位置：眼睛 / 复制两条腿共用的唯一取码点（提交腿带送审值、「回到每次随机」腿带命令返回值，
+///   两腿都不必再读盘），✗ 各写一份 invoke 会重复读盘。
 async function lanFetchAccessCode() {
   if (lanAccessCode !== "") return;
   try {
@@ -293,16 +305,34 @@ async function lanFetchAccessCode() {
   lanRenderAccess();
 }
 
+/// 判据：档位只由本函数从后端取，取到就重刷呈现——✗ 不得按框内值猜档位，也不得在写命令的
+///   成功腿里顺手改 `lanCodeMode`（文件才是模式口径，写盘失败时内存投影不能先走一步）。
+/// ✓ 读命令不得报错：`get_lan_control_code_mode` 在 Rust 侧把「读不到 / 内容脏」一律折成
+///   `random`，本函数因此没有要上屏的失败档；invoke 通道本身抛错（命令未注册 / 运行时断链）时
+///   停在 `random`——少一枚入口，而不是凭空多一枚，方向是 fail-safe。
+/// 位置：`lanCodeMode` 的唯一赋值点，被 `initLanTab` 与三条写腿（保存 / 随机 / 回到随机）调用。
+async function lanLoadCodeMode() {
+  try {
+    const mode = await invoke("get_lan_control_code_mode");
+    lanCodeMode = mode === "custom" || mode === "open" ? mode : "random";
+  } catch {
+    lanCodeMode = "random";
+  }
+  lanRenderAccess();
+}
+
 /// 判据：本地粗筛与后端 `code_store::is_valid_code` 同档（非空时长度 6..=16 且只含
 ///   `[A-Za-z0-9_-]`），✗ 不得各写一套宽严；不合格只上屏文案、**不发命令**。
 /// ✓ 失败路径不得留下成功状态（AGENTS 纪律 4）：本地挡下与命令失败都把框内值改回
 ///   `lanAccessCode`（写值走 `lanWriteCodeField`、重刷口径同 `lanCommitPort`），
 ///   ✗ 不得把失败后的输入留在框里冒充已生效。
-/// ✓ 清空 = 空串入参，是「回到每次启动随机」的唯一出口；✗ 不得为清空另发第二枚命令、另加二次确认。
+/// ✓ 清空 = 空串入参，是「改成不需要访问码」的唯一出口；✗ 不得为清空另加二次确认——失焦即保存
+///   的口径下，一次确认等于把整行改动吞回去。「回到每次启动随机」是另一条腿（`lanClearAccessCode`）：
+///   它撤的是「记不记住」，本腿改的是「要不要码」，✗ 不得把两件事并进同一枚命令。
 /// ✓ 在途不得重入：闸落在本函数头上（`lanCodeBusy`），✗ 不得只靠「框与内存同值」挡——
 ///   命令在途时内存还是旧码，同值早退对它一律不成立：重新点框再失焦（或连按两次 Enter）会在
 ///   上一条返回前再发一枚换码命令，每枚都撤一次全部会话。
-/// 位置：本函数是访问码唯一的写腿，入口只有 `initLanTab` 的 blur 一条（Enter 先 blur ⇒ 复用同
+/// 位置：本函数是**框内值**唯一的写腿，入口只有 `initLanTab` 的 blur 一条（Enter 先 blur ⇒ 复用同
 ///   一条腿，口径同 `#lan-port`），状态字段仍由 `lanQueueWrite` 那一条链负责，两腿不共用命令。
 async function lanCommitAccessCode(input) {
   // ✓ 同值直接不发命令：每次换码都撤销全部会话（判据见 `runtime.rs::Supervisor::set_access_code`），
@@ -331,20 +361,13 @@ async function lanCommitAccessCode(input) {
     // ✓ 异步返回后的每一次写框都要先核草稿（成功腿 / 清除腿 / 失败回滚三条同一条式子）：
     //   命令在途时用户可能已经点回框里续敲，无脑写框就是「点相邻按钮吞掉刚敲的字符」的失焦版。
     if (!lanCodeDraft) lanWriteCodeField(lanAccessCode);
-    lanRenderAccess();
-    showToast(value === "" ? t("settings.lan.access-code.randomized")
+    // ✓ 档位重取只能接在成功腿：命令失败时文件一位没动，先改投影就是「界面说没记住、盘上记着」。
+    //   `lanLoadCodeMode` 自带一次重刷，本腿不再单独 render。
+    await lanLoadCodeMode();
+    showToast(value === "" ? t("settings.lan.access-code.opened")
       : t("settings.lan.access-code.saved"), null, false, 6000);
-    // ✓ 清除成功腿补一次取码：随机档下**本次运行**的生效码是后端刚新发的那一枚，框留空等于
-    //   把现在能用的码藏起来（要点一次眼睛才拿得到，而远端正需要它）。
-    //   取码腿自带「内存非空即不发」早退，随机源失败档（后端回空串）仍停在空框 ⇒ 不新增第三态。
-    // ✓ 取到码必须自己落框：只填内存不写框会留下「框空 / 内存有码」，用户下一次失焦就把
-    //   「空框」当成清除意图 ⇒ 白换发一次随机码并撤掉全部会话。
-    //   落框前再核一次草稿：取码是异步腿，窗口里用户若重新点框续敲，新敲的字符不得被顶掉。
-    if (value === "") {
-      await lanFetchAccessCode();
-      if (!lanCodeDraft) lanWriteCodeField(lanAccessCode);
-      lanRenderAccess();
-    }
+    // ⚠ 清空腿不补取码：无码档没有「本次运行的生效码」这件事，后端两档读值都是空串；
+    //   把码再取一次只会留下「说好的不需要码，框里却冒出一枚码」的矛盾界面。
     await refreshLanStatus();
   } catch (e) {
     // ✓ 失败回滚同样让位在途新草稿（判据同清除腿）：用户在命令返回前又敲了新值，
@@ -358,8 +381,29 @@ async function lanCommitAccessCode(input) {
   }
 }
 
-// ── 写入：开关 / 端口 / 网卡 ─────────────────────────────
+/// 判据：「回到每次随机」这条腿只发 `clear_lan_control_access_code`——它撤的是「记住」这件事
+///   （删文件 + 换发不记在盘上的随机码），✗ 不得复用空串提交（那是不需要访问码档），
+///   也不得在前端自己删投影值：命令返回的就是新的生效码，档位由 `lanLoadCodeMode` 现取。
+/// ✓ 与读端同一条在途规矩：先 `lanSettleCode()` 再发命令。依据：链接在描述行里，点它会把焦点
+///   从输入框带走 ⇒ 紧接着一束 blur 提交正在飞，两条命令对同一枚文件的先后次序就不可知了。
+/// 位置：入口只有 `initLanTab` 里 `#btn-lan-random-mode` 的一条 click 腿。
+async function lanClearAccessCode() {
+  await lanSettleCode();
+  try {
+    const code = await invoke("clear_lan_control_access_code");
+    lanAccessCode = typeof code === "string" ? code : "";
+    // ✓ 本腿是模型侧改码，框内未提交的编辑一律覆盖（判据同 `lanResetAccessCode`）：文件已由
+    //   后端删掉，留在框里的草稿再失焦一次就会重新写回一枚记住的码，用户以为回到了随机档。
+    lanWriteCodeField(lanAccessCode);
+    await lanLoadCodeMode();
+    showToast(t("settings.lan.access-code.randomized"), null, false, 6000);
+    await refreshLanStatus();
+  } catch (e) {
+    showToast(lanErrDetail(e), null, true);
+  }
+}
 
+// ── 写入：开关 / 端口 / 网卡 ─────────────────────────────
 /// 判据：三字段整份回发——`LanControlOptions` 带 `deny_unknown_fields` 且字段无默认值，
 ///   漏一个即反序列化失败；未改的字段一律取 `desired` 里的后端真值。
 /// 位置：端口下界的唯一校验点在 `commands.rs::set_lan_control_options`，✗ 前端不得自成一档。
@@ -602,8 +646,22 @@ function initLanTab() {
     });
   }
 
+  const modeLink = lanEl("btn-lan-random-mode");
+  if (modeLink) {
+    // ✓ 挡默认动作与不 catch 的口径同 `#btn-lan-auto`：本腿的失败已在 `lanClearAccessCode` 里
+    //   上屏，这里没有第二条要处理的 rejection。
+    modeLink.addEventListener("click", (e) => {
+      e.preventDefault();
+      lanClearAccessCode();
+    });
+  }
+
   // 状态事件只在本机设置页订阅：协议 §9 的转发清单不含它（判据见 runtime.rs::STATUS_EVENT）。
   onTauriEvent("lan-control-status-changed", (event) => applyLanStatus(lanEventPayload(event)));
+
+  // ✓ 档位与状态各取各的：档位只读 `data/lan_code.txt`，服务关着同样有答案，
+  //   ✗ 不得挂在状态回执之后（停止态下描述行会一直缺那枚入口）。
+  lanLoadCodeMode();
   refreshLanStatus().then(() => {
     // ✓ 进页时服务已开启 ⇒ 明细区直接展开：可见域跟 `desired.enabled` 走，✗ 不得等用户
     //   再点一次开关才看得到地址。状态未到（首帧 lanStatus 为 null）时保持折叠。
@@ -653,7 +711,9 @@ async function lanResetAccessCode() {
     // ✓ 本腿是模型侧改码，框内任何未提交编辑一律覆盖（与 F2 不是一条式子）：新码已由后端落盘，
     //   留在框里的旧草稿再失焦一次就会把刚生成的码盖掉，而用户以为用的是随机码。
     lanWriteCodeField(lanAccessCode);
-    lanRenderAccess();
+    // ✓ 无码档下这一腿会顺带升档（文件本就在，只是从空串变成一枚码）⇒ 档位投影必须重取，
+    //   ✗ 不得在这里直接写 `lanCodeMode`（判据见 `lanLoadCodeMode`）。
+    await lanLoadCodeMode();
     showToast(t("settings.lan.access-code.reset-done"), null, false, 6000);
     await refreshLanStatus();
   } catch (e) {

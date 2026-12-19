@@ -735,7 +735,7 @@ html[data-theme="dark"] .win-infobar.win-infobar-error {
 }
 /* ── 局域网控制卡片（设置页·通用） ─────────────────────── */
 /* ✓ 本段只管几何与状态色：控件外观（边框 / 底色 / 聚焦下划线 / 字号）的唯一口径是
-   base.css 的 `.dialog-input`(767) 与 `.dialog-btn`(643)，折叠骨架与行式布局走
+   base.css 的 `.dialog-input`(770) 与 `.dialog-btn`(646)，折叠骨架与行式布局走
    `.card.expandable`(313) / `.card-item`(411) 一族；✗ 不得在本段再写第二份 chrome。
    依据：主页面与弹窗共用这两个共享类，第二份 chrome 必然与它们漂移（令牌名写错更是静默无色）。
    ✓ 状态色只跟 `phase` 走；整块的显隐由 settings-lan.js 的 applyLanStatus 切 hidden，
@@ -900,21 +900,31 @@ html[data-theme="dark"] .win-infobar.win-infobar-error {
   flex-wrap: wrap;
 }
 
-/* ✓ 一句话说明走「同一行内换行」，✗ 不提成独立的 `.card-item`：行之间带 `border-top` 分隔线
-   （base.css:416），被提走的说明会与它解释的控件分家，读的人不知道它在说哪一行。
-   依据：`.card-item` 是不换行的 flex（base.css:411），放开 `wrap` 后本行第三项以
-   `flex-basis: 100%` 独占下一行、左缘与字段名对齐；行高增量 = 12px × 1.5 = 18px，
-   `settings-lan.js::LAN_FOLD_HEIGHT` 的算法按它算。
-   位置：字号与三级色沿用本段既有的 `.lan-clients` / `.lan-auto-tag` 口径，✗ 不另起一色。 */
-.lan-row-note {
-  flex-wrap: wrap;
+/* ✓ 本卡的两行式字段行走「左列 = 字段名 + 描述、右列 = 控件」，形态逐字对齐折叠卡头部的
+   `.card-left` + `.card-desc`（base.css:331 / 349），✗ 不得把说明排成 `.card-item` 的第三个
+   flex 项、也不得用负 margin 把间距拽回去。
+   依据：`.card-item` 是 `align-items: center` 的一行（base.css:411），说明换行到第二行时，
+   第一行那 32px 控件的居中留白（上下各 ≈9px）会整段算进「标题↔说明」的视觉间距（≈10px），
+   而折叠卡头部的标题与描述只差 `.card-desc` 的 `margin-top: 2px`——同页两种行距就是用户
+   看到的「下方小字与每项标题之间行距过大」。
+   位置：左列只在本段定义；共享的 `.card-item-name` / `.card-item-controls` 一律不动。 */
+.lan-row-left {
+  flex: 1;
+  min-width: 0;
+  margin-right: 12px;
 }
 
-.lan-row-note .lan-note {
-  flex: 1 1 100%;
+/* ✓ 字段名在左列里必须转块级：`.card-item-name` 带 `flex: 1`（base.css:443），左列本身是
+   `.card-item` 的 flex 项、内部却是块布局——不转块的话它仍是行内盒，描述行会接在同一行里。 */
+.lan-row-left .card-item-name {
+  display: block;
+}
+
+.lan-row-left .lan-note {
+  display: block;
   margin-top: 2px;
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.4;
   color: var(--text-tertiary, #888);
 }
 

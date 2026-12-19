@@ -21,7 +21,7 @@ use tokio::sync::{mpsc, oneshot, Notify};
 
 use crate::config;
 use crate::lan_control::auth::{AuthLimits, AuthManager, MonotonicClock};
-use crate::lan_control::code_store;
+use crate::lan_control::code_store::{self, Stored};
 use crate::lan_control::dispatch::Executor;
 use crate::lan_control::events::{EventBus, EventBusSlot, CONFIG_EVENT};
 use crate::lan_control::model::{
@@ -283,12 +283,11 @@ struct Inner {
     ///   `late_start_result_cannot_resurrect_a_stopped_generation`）。
     #[cfg(test)]
     start_delay: Option<Duration>,
-    /// ✓ 三档注入：`None` = 走真读盘腿（临时目录里通常没有该文件 ⇒ 随机码），
-    ///   `Some(Some(c))` = 假装文件里记着 `c`，`Some(None)` = 假装文件不存在。
-    /// 依据：起服务时「记住的码有没有交给认证器」只能在这里注入才能被用例看见
-    ///   （判据见 `stored_code`）。
+    /// ✓ 注入档 = 磁盘形态本身（`Stored` 的三档），外层 `None` = 不注入、走真读盘腿。
+    /// 依据：起服务时「记住的码有没有交给认证器」「无码档有没有摘掉门禁」只能在这里注入才能被
+    ///   用例看见（判据见 `stored_code`）；档位口径是 `Stored`，注入别的形状就是开第二个口径。
     #[cfg(test)]
-    stored_code: Option<Option<String>>,
+    stored_code: Option<Stored>,
 }
 
 impl Supervisor {
@@ -328,7 +327,7 @@ impl Supervisor {
         desired: LanControlOptions,
         loopback: IpAddr,
         start_delay: Option<Duration>,
-        stored_code: Option<Option<String>>,
+        stored_code: Option<Stored>,
     ) -> Arc<Self> {
         Self::build(
             sink,
@@ -347,7 +346,7 @@ impl Supervisor {
         desired: LanControlOptions,
         #[cfg(test)] loopback: Option<IpAddr>,
         #[cfg(test)] start_delay: Option<Duration>,
-        #[cfg(test)] stored_code: Option<Option<String>>,
+        #[cfg(test)] stored_code: Option<Stored>,
     ) -> Arc<Self> {
         let (tx, rx) = mpsc::channel(Limits::ACTOR_QUEUE);
         let inner = Arc::new(Inner {
@@ -407,11 +406,12 @@ impl Supervisor {
     ///   放宽成对外 API（`Supervisor::auth` 那枚测试面不是生产出口）。
     /// ✓ 锁序同 `Inner::peek`：`LAN_RUNTIME` 临界区里只克隆句柄，出临界区才摸 `LAN_AUTH`
     ///   （成对持有即新边，判据见 `state.rs` 第二节「`LAN_RUNTIME` → 其余 LAN 锁 = 不存在」）。
-    /// ✓ 三档口径：① 未起服务（拿不到认证器句柄）、② 已起服务但访问码缺失（随机源失败，
-    ///   口径见 `auth.rs::AuthManager::access_code` 的「空串 = 随机源不可用的唯一表达」）
+    /// ✓ 三档口径：① 未起服务（拿不到认证器句柄）、② 已起服务但内存无码（随机源失败或无码档，
+    ///   口径见 `auth.rs::AuthManager::access_code` 的「空串 = 本代没有可展示的码」）
     ///   一律回 `None`，③ 有码回 `Some`。未装配没有 `Supervisor`，那一档由命令层自持。
     /// 依据：①② 对用户的动作一致（无码可上屏 ⇒ 重试 / 检查系统熵），✗ 不得为区分两档
-    ///   再引一枚枚举（第三档没有独立处置）。
+    ///   再引一枚枚举（第三档没有独立处置）；「无码档」与「随机源失败」的区分归档位读数
+    ///   （`commands.rs::get_lan_control_code_mode`），✗ 不得挤进本函数的返回类型。
     /// ⚠ 下游交接：命令层把 `None` 投成空串（`get_lan_control_access_code`），设置页读到
     ///   空串必须按「无访问码」渲染，✗ 不得渲染成「码是空的」。
     /// 位置：`AuthManager::access_code` 在生产编译图的唯一消费点。
@@ -442,6 +442,18 @@ impl Supervisor {
             self.inner.slot.close_all();
         }
         code
+    }
+
+    /// 判据：切入无码档 = 转交 `AuthManager::set_open`，本层只摸认证器，不碰会话与订阅行。
+    /// ✓ 不摘订阅行：无码档是把门禁**放宽**，没有「秘密已变更」需要撤销；反方向（装回口令）走
+    ///   `set_access_code`，那一腿必撤会话——两档不对称是刻意的，判据在 `AuthManager::set_open` 头上。
+    /// ✓ 无认证器句柄（未起服务 / 已停服）时本函数无事可做且**不算失败**：文件此刻就是生效态，
+    ///   下次起服务由 `read_stored_code` 把这档装配进认证器（同 `set_access_code` 的未起服档取向）。
+    /// 位置：本层唯一切无码档的出口；对外读数仍一律现算自文件（判据见 `code_store` 文件头）。
+    pub fn set_open(&self) {
+        if let Some(auth) = self.auth_handle() {
+            lock_unpoisoned(&auth).set_open();
+        }
     }
 
     /// 判据：换发随机码 = `set_access_code(None)` 的薄壳。
@@ -630,7 +642,7 @@ impl Inner {
         // ✓ 总线与代际号同一枚数（`AppState::bus` 的同源判据），认证器同批新建：
         //   换代即换认证器，旧 Cookie 与旧 CSRF 在新代上不存在（不跨代复用会话）。
         let bus = Arc::new(EventBus::new(generation));
-        let auth = Arc::new(Mutex::new(AuthManager::with_code(
+        let auth = Arc::new(Mutex::new(AuthManager::from_stored(
             AuthLimits::production(),
             Arc::new(MonotonicClock),
             self.read_stored_code().await,
@@ -937,14 +949,14 @@ impl Inner {
         Ok((bound, SocketAddr::new(ip, opts.port)))
     }
 
-    /// 判据：起服务这一趟读一次记住的访问码，读盘必须包在 `spawn_blocking` 里。
+    /// 判据：起服务这一趟读一次磁盘形态，读盘必须包在 `spawn_blocking` 里。
     /// 依据：同一启动序列的网卡枚举走同一接缝（见 `bind_target`）——`start` 跑在异步运行时的
     ///   任务上，同步文件 IO 会占住 worker 线程（AGENTS 纪律 6 / 14）；文件只在启动与界面命令
     ///   时读写，量级是一次 `read_to_string`，但它仍是磁盘腿，✗ 不得就地直调。
-    /// ✓ 阻塞任务本身失败（`JoinError`：取消 / panic）回 `None` ⇒ 走随机码，并记一行
-    ///   **不带取值**的说明；读盘失败与「没有记住过」在 `code_store::load_at` 已合成 `None`。
+    /// ✓ 阻塞任务本身失败（`JoinError`：取消 / panic）回 `Stored::Random` ⇒ 走随机码，并记一行
+    ///   **不带取值**的说明；读盘失败与「没有记住过」在 `code_store::load_at` 已合成同一档。
     /// 位置：本文件唯一读 `data/lan_code.txt` 的地方；写侧全在 `commands.rs` 的本机管理面。
-    async fn read_stored_code(&self) -> Option<String> {
+    async fn read_stored_code(&self) -> Stored {
         #[cfg(test)]
         {
             if let Some(injected) = self.stored_code.clone() {
@@ -952,10 +964,10 @@ impl Inner {
             }
         }
         match tokio::task::spawn_blocking(|| code_store::load_at(&code_store::path())).await {
-            Ok(code) => code,
+            Ok(stored) => stored,
             Err(_) => {
                 append_verbose_log("[lan] 记住的访问码未能读出，本次起服务用随机码");
-                None
+                Stored::Random
             }
         }
     }
@@ -1107,11 +1119,8 @@ mod tests {
         Harness { sup, slot, calls }
     }
 
-    /// 测试脚手架（带「记住的访问码」注入档，判据见 `Inner::stored_code`）。
-    fn harness_with_code(
-        start_delay: Option<Duration>,
-        stored_code: Option<Option<String>>,
-    ) -> Harness {
+    /// 测试脚手架（带「访问码磁盘形态」注入档，判据见 `Inner::stored_code`）。
+    fn harness_with_code(start_delay: Option<Duration>, stored_code: Option<Stored>) -> Harness {
         let (sink, calls) = AppSink::recording();
         let slot = Arc::new(EventBusSlot::new());
         let sup = Supervisor::for_tests_with_code(
@@ -1721,26 +1730,35 @@ mod tests {
         );
     }
 
-    /// 判据：起服务时把记住的码交给认证器——注入 `Some(Some(c))` ⇒ 生效码就是 `c`；
-    ///   注入「文件不存在」档 ⇒ 拿到 16 字符随机码（服务一启动就能登录）。
+    /// 判据：起服务时把磁盘形态交给认证器——注入 `Stored::Custom(c)` ⇒ 生效码就是 `c`；注入随机档
+    ///   ⇒ 拿到 16 字符随机码（服务一启动就能登录）；注入无码档 ⇒ 读码腿回 `None`（无码档没有
+    ///   「生效码」这件事，命令层据此不把任何码上屏）。
     /// ✓ 断言用 `assert!` 而非 `assert_eq`：后者的失败输出会带上码值（口径见
     ///   `access_code_legs_delegate_to_the_live_auth`）。
-    /// 可证伪：把 `AuthManager::with_code` 的第三参数写死 `None` ⇒ 第一条转红（记住的码失效）、
-    ///   第二条照样绿——它测的是回落档，✗ 不得声称两条都钉住同一改动。
+    /// 可证伪：把 `AuthManager::from_stored` 的第三参数写死 `Stored::Random` ⇒ 第一条与第三条
+    ///   转红（记住的码失效、无码档冒出一枚码）、第二条照样绿——它测的是回落档，
+    ///   ✗ 不得声称三条都钉住同一改动。
     #[tokio::test(flavor = "current_thread")]
     async fn stored_code_is_applied_when_starting() {
-        let h = harness_with_code(None, Some(Some("Ab3_-9".to_string())));
+        let h = harness_with_code(None, Some(Stored::Custom("Ab3_-9".to_string())));
         let st = h.sup.apply(enable_opts(free_port())).await.unwrap();
         assert_eq!(st.phase, LanPhase::Running);
         assert!(
             h.sup.access_code().as_deref() == Some("Ab3_-9"),
             "记住的码必须是起服后的生效码"
         );
-        let r = harness_with_code(None, Some(None));
+        let r = harness_with_code(None, Some(Stored::Random));
         let st2 = r.sup.apply(enable_opts(free_port())).await.unwrap();
         assert_eq!(st2.phase, LanPhase::Running);
         let random = r.sup.access_code().expect("无存储码档也必须发得出码");
         assert!(random.len() == 16, "回落档必须是 16 字符随机码");
+        let o = harness_with_code(None, Some(Stored::Open));
+        let st3 = o.sup.apply(enable_opts(free_port())).await.unwrap();
+        assert_eq!(st3.phase, LanPhase::Running);
+        assert!(
+            o.sup.access_code().is_none(),
+            "无码档不得有任何码经读码腿流向上屏"
+        );
     }
 
     /// 判据：`Supervisor::set_access_code` 的 `Some` 档同样要当场摘掉本代际订阅行（与随机档
@@ -1749,7 +1767,7 @@ mod tests {
     ///   把未起服档的 `auth_handle()?` 删掉 ⇒ 最后一条转红。
     #[tokio::test(flavor = "current_thread")]
     async fn set_access_code_detaches_subscribers_and_respects_stopped_state() {
-        let h = harness_with_code(None, Some(Some("Ab3_-9".to_string())));
+        let h = harness_with_code(None, Some(Stored::Custom("Ab3_-9".to_string())));
         let st = h.sup.apply(enable_opts(free_port())).await.unwrap();
         assert_eq!(st.phase, LanPhase::Running);
         let bus = {

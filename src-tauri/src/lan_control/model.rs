@@ -324,7 +324,7 @@ pub fn project_remote_config(c: &crate::config::Config) -> RemoteConfig {
 }
 
 /// `GET /api/v1/bootstrap` 的载荷（协议 §7）。
-/// ✓ 未认证只填前四项：`csrf_token` 与 `capabilities` **缺席**就是「未认证」的信号，
+/// ✓ 未认证只缺后两项：`csrf_token` 与 `capabilities` **缺席**就是「未认证」的信号，
 ///   ✗ 不得回空串 / 空数组占位——那会让前端把「字段在但没值」读成「已认证却拿不到 CSRF」，
 ///   而 §7 的归属是「已认证额外返回这两项」。
 /// 依据：`strings` 未认证也给——§7 明文允许整包文案（内容是界面词、非机密）；登录页此刻没有
@@ -336,6 +336,12 @@ pub struct BootstrapInfo {
     pub protocol_version: u32,
     /// 本次请求带来的 Cookie 是否对应一个活会话。
     pub authenticated: bool,
+    /// 本机是否要求访问码：登录页据此决定给不给输入框（无码档 = `false`，标题换成「直接连接」）。
+    /// ✓ 恒有值，✗ 不得挂 `skip_serializing_if`——缺席就等于让前端按默认档猜，而登录页的
+    ///   fail-closed 默认是「要码」，误判的代价是用户对着一个用不上的输入框干等。
+    /// 依据：取值来自本代认证器的执行态（`AuthManager::code_required`），不是磁盘——页面要问的是
+    ///   「正在跑的这一代会不会拦我」，与登录判定同一份内存才不会出现「说不用码、提交却被拦」。
+    pub code_required: bool,
     /// 当前语言码（与 `locale_codes()` 同一口径）。
     pub locale: String,
     /// 当前语言的整包文案。

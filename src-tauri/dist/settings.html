@@ -169,28 +169,18 @@
             <span class="lan-error" id="lan-error"></span>
             <button class="dialog-btn" id="btn-lan-retry" data-i18n="settings.lan.retry">重试</button>
           </div>
-          <div class="card-item lan-row-note" id="lan-access-row">
-            <span class="card-item-name" data-i18n="settings.lan.access-code">访问码</span>
-            <span class="card-item-controls">
-              <span class="lan-code-box">
-                <input type="password" id="lan-access-code" class="dialog-input lan-field-code"
-                       maxlength="16" autocomplete="new-password" spellcheck="false"
-                       data-i18n-placeholder="settings.lan.access-code.placeholder">
-                <button type="button" class="lan-eye-btn" id="btn-lan-eye" aria-pressed="false"
-                        aria-label="显示或隐藏访问码" data-i18n-aria-label="settings.lan.access-code.eye">
-                  <svg class="lan-eye-open" width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M1.4 8C3.1 5.1 5.5 3.8 8 3.8s4.9 1.3 6.6 4.2C12.9 10.9 10.5 12.2 8 12.2S3.1 10.9 1.4 8Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><circle cx="8" cy="8" r="2.1" fill="currentColor"/></svg>
-                  <svg class="lan-eye-off" width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M1.4 8C3.1 5.1 5.5 3.8 8 3.8s4.9 1.3 6.6 4.2C12.9 10.9 10.5 12.2 8 12.2S3.1 10.9 1.4 8Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><path d="M2.6 13.4 13.4 2.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
-                </button>
-              </span>
-              <button class="dialog-btn" id="btn-lan-copy-code" data-i18n="common.copy">复制</button>
-              <button class="dialog-btn" id="btn-lan-reset-code" data-i18n="settings.lan.access-code.reset">随机</button>
-            </span>
-            <!-- 说明走「行下方描述文字」（与端口那条同形）：一句话规则要一眼读到，✗ 不藏进 tooltip -->
-            <span class="lan-note" data-i18n="settings.lan.access-code.remember">自定义后离开输入框即保存；清空则每次启动随机新码</span>
-          </div>
           <div class="lan-run" id="lan-run" hidden>
-            <div class="card-item lan-row-note" id="lan-address-row">
-              <span class="card-item-name" data-i18n="settings.lan.address">访问地址</span>
+            <div class="card-item" id="lan-address-row">
+              <div class="lan-row-left">
+                <span class="card-item-name" data-i18n="settings.lan.address">访问地址</span>
+                <!-- 端口取值范围走描述文字；「回到自动」是撤下自动条目后唯一的回档入口，
+                     由 lanRenderAddress 按 `desired.interface_id` 切 hidden（自动档下它无意义） -->
+                <span class="lan-note">
+                  <span data-i18n="settings.lan.port.hint">端口范围：1024-65535，修改后立即生效</span>
+                  <a href="#" class="setting-link lan-note-link" id="btn-lan-auto" hidden
+                     data-i18n="settings.lan.interface.auto-link">回到自动</a>
+                </span>
+              </div>
               <div class="card-item-controls">
                 <div class="lan-addr-group">
                   <div class="win-combo-box lan-addr-combo" id="combo-lan-interface">
@@ -228,14 +218,34 @@
                 </div>
                 <button class="dialog-btn" id="btn-lan-copy-address" data-i18n="common.copy">复制</button>
               </div>
-              <!-- 端口取值范围走描述文字；「回到自动」是撤下自动条目后唯一的回档入口，
-                   由 lanRenderAddress 按 `desired.interface_id` 切 hidden（自动档下它无意义） -->
+            </div>
+          </div>
+          <div class="card-item" id="lan-access-row">
+            <div class="lan-row-left">
+              <span class="card-item-name" data-i18n="settings.lan.access-code">访问码</span>
+              <!-- 说明走「标题下方描述行」（与端口那条同形）：一句话规则要一眼读到，✗ 不藏进 tooltip。
+                   「回到每次随机」是「清空 = 不需要访问码」改义后唯一的回档入口，由
+                   `lanRenderAccess` 按记住档位切 hidden（从未记住过码时它无意义） -->
               <span class="lan-note">
-                <span data-i18n="settings.lan.port.hint">1024-65535；修改后立即生效</span>
-                <a href="#" class="setting-link lan-note-link" id="btn-lan-auto" hidden
-                   data-i18n="settings.lan.interface.auto-link">回到自动</a>
+                <span data-i18n="settings.lan.access-code.remember">自定义后离开输入框即保存；留空则不需要访问码</span>
+                <a href="#" class="setting-link lan-note-link" id="btn-lan-random-mode" hidden
+                   data-i18n="settings.lan.access-code.random-link">回到每次随机</a>
               </span>
             </div>
+            <span class="card-item-controls">
+              <span class="lan-code-box">
+                <input type="password" id="lan-access-code" class="dialog-input lan-field-code"
+                       maxlength="16" autocomplete="new-password" spellcheck="false"
+                       data-i18n-placeholder="settings.lan.access-code.placeholder">
+                <button type="button" class="lan-eye-btn" id="btn-lan-eye" aria-pressed="false"
+                        aria-label="显示或隐藏访问码" data-i18n-aria-label="settings.lan.access-code.eye">
+                  <svg class="lan-eye-open" width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M1.4 8C3.1 5.1 5.5 3.8 8 3.8s4.9 1.3 6.6 4.2C12.9 10.9 10.5 12.2 8 12.2S3.1 10.9 1.4 8Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><circle cx="8" cy="8" r="2.1" fill="currentColor"/></svg>
+                  <svg class="lan-eye-off" width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M1.4 8C3.1 5.1 5.5 3.8 8 3.8s4.9 1.3 6.6 4.2C12.9 10.9 10.5 12.2 8 12.2S3.1 10.9 1.4 8Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><path d="M2.6 13.4 13.4 2.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
+                </button>
+              </span>
+              <button class="dialog-btn" id="btn-lan-copy-code" data-i18n="common.copy">复制</button>
+              <button class="dialog-btn" id="btn-lan-reset-code" data-i18n="settings.lan.access-code.reset">随机</button>
+            </span>
           </div>
         </div>
       </div>

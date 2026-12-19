@@ -326,17 +326,21 @@ struct LoginRequest {
 
 /// 判据：bootstrap 与「登录成功」共用同一枚载荷构造——§7 把 CSRF 的发放点定在这两处，
 ///   写两份必然出现「一处给了命令清单、另一处漏了」。
-/// ✓ 未认证（`csrf` 为 `None`）只填前四项：`csrf_token` 与 `capabilities` 的**缺席**就是
+/// ✓ 未认证（`csrf` 为 `None`）只缺后两项：`csrf_token` 与 `capabilities` 的**缺席**就是
 ///   「未认证」的信号，✗ 不得回空串 / 空数组占位（前端会把「字段在但没值」读成已认证）。
+/// ✓ `code_required` 由调用方从**本代认证器**取，✗ 本层不得读 `data/lan_code.txt` 现算——
+///   登录判定用的就是内存那份，读盘会让页面说「不需要码」而提交被拦（或反之），且给档位开出
+///   第二个口径（判据见 `AuthManager::code_required`）。
 /// 依据：`strings` 未认证也给——§7 明文允许整包文案（界面词、非机密）；登录页此刻没有
 ///   已认证通道，另立一份登录专用翻译就是第二个源。
 /// 位置：语言码与文案唯一来源 `commands::get_locale_pack`，命令清单唯一来源
 ///   `dispatch::ALLOWED_COMMANDS`，✗ 本函数不得内联抄一份命令名。
-fn bootstrap_payload(csrf: Option<String>) -> BootstrapInfo {
+fn bootstrap_payload(csrf: Option<String>, code_required: bool) -> BootstrapInfo {
     let pack = get_locale_pack();
     BootstrapInfo {
         protocol_version: REMOTE_PROTOCOL_VERSION,
         authenticated: csrf.is_some(),
+        code_required,
         locale: pack.locale,
         strings: pack.strings,
         capabilities: csrf.as_ref().map(|_| dispatch::ALLOWED_COMMANDS.to_vec()),
@@ -354,7 +358,10 @@ async fn bootstrap(State(state): State<AppState>, headers: HeaderMap) -> Respons
     // ✗ 不得提到外层绑定（那会跨住整段响应构造）。
     let csrf = cookie_value(&headers, SESSION_COOKIE)
         .and_then(|token| lock_unpoisoned(&state.auth).csrf_for(&token));
-    json_build(StatusCode::OK, &bootstrap_payload(csrf))
+    // ✓ 门禁档位另取一次同一把锁：守卫仍是语句内临时量（判据见上一行），✗ 不得把两件事并进
+    //   一个外层绑定跨住 `json_build`。
+    let code_required = lock_unpoisoned(&state.auth).code_required();
+    json_build(StatusCode::OK, &bootstrap_payload(csrf, code_required))
 }
 
 /// `POST /api/v1/session`：访问码换会话，成功同时给 Cookie 与 CSRF。
@@ -388,12 +395,15 @@ async fn session_login(
         }),
         &code,
     );
+    // ✓ 成功腿的 `code_required` 取在 `try_login` 之后：无码档的放行必然与之一致，
+    //   ✗ 不得在这里按「送进来的码是否为空」反推档位——那是让载荷去猜判定，两处会漂移。
+    let code_required = lock_unpoisoned(&state.auth).code_required();
     // 守卫随上面这条语句结束释放；✗ 不得持 `auth` 守卫构造响应（跨 await 持锁的同一判据）。
     match outcome {
         Ok(session) => {
             let mut resp = json_build(
                 StatusCode::OK,
-                &bootstrap_payload(Some(session.csrf.clone())),
+                &bootstrap_payload(Some(session.csrf.clone()), code_required),
             );
             insert_session_cookie(&mut resp, &session.token, Limits::SESSION_TTL_MS / 1000);
             resp
@@ -1681,6 +1691,16 @@ mod tests {
         router(state.clone()).oneshot(r).await.unwrap()
     }
 
+    /// 取一份引导载荷的 JSON（与 `get` 的分工：这一枚收 `state`，用例得以先切档位再问引导）。
+    async fn bootstrap_of(state: &AppState) -> serde_json::Value {
+        let resp = router(state.clone())
+            .oneshot(req(BOOTSTRAP_PATH, "GET", "192.168.1.42", Body::empty()))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "引导载荷无会话也可取");
+        serde_json::from_str(&body_of(resp).await).unwrap()
+    }
+
     /// 走 HTTP 换回可直接塞进 `Cookie` 头的那一段（`名字=值`，属性部分不回发）。
     /// ✓ 与 `session_cookie` 的分工：这一枚经端点与 `Set-Cookie` 属性表，测的是「服务端发出的
     ///   Cookie 浏览器存得下」；`session_cookie` 绕过 HTTP 从认证层直取，只喂门与页面的用例。
@@ -1822,7 +1842,8 @@ mod tests {
     /// 判据：未登录的 bootstrap 只给语言与「未认证」，✗ 不给设备/配置/会话数/访问码，也不给
     ///   CSRF 与命令清单（§7 把后两枚定为「已认证额外返回」）。
     /// 可证伪：`authenticated` 写成恒 `true` ⇒ 第一条断言转红；`csrf_token` 未认证也回空串占位
-    ///   ⇒ 缺席循环转红；`capabilities` 写成无条件给 ⇒ 同循环转红。
+    ///   ⇒ 缺席循环转红；`capabilities` 写成无条件给 ⇒ 同循环转红；`code_required` 写死 `false`
+    ///   ⇒ 档位那条转红（登录页摘掉输入框，需要码的机器变成谁都进不来）。
     #[tokio::test]
     async fn bootstrap_leaks_nothing_before_login() {
         let resp = get(BOOTSTRAP_PATH).await;
@@ -1830,6 +1851,9 @@ mod tests {
         assert_eq!(v["authenticated"], false);
         assert_eq!(v["protocol_version"], REMOTE_PROTOCOL_VERSION);
         assert!(v["locale"].is_string());
+        // ✓ 档位字段恒在且默认档为「要码」：登录页的 fail-closed 默认与它同源，
+        //   ✗ 不得把它做成 `skip_serializing_if`（缺席 = 让远端页面自己猜档位）。
+        assert_eq!(v["code_required"], true, "随机档必须明说要码");
         for forbidden in [
             "csrf_token",
             "capabilities",
@@ -1840,6 +1864,36 @@ mod tests {
         ] {
             assert!(v.get(forbidden).is_none(), "未认证时不得出现 {}", forbidden);
         }
+    }
+
+    /// 判据：无码档在 HTTP 面成立——引导载荷说 `code_required = false`，且**空码**提交换得到会话；
+    ///   同一条空码提交在要码档仍是 401（放宽只发生在无码档，✗ 不得把「空串」本身当通行证）。
+    /// 可证伪：删掉 `try_login` 的 `self.open` 分支 ⇒ 第二条转红（说不需要码却被要码）；把
+    ///   `session_login` 改成「码为空直接放行」⇒ 第四条转红（要码档被空串绕过，门禁形同虚设）。
+    /// 依据：登录页的提交体在无码档就是空串（判据见 `lan-login.js` 的 `syncAccessMode`），
+    ///   本条钉的是「页面按引导渲染」与「服务端按同一份执行态判定」两端对齐。
+    #[tokio::test]
+    async fn open_mode_answers_bootstrap_and_admits_the_empty_code() {
+        let state = test_state().await;
+        lock_unpoisoned(&state.auth).set_open();
+        assert_eq!(bootstrap_of(&state).await["code_required"], false);
+        let admitted = post_session(&state, "").await;
+        assert_eq!(
+            admitted.status(),
+            StatusCode::OK,
+            "无码档的空串必须换到会话"
+        );
+        assert_eq!(
+            bootstrap_of(&state).await["code_required"],
+            false,
+            "成功腿也要回同一档位"
+        );
+        let pinned = test_state().await;
+        assert_eq!(
+            post_session(&pinned, "").await.status(),
+            StatusCode::UNAUTHORIZED,
+            "要码档下空串仍按口令不符处理"
+        );
     }
 
     /// 判据：错码 401 且不设 Cookie；对码 200 且 Cookie 属性齐全（HttpOnly + SameSite=Strict +

@@ -13,9 +13,14 @@
          assets::ASSETS 在册，漏一条登记真机就是 404 的空白页。
        ✗ 不得写内联 style 属性或事件属性：远端 CSP 的 script-src / style-src 只放 'self'。 -->
   <main class="lan-login">
-    <h1 class="lan-login-title" data-i18n="lan.heading">请输入访问码以继续</h1>
+    <h1 class="lan-login-title" id="lan-title" data-i18n="lan.heading">请输入访问码以继续</h1>
+    <!-- 无码档的标题：显隐由 lan-login.js 按引导载荷的 `code_required` 切 `hidden`，两枚各带自己的
+         键。✗ 不得复用同一枚 `<h1>` 让 JS 改 textContent——`applyI18n()` 按属性回写，两个写手
+         必然互相顶掉（同页 `lan-login.js` 的 `applyStrings` 腿）。
+         依据：`.lan-login-title` 不声明 `display`，UA 的 `[hidden] { display: none }` 直接生效。 -->
+    <h1 class="lan-login-title" id="lan-title-open" data-i18n="lan.heading.open" hidden>本机未设置访问码，直接连接即可</h1>
     <form class="lan-login-form" id="lan-form">
-      <label class="lan-sr-only" for="lan-code" data-i18n="lan.placeholder">访问码</label>
+      <label class="lan-sr-only" id="lan-code-label" for="lan-code" data-i18n="lan.placeholder">访问码</label>
       <input class="lan-code-input" id="lan-code" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" data-i18n-placeholder="lan.placeholder" placeholder="访问码">
       <button class="lan-submit" id="lan-submit" type="submit" data-i18n="lan.submit">连接</button>
     </form>

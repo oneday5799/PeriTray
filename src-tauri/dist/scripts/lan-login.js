@@ -33,9 +33,17 @@
   const input = document.getElementById("lan-code");
   const submit = document.getElementById("lan-submit");
   const errorBox = document.getElementById("lan-error");
+  const title = document.getElementById("lan-title");
+  const titleOpen = document.getElementById("lan-title-open");
+  const codeLabel = document.getElementById("lan-code-label");
 
   let busy = false;
   let locked = false;
+  // ✓ 判据：默认「要码」，只有引导载荷明说 `code_required === false` 才放开——
+  //   引导失败 / 载荷缺字段一律停在要码档（fail-closed，取向同 `auth.rs` 的随机源失败档）。
+  // 依据：无码档把「输入框」这件可操作物从页面上摘掉，误判成无码就是让一位本来需要码的用户
+  //   对着一个没有输入框的页面干等；误判成要码只是多显示一个用不上的框。
+  let codeRequired = true;
 
   // ── 呈现 ────────────────────────────────────────────────
   // ⚠ 提示文案一律走 t()：包未落地时它回落成键名本身（漏翻必须显眼）。
@@ -52,7 +60,18 @@
   // 依据：三档的生命周期互不相同（在途随响应结束、窗口随定时器结束、空态随每次输入变化），
   //   逐处直接写 `submit.disabled` 就会出现「放开自己那档时把别档的禁用一起冲掉」。
   function syncSubmit() {
-    submit.disabled = busy || locked || !input.value.trim();
+    submit.disabled = busy || locked || (codeRequired && !input.value.trim());
+  }
+
+  // ✓ 判据：档位切换只落 `hidden`，✗ 不得摘除节点（摘掉就再没有 `data-i18n` 可回填，
+  //   语言切换后的整包文案会缺一块）也不得清空 `input.value`（无码档的提交体就是那枚空串）。
+  // 位置：`code_required` 的唯一消费点；`syncSubmit` 的空态式子读同一个 `codeRequired`。
+  function syncAccessMode() {
+    title.hidden = !codeRequired;
+    titleOpen.hidden = codeRequired;
+    input.hidden = !codeRequired;
+    codeLabel.hidden = !codeRequired;
+    syncSubmit();
   }
 
   function setBusy(value) {
@@ -109,10 +128,12 @@
     event.preventDefault();
     if (busy || locked) return;
     const code = input.value.trim();
-    // ✓ 判据：空输入直接返回，不发请求也不落任何提示。
+    // ✓ 判据：要码档下空输入直接返回，不发请求也不落任何提示。
     // 依据：预算按来源 IP 计次，为一次误触烧掉一格不值；空态由 `syncSubmit` 的禁用表达——
     //   WHATWG HTML §4.10.22.2 的隐式提交在「表单有默认按钮」那一步就 Return，禁用连带挡住回车腿。
-    if (!code) return;
+    // ✓ 无码档（`codeRequired` 为假）没有可空的东西：那一档的输入框已摘出可见域，空串就是
+    //   它的合法提交体，✗ 不得沿用同一条早退——那会让「连接」按钮按下去毫无反应。
+    if (!code && codeRequired) return;
     clearError();
     setBusy(true);
     let resp = null;
@@ -161,6 +182,14 @@
       showError("lan.unreachable");
       return;
     }
+    // ✓ 档位只认引导载荷里**明确的** `false`：字段缺席 / 非布尔一律停在要码档。
+    // 依据：`code_required` 在 `server.rs::bootstrap_payload` 是恒序列化字段，缺席只可能是
+    //   「服务端比本页旧」——对旧服务端放开无码提交只会换来一个 401，而误判成要码不损失任何可达性。
+    // 位置：`codeRequired` 的唯一赋值点（声明处的默认值就是它的 fail-closed 档）。
+    codeRequired = info.code_required !== false;
+    // ✓ 先切可见域再灌文案：`applyStrings` 里的 `applyI18n()` 只按 `data-i18n` 回写文本，
+    //   不碰 `hidden`——顺序反过来会先闪一帧「两枚标题都在」的页面。
+    syncAccessMode();
     applyStrings(info);
   })();
 })();

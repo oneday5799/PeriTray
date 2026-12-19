@@ -1,6 +1,7 @@
 //! 局域网控制的会话认证：内存访问码、Cookie 会话、CSRF 与失败预算。
 //!
-//! 依赖：`model::{LanError, Limits}`（错误码与限额的唯一来源）、`base64`、`getrandom`
+//! 依赖：`model::{LanError, Limits}`（错误码与限额的唯一来源）、`code_store::Stored`
+//!   （访问码模式口径的磁盘形态，判据见该模块文件头）、`base64`、`getrandom`
 //! 提供：`Clock` / `MonotonicClock` / `AuthManager` / `Session` / `AuthLimits` /
 //!       `SESSION_COOKIE` / `CSRF_HEADER` / `constant_time_eq`
 //!
@@ -22,7 +23,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use crate::lan_control::code_store::is_valid_code;
+use crate::lan_control::code_store::{is_valid_code, Stored};
 use crate::lan_control::model::{LanError, Limits};
 
 // ── 对外常量 ────────────────────────────────────────────
@@ -209,7 +210,7 @@ fn random_url_safe(bytes: usize) -> Option<String> {
     Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw))
 }
 
-/// 随机访问码的唯一发码出口（`AuthManager::with_code` 的回落腿与命令层的清档腿都用它）。
+/// 随机访问码的唯一发码出口（`AuthManager::from_stored` 的回落腿与命令层的换码腿都用它）。
 /// ✓ 全仓只许经本函数取随机码。
 /// ✗ 不得在调用点再写一份 `random_url_safe(ACCESS_CODE_BYTES)`（两处各写必然改一半长度档）。
 /// 位置：段长 `ACCESS_CODE_BYTES` 的口径只在本文件出现，`code_store::is_valid_code` 的上界
@@ -253,8 +254,12 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 pub struct AuthManager {
     opts: AuthLimits,
     clock: Arc<dyn Clock>,
-    /// `None` = 随机源不可用，此时任何口令比对都拒绝（fail-closed，见 `try_login`）。
+    /// `None` = 本代没有可展示的码：随机源不可用（fail-closed，见 `try_login`）或无码档。
     access_code: Option<String>,
+    /// 无码档执行态：真 = 任何输入都放行。✓ 只能由 `from_stored` / `set_open` /
+    ///   `set_access_code` 改，✗ 不得有第二个写手，也不得成为档位的对外读数来源
+    ///   （对外一律现算自 `data/lan_code.txt`，判据见 `code_store` 文件头）。
+    open: bool,
     /// token → 会话条目。
     sessions: HashMap<String, Slot>,
     /// 会话插入序号源（淘汰的次级键，见 `Slot::seq`）。
@@ -266,19 +271,27 @@ pub struct AuthManager {
 }
 
 impl AuthManager {
-    /// 新建一份认证状态：有记住的码就用它，否则立刻生成随机码。
-    /// ✓ 两档都必须装配完成即有码可用：服务一启动就能登录，不留「无码窗口」。
+    /// 由磁盘形态装配认证器：`Stored` 的三档 = 认证器的三种门禁（模式口径见 `code_store` 文件头）。
+    /// ✓ 三档装配完成即可登录或明确无门禁：不留「服务在跑却谁都进不来」的窗口，也不留
+    ///   「说不需要码却还拦一道」的窗口。
     /// ✓ 收到**非空但非法**的码按「无码」处理（忽略它、回落随机码）。
-    /// 依据：`code_store::load_at` 已挡一道，这里是第二道防线——将来新增的读盘调用点绕过
-    ///   那层兜底时，装进认证器的会是一枚谁都配不上的码（服务在跑却无人能登录）。
+    /// 依据：`code_store::load_at` 已挡一道，这里是第二道防线——将来新增的构造点绕过那层兜底时，
+    ///   装进认证器的会是一枚谁都配不上的码（服务在跑却无人能登录）。
     ///   回落随机不会放大风险：随机码本来就是未记住时的生效档。
-    /// 位置：内存侧「用哪一枚码」的唯一决策点；生产建认证器只经本函数（判据见 `new`）。
-    pub fn with_code(opts: AuthLimits, clock: Arc<dyn Clock>, code: Option<String>) -> Self {
-        let access_code = match code.filter(|c| is_valid_code(c)) {
-            Some(stored) => Some(stored),
-            None => new_access_code(),
+    /// ✓ 无码档不预取随机码：那枚码在这一档永远用不上，装了只会被 `access_code` 捞上屏，
+    ///   界面就出现「说不需要访问码、却给着一枚码」的自相矛盾。
+    /// 位置：内存侧「用哪一枚码 / 要不要码」的唯一决策点；生产建认证器只经本函数
+    ///   （判据见 `new`）。
+    pub fn from_stored(opts: AuthLimits, clock: Arc<dyn Clock>, stored: Stored) -> Self {
+        let code = stored.code().filter(|c| is_valid_code(c));
+        let open = matches!(stored, Stored::Open);
+        let access_code = if open {
+            None
+        } else {
+            code.map(str::to_string).or_else(new_access_code)
         };
         Self {
+            open,
             access_code,
             opts,
             clock,
@@ -292,14 +305,14 @@ impl AuthManager {
         }
     }
 
-    /// 无存储码档的薄壳，等价于 `with_code(opts, clock, None)`。
-    /// ✓ 只给测试用：生产侧建认证器必须走 `with_code` 并交出读盘结果。
+    /// 随机档的薄壳，等价于 `from_stored(opts, clock, Stored::Random)`。
+    /// ✓ 只给测试用：生产侧建认证器必须走 `from_stored` 并交出读盘结果。
     /// 依据：`data/lan_code.txt` 里那枚码只有在 `runtime::start` 那一趟读得到，生产若还能
     ///   用「不带码」的构造点起服务，「记住自定义码」就会在这条路上静默失效——把它做成
     ///   仅测试可见的构造点是结构约束，比注释提醒可靠。
     #[cfg(test)]
     pub fn new(opts: AuthLimits, clock: Arc<dyn Clock>) -> Self {
-        Self::with_code(opts, clock, None)
+        Self::from_stored(opts, clock, Stored::Random)
     }
 
     #[allow(dead_code)]
@@ -308,27 +321,55 @@ impl AuthManager {
     }
 
     /// 当前访问码。✓ 只由本机命令调用（设置页展示/复制）。
-    /// ⚠ 空串 = 随机源不可用的唯一表达：调用方必须按空串走失败分支，
-    ///   ✗ 不得把空串当合法码上屏（那时任何输入都配不上它，界面却会显示成「码是空的」）。
+    /// ⚠ 空串 = 「本代没有可展示的码」的两档同形：随机源不可用、无码档。调用方必须按空串走
+    ///   失败/无码分支，✗ 不得把空串当合法码上屏（前一档任何输入都配不上它，界面却会显示成
+    ///   「码是空的」；后一档根本没有码可展示）。
+    /// 位置：档位与空串的区分口径在 `commands.rs::get_lan_control_access_code`（读档位现算自文件），
+    ///   ✗ 不得在此再造一枚布尔返回值。
     pub fn access_code(&self) -> String {
         self.access_code.clone().unwrap_or_default()
     }
 
-    /// 装入指定访问码（`None` = 现取随机）并**撤销全部会话**。
+    /// 本代是否要求访问码：登录页引导载荷 `code_required` 的唯一来源。
+    /// ✓ 读内存而不读盘：真正判定登录的是内存里的 `open` 位（见 `try_login`），引导载荷必须与
+    ///   **同一份**执行态一致——答「磁盘此刻写着什么」会让页面按无码渲染、提交却被要码（或反之）。
+    /// 依据：文件 → 内存只在起服务与本机写命令两条腿上同步，端点层自己读盘既是纪律 6 禁的磁盘腿、
+    ///   又给档位开出第二个口径（判据见 `code_store` 文件头）。
+    /// 位置：本字段的唯一读取端；✗ 不得为它加 setter 之外的第二个写手（判据见 `open` 字段）。
+    pub fn code_required(&self) -> bool {
+        !self.open
+    }
+
+    /// 切入无码档：摘掉门禁并清空内存码，**不撤销会话**。
+    /// ✓ 清空码而不是留着：那枚码在这档不再有对应关系，留着就会经 `access_code` 上屏，
+    ///   与「不需要访问码」的档位读数互相打脸（取向同 `from_stored` 的无码档不预取码）。
+    /// ✓ 不撤会话：无码档是把门禁**放宽**，没有「秘密已变更」需要撤销；反方向（从无码档装回一枚
+    ///   码）走 `set_access_code`，那一腿必撤会话。
+    /// 依据：撤会话会让正在推流的远端页面掉线，而用户此刻的动作是「别问我要码」，不是「踢人」。
+    /// 位置：本档位的唯一内存侧写手之一（另两枚 = `from_stored` 与 `set_access_code`）。
+    pub fn set_open(&mut self) {
+        self.open = true;
+        self.access_code = None;
+    }
+
+    /// 装入指定访问码（`None` = 现取随机）并**撤销全部会话**，同时退出无码档。
     /// ✓ 换码与撤会话必须在同一个动作里做完：只换码不撤会话，旧 token 仍能继续控制本机，
     ///   「换访问码」这个用户意图就成了假承诺（用户换码的原因恰恰是怀疑码已泄露）。
+    /// ✓ 从无码档回到要码档同样落在本函数：那一档的旧会话是「没有口令」时拿到的，口令一装上去，
+    ///   不撤销就等于把新门禁绕过去（判据同「换码必撤会话」）。
     /// ✓ 失败预算**不随之清零**：换的是口令，与「谁在爆破」无关，清账等于给攻击者
     ///   一条借用户之手重置锁定的通道。
-    /// ✓ `None` 档取不到随机码时，既有码与既有会话一律不动并回 `None`（依据同
+    /// ✓ `None` 档取不到随机码时，既有码、无码档标记与既有会话一律不动并回 `None`（依据同
     ///   `access_code` 的空串信号：先赋值后判失败会留下「码变空 + 全员被踢」，
     ///   重启前无人能再登录）。
     /// 位置：「换码必撤会话」的唯一实现点；`Some` 档不判合法性——校验只有两处口径
-    ///   （命令层入参、`with_code` 的读盘兜底），✗ 不得在本函数抄第三份。
+    ///   （命令层入参、`from_stored` 的读盘兜底），✗ 不得在本函数抄第三份。
     pub fn set_access_code(&mut self, next: Option<String>) -> Option<String> {
         let code = match next {
             Some(code) => code,
             None => new_access_code()?,
         };
+        self.open = false;
         self.access_code = Some(code.clone());
         self.revoke_all();
         Some(code)
@@ -356,6 +397,8 @@ impl AuthManager {
     ///   让 5 次/60s 上限只对「猜错的人」生效——合法用户误触的解锁走窗口自然过期，代价 ≤ 60 秒。
     /// ✓ 本函数会在调用方的持锁区执行，随机段须在取锁前预取。
     /// 依据：纪律 1（持锁区只能做纯内存操作）按结构约束豁免与否，不按耗时。
+    /// ✓ 无码档只摘掉「口令比较」这一环：账本容量、失败预算、会话上限与建会话链一律照跑，
+    ///   ✗ 不得为无码档新开一条早退链（新开一条就等于给放宽门禁顺带放宽与会话有关的三道约束）。
     /// 位置：本判据只在 dispatch / 端点接线处消费，调用点不重复。
     pub fn try_login(&mut self, peer: &str, code: &str) -> Result<Session, LanError> {
         let now = self.clock.now_ms();
@@ -379,15 +422,24 @@ impl AuthManager {
         if blocked_by_peer || blocked_globally {
             return Err(LanError::new("rate-limited"));
         }
-        let Some(want) = self.access_code.as_deref() else {
-            // 随机源不可用：既不建会话也不计失败（这不是口令错误，计进去会把用户锁在门外）。
-            // ✓ 刻意落 `busy`（状态码映射后是 429「暂时不可用、可重试」）：
-            // ✗ 不得落 401——
-            //   那一档的契约语义是「访问码不对」，前端据此烧进失败预算并清本地凭证，
-            //   把服务端随机源故障报成用户错。`mint_pair` 失败支同一归属。
-            return Err(LanError::new("busy"));
+        let passed = if self.open {
+            // 无码档：任何输入（含空串）都放行，随机源是否可用与登录无关。
+            // ✓ 仍排在预算与账本容量之后：那两档管的是「同一来源反复尝试」与「名额耗尽」，
+            //   与口令无关，放宽门禁不放宽它们（判据见 `open` 字段）。
+            // ✓ 建会话链一律共用下面的 `mint_pair` 与容量档，✗ 不得在无码档另写一份插会话逻辑。
+            true
+        } else {
+            match self.access_code.as_deref() {
+                // 随机源不可用：既不建会话也不计失败（这不是口令错误，计进去会把用户锁在门外）。
+                // ✓ 刻意落 `busy`（状态码映射后是 429「暂时不可用、可重试」）：
+                // ✗ 不得落 401——
+                //   那一档的契约语义是「访问码不对」，前端据此烧进失败预算并清本地凭证，
+                //   把服务端随机源故障报成用户错。`mint_pair` 失败支同一归属。
+                None => return Err(LanError::new("busy")),
+                Some(want) => constant_time_eq(code.as_bytes(), want.as_bytes()),
+            }
         };
-        if !constant_time_eq(code.as_bytes(), want.as_bytes()) {
+        if !passed {
             self.record_failure(peer, now);
             return Err(LanError::new("unauthorized"));
         }
@@ -633,19 +685,20 @@ mod tests {
         );
     }
 
-    /// 判据：`with_code` 拿到合法存储码 ⇒ 原样装上；拿到非法码或 `None` ⇒ 回落 16 字符随机码，
-    ///   两档都必须「装配完成即有码可用」。
+    /// 判据：`from_stored` 拿到合法存储码 ⇒ 原样装上；拿到非法码或随机档 ⇒ 回落 16 字符随机码，
+    ///   两档都必须「装配完成即有码可用」；无码档既不要码也不装码。
     /// ✓ 断言一律 `assert!` + 静态文案：`assert_eq` 失败会把两侧打进 panic 输出，
     ///   两侧里就可能有访问码 ⇒ 码不得进测试日志（口径同 `runtime.rs` 的访问码用例）。
-    /// 可证伪：摘掉 `with_code` 的合法性过滤 ⇒ 非法码那一档转红（装上一枚谁都配不上的码）；
-    ///   把回落腿写成 `None` ⇒ 后两档转红。
+    /// 可证伪：摘掉 `from_stored` 的合法性过滤 ⇒ 非法码那一档转红（装上一枚谁都配不上的码）；
+    ///   把回落腿写成 `None` ⇒ 后两档转红；无码档改成「照样 mint 一枚码」⇒ 最后两条转红。
     #[test]
-    fn with_code_prefers_the_stored_one_and_falls_back_to_random() {
+    fn from_stored_maps_the_three_disk_shapes_to_three_gates() {
         let now = clock_at(0);
         let limits = AuthLimits::test_default();
-        let stored = AuthManager::with_code(limits, now.clone(), Some("Ab3_-9".to_string()));
+        let stored = AuthManager::from_stored(limits, now.clone(), Stored::Custom("Ab3_-9".into()));
         assert!(stored.access_code() == "Ab3_-9", "记住的码必须原样生效");
-        let dirty = AuthManager::with_code(limits, now.clone(), Some("ab cdef".to_string()));
+        assert!(stored.code_required(), "自定义档要码");
+        let dirty = AuthManager::from_stored(limits, now.clone(), Stored::Custom("ab cdef".into()));
         assert!(
             dirty.access_code() != "ab cdef",
             "非法码必须被忽略，不得装进认证器"
@@ -655,11 +708,68 @@ mod tests {
             "忽略非法码后仍要有可用的随机码，不留无码窗口"
         );
         assert!(
-            AuthManager::with_code(limits, now, None)
+            AuthManager::from_stored(limits, now.clone(), Stored::Random)
                 .access_code()
                 .len()
                 == 16,
-            "无存储码档 = 随机码"
+            "随机档 = 立刻发一枚 16 字符码"
+        );
+        let open = AuthManager::from_stored(limits, now, Stored::Open);
+        assert!(!open.code_required(), "无码档不要码");
+        assert!(
+            open.access_code().is_empty(),
+            "无码档不得留一枚用不上的码等着上屏"
+        );
+    }
+
+    /// 判据：无码档放行**任何**输入（错码 / 空串都建会话），随机源缺席也照放——那一档没有可比对的
+    ///   口令；同源的 `Custom` 档仍逐字比对，空串按口令不符拒绝。
+    /// 可证伪：删掉 `try_login` 的 `self.open` 分支 ⇒ 前两档转红（说不需要码却被要码）；把无码档的
+    ///   放行改成「码非空才放行」⇒ 空串那档转红（登录页无码档的提交体正是空串）。
+    #[test]
+    fn open_mode_admits_any_input() {
+        let mut a = AuthManager::from_stored(AuthLimits::test_default(), clock_at(0), Stored::Open);
+        assert!(a.try_login("192.0.2.1:1", "完全不对的码").is_ok());
+        assert!(
+            a.try_login("192.0.2.2:2", "").is_ok(),
+            "无码档空串必须能登录"
+        );
+        assert!(a.alive_count() == 2, "放行即建会话，不得只回 Ok");
+        let mut pinned = AuthManager::from_stored(
+            AuthLimits::test_default(),
+            clock_at(0),
+            Stored::Custom("Ab3_-9".into()),
+        );
+        assert!(
+            pinned.try_login("192.0.2.3:3", "").is_err(),
+            "自定义档的空串仍按口令不符拒绝"
+        );
+    }
+
+    /// 判据：`set_open` 摘门禁但**不撤会话**；`set_access_code` 装回口令时既撤会话又退回要码档。
+    /// 可证伪：给 `set_open` 补一句 `revoke_all()` ⇒ 「放宽门禁不撤销既有授权」那条转红；
+    ///   摘掉 `set_access_code` 里的 `self.open = false` ⇒ `code_required` 那条转红
+    ///   （装好码却仍对任何人放行）。
+    #[test]
+    fn entering_open_keeps_sessions_and_installing_a_code_closes_the_gate() {
+        let mut a = AuthManager::from_stored(
+            AuthLimits::test_default(),
+            clock_at(0),
+            Stored::Custom("Ab3_-9".into()),
+        );
+        let s = a.try_login("192.0.2.4:4", "Ab3_-9").unwrap();
+        a.set_open();
+        assert!(!a.code_required(), "切档后引导载荷要立刻改口");
+        assert!(
+            a.verify(&s.token, &s.csrf, true).is_some(),
+            "放宽门禁不撤销既有授权"
+        );
+        let back = a.set_access_code(Some("zzzzzz".into()));
+        assert!(back.as_deref() == Some("zzzzzz"));
+        assert!(a.code_required(), "装回口令必须退回要码档");
+        assert!(
+            a.verify(&s.token, &s.csrf, true).is_none(),
+            "从无码档装回口令必须撤会话，否则新门禁被旧 token 绕过"
         );
     }
 
