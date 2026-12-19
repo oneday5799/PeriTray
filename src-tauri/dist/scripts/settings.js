@@ -263,10 +263,14 @@ function createExpandableCard(items, arrow) {
 // ComboBox 行为核心已上移 common.js（bindComboBox/createComboBox）——弹窗「修改信息」
 // 对话框与设置页共用同一份开合/定位/动画实现，✗ 两页不许各写一份。
 // 本页只剩按 id 装配的薄壳（静态标记在 settings.html）。
+/// 判据：本函数必须把 `bindComboBox` 的句柄回给调用方；不需要句柄的调用方忽略返回值即可。
+/// 依据：要「由模型反向同步选中项」的调用方（局域网网卡下拉）拿不到句柄就只能自己切
+///   `.selected` 类——那是把闭包私有的 `currentValue` 抄成第二份，下一次开合浮层就被旧值顶回去。
+/// 位置：唯一的句柄消费点在 settings-lan.js::lanLoadInterfaces，同步动作见同文件::lanRenderAddress。
 function initComboBox(comboId, selectedValue, onChange) {
   const combo = document.getElementById(comboId);
-  if (!combo) return;
-  window.bindComboBox(combo, selectedValue, onChange);
+  if (!combo) return null;
+  return window.bindComboBox(combo, selectedValue, onChange);
 }
 
 function initNavigation() {

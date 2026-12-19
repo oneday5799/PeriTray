@@ -118,6 +118,7 @@
   "settings.lan.port.hint": "1024-65535; applies immediately",
   "settings.lan.interface": "Network adapter",
   "settings.lan.interface.auto": "Auto",
+  "settings.lan.interface.auto-link": "Use auto",
   "settings.lan.access-code": "Access code",
   "settings.lan.access-code.eye": "Show or hide the access code",
   "settings.lan.access-code.reset": "Randomize",

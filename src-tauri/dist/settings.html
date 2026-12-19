@@ -169,12 +169,8 @@
             <span class="lan-error" id="lan-error"></span>
             <button class="dialog-btn" id="btn-lan-retry" data-i18n="settings.lan.retry">重试</button>
           </div>
-          <div class="card-item" id="lan-access-row">
-            <span class="card-item-name">
-              <span data-i18n="settings.lan.access-code">访问码</span>
-              <!-- 说明收进字段名后的 tooltip（形态照本卡标题的「?」），行内只留控件 -->
-              <span class="tooltip-trigger" data-i18n-tip="settings.lan.access-code.remember" data-tip="自定义后离开输入框即保存；清空则每次启动随机新码">?</span>
-            </span>
+          <div class="card-item lan-row-note" id="lan-access-row">
+            <span class="card-item-name" data-i18n="settings.lan.access-code">访问码</span>
             <span class="card-item-controls">
               <span class="lan-code-box">
                 <input type="password" id="lan-access-code" class="dialog-input lan-field-code"
@@ -189,9 +185,11 @@
               <button class="dialog-btn" id="btn-lan-copy-code" data-i18n="common.copy">复制</button>
               <button class="dialog-btn" id="btn-lan-reset-code" data-i18n="settings.lan.access-code.reset">随机</button>
             </span>
+            <!-- 说明走「行下方描述文字」（与端口那条同形）：一句话规则要一眼读到，✗ 不藏进 tooltip -->
+            <span class="lan-note" data-i18n="settings.lan.access-code.remember">自定义后离开输入框即保存；清空则每次启动随机新码</span>
           </div>
           <div class="lan-run" id="lan-run" hidden>
-            <div class="card-item" id="lan-address-row">
+            <div class="card-item lan-row-note" id="lan-address-row">
               <span class="card-item-name" data-i18n="settings.lan.address">访问地址</span>
               <div class="card-item-controls">
                 <div class="lan-addr-group">
@@ -209,10 +207,10 @@
                     </button>
                     <div class="win-combo-flyout">
                       <div class="win-combo-items-presenter">
-                        <!-- 首项同时是 settings-lan.js 克隆网卡条目的结构模板（克隆体要摘掉角标）。
-                             文本位空着：由 `lanRenderAddress` 填成生效 IP，模式身份交给角标——
-                             ✗ 不得在这里写「自动选择」，`bindComboBox` 会把条目文本抄进按钮标签，
-                             与地址行的 IP 口径顶牛（判据见 settings-lan.js::lanRenderAddress） -->
+                        <!-- 本条同时是 settings-lan.js 克隆网卡条目的结构模板：枚举到网卡时它被摘出
+                             文档——列表只列 IP，「自动」不再是单独一项，回档入口改到下方描述行；
+                             一条网卡都没有时它留着，那是枚举失败档，「自动」是唯一可用档位。
+                             文本位空着：由 `lanRenderAddress` 填成生效 IP（判据见该函数） -->
                         <button class="win-combo-item" data-value="">
                           <span class="win-combo-item-layout">
                             <span class="win-combo-item-pill"></span>
@@ -226,11 +224,17 @@
                   <span class="lan-addr-sep">:</span>
                   <input type="text" id="lan-port" class="dialog-input lan-field-narrow"
                          inputmode="numeric" maxlength="5"
-                         aria-label="端口" data-i18n-aria-label="settings.lan.port"
-                         data-tip="1024-65535；修改后立即生效" data-i18n-tip="settings.lan.port.hint">
+                         aria-label="端口" data-i18n-aria-label="settings.lan.port">
                 </div>
                 <button class="dialog-btn" id="btn-lan-copy-address" data-i18n="common.copy">复制</button>
               </div>
+              <!-- 端口取值范围走描述文字；「回到自动」是撤下自动条目后唯一的回档入口，
+                   由 lanRenderAddress 按 `desired.interface_id` 切 hidden（自动档下它无意义） -->
+              <span class="lan-note">
+                <span data-i18n="settings.lan.port.hint">1024-65535；修改后立即生效</span>
+                <a href="#" class="setting-link lan-note-link" id="btn-lan-auto" hidden
+                   data-i18n="settings.lan.interface.auto-link">回到自动</a>
+              </span>
             </div>
           </div>
         </div>

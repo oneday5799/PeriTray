@@ -29,14 +29,18 @@ let lanCodeBusy = false;
 //   一律先 `await lanSettleCode()` 再碰模型——✗ 不得拿点下按钮那一刻的内存值当生效码。
 let lanCodeFlight = null;
 let lanComboBound = false;
+// 网卡下拉的句柄（`bindComboBox` 返回的 `{getValue, selectExternal, destroy}`）：
+//   ✗ 本模块只许经它同步选中态，不得自己切 `.selected`（判据见 common.js 的 selectExternal）。
+let lanComboHandle = null;
 
 // ── 折叠骨架 ────────────────────────────────────────────
 
 // ✓ 展开高度取固定 "999px"、✗ 不得取 "content"。依据：卡内行随状态事件增删（`#lan-run` 与
 //   错误行进出），"content" 量的是切换瞬间的 scrollHeight，后来出现的行会被裁掉。
-//   999px 恒不裁的算法：本卡明细区最多 4 行，行高上界取「控件换行档」≈ 76px（`padding: 10px
-//   16px` + 两行 28px 控件），4 × 76 = 304px ⇒ 远小于 999px。
-//   ⚠ 固定值的代价是收起动画有死时间：`max-height` 从 999px 过渡回 0，只有末段约 300px 真有
+//   999px 恒不裁的算法：本卡明细区最多 4 行，行高上界取「控件换行 + 描述行」档 ≈ 102px
+//   （`.card-item` 上下 padding 20 + 两行 32px 控件 + 一行 12px×1.5=18px 描述），
+//   4 × 102 = 408px ⇒ 远小于 999px。
+//   ⚠ 固定值的代价是收起动画有死时间：`max-height` 从 999px 过渡回 0，只有末段约 410px 真有
 //   可见位移（过渡见 base.css:404）。
 const LAN_FOLD_HEIGHT = "999px";
 // 展开态的唯一记录点：首帧收起，之后由标题点击与开关成功腿改它。
@@ -166,17 +170,33 @@ function lanLiveAddress() {
 ///   时，一开下拉按钮就从 IP 翻回模式名，两个写手互相顶。模式身份交给条目上的 `.lan-auto-tag`。
 /// 位置：网卡条目（克隆体）的文本只在 `lanLoadInterfaces` 建条目时落，本函数不碰它们；
 ///   语言切换由 `settings.js` 的 `locale-changed` 整页重载兜，JS 写的文本不会停在旧语言。
+/// ✓ 本函数是「下拉选中态」的唯一同步点，必须经句柄的 `selectExternal` 落，✗ 不得在此切
+///   `.selected` 类：网卡有两条改腿——条目点选（`bindComboBox` 内部已同步）与描述行的
+///   「回到自动」链接（不经过条目点击），只有从模型反向刷才能让两条腿收敛到同一份高亮。
+/// 依据：句柄闭包里的 `currentValue` 只在条目点击时改；「回到自动」把 `interface_id` 写回空串后
+///   若不补这一下，下一次开合浮层 `selectItem(currentValue)` 会把上一块网卡的 IP 抄回按钮标签。
+/// 位置：`selectExternal` 的唯一实现点见 `common.js::bindComboBox`，它必须在写标签之前调用——
+///   命中条目时它会顺手抄一次文本，本函数是最后一个写手。
 function lanRenderAddress() {
   const address = lanLiveAddress();
   // 取最后一个冒号前的一段当 IP：`ip:port` 里只有那一个冒号是分隔符，且服务只绑 IPv4
   //   （`network.rs` 只放行 `Ipv4Addr`），不存在 IPv6 里成串的冒号。
   const sep = address.lastIndexOf(":");
   const ip = sep > 0 ? address.slice(0, sep) : address;
+  const iface = (lanStatus && lanStatus.desired && lanStatus.desired.interface_id) || "";
+  if (lanComboHandle) lanComboHandle.selectExternal(iface);
   const combo = lanEl("combo-lan-interface");
   const label = combo ? combo.querySelector(".win-combo-content") : null;
   if (label) label.textContent = ip === "" ? t("settings.lan.address.none") : ip;
   const auto = combo ? combo.querySelector('.win-combo-item[data-value=""] .win-combo-item-content') : null;
   if (auto && ip !== "") auto.textContent = ip;
+  // ✓ 「回到自动」链接用 `hidden` 而不是 `disabled`：自动档下它没有任何可做的事，摆在那里只是
+  //   多一个读不懂的 affordance；`disabled` 的灰态反而邀请点击。本卡没有别的入口能回自动档
+  //   （下拉里已无「自动」条目），所以它是唯一的回档门。
+  // 依据：`.setting-link` 不声明 `display` ⇒ UA 的 `[hidden] { display: none }` 直接生效，
+  //   ✗ 不得给它补 `display` 声明，那会让 `hidden` 静默失效（见 `settings.css` 的 `[hidden]` 清单）。
+  const autoLink = lanEl("btn-lan-auto");
+  if (autoLink) autoLink.hidden = iface === "";
   // ✓ 「无地址可复制」用 `disabled` 表达，✗ 不用 `hidden`：按钮留在文档里才继续吃 `data-i18n`，
   //   摘掉再装回来会让它的译文停在语言切换前那一刻（隐藏态还要另补一条 `[hidden]` 兜底规则）。
   const copy = lanEl("btn-lan-copy-address");
@@ -455,6 +475,7 @@ async function lanLoadInterfaces() {
   if (!combo || lanComboBound) return;
   const presenter = combo.querySelector(".win-combo-items-presenter");
   const template = presenter ? presenter.querySelector(".win-combo-item") : null;
+  let appended = 0;
   let list = [];
   try {
     list = (await invoke("get_lan_control_interfaces")) || [];
@@ -472,11 +493,19 @@ async function lanLoadInterfaces() {
       const content = node.querySelector(".win-combo-item-content");
       if (content) content.textContent = item.address;
       presenter.appendChild(node);
+      appended += 1;
     }
   }
+  // ✓ 列出了至少一块网卡 ⇒ 把「自动」模板摘出文档，下拉只剩 IP：自动档与它挑中的那块网卡
+  //   显示同一个 IP，留着就是两行重复，而用户要的是「只显示 IP」。回档入口改在描述行的
+  //   「回到自动」链接（见 `lanRenderAddress`），✗ 不得改成 `hidden` 留着——
+  //   `bindComboBox` 按位置算浮层高度与滚动量，藏着的一条仍占 36px。
+  // 依据：一条网卡都没有时（枚举失败）模板是唯一可用档位，摘掉下拉就空了；摘除必须发生在
+  //   `initComboBox` 之前，绑定时一次性快照 `.win-combo-item`（判据见本函数头）。
+  if (template && appended > 0) template.remove();
   lanComboBound = true;
-  initComboBox("combo-lan-interface", (lanStatus && lanStatus.desired.interface_id) || "",
-    lanCommitInterface);
+  lanComboHandle = initComboBox("combo-lan-interface",
+    (lanStatus && lanStatus.desired.interface_id) || "", lanCommitInterface);
   // ✓ 绑定完必须补一次地址渲染：`bindComboBox` 收尾会把「选中条目的文本」抄进按钮标签，而条目
   //   文本位是空的（IP 由状态给，静态标记里没有）——不补这一下，按钮在第一次状态事件前是一片空白。
   lanRenderAddress();
@@ -558,6 +587,18 @@ function initLanTab() {
       //   拼 DOM 等于把地址的口径交给排印，与 `lanRenderAddress` 的判定分家。
       const address = lanLiveAddress();
       if (address !== "") lanCopyText(address);
+    });
+  }
+  const autoLink = lanEl("btn-lan-auto");
+  if (autoLink) {
+    // ✓ 挡默认动作：`href="#"` 只是给共享的 `.setting-link` 一个可点的语义载体，
+    //   ✗ 不许真去改 URL 哈希——本页无路由，脏哈希会跟着前进/后退一起抖。
+    // 依据：`lanCommitInterface` 失败时上屏文案后重抛，那一下是给 `bindComboBox` 的回滚腿用的；
+    //   本腿没有选中项要回滚（高亮由 `lanRenderAddress` 从模型刷），✗ 但必须 catch，
+    //   否则留一个未捕获的 promise rejection。
+    autoLink.addEventListener("click", (e) => {
+      e.preventDefault();
+      lanCommitInterface("").catch(() => {});
     });
   }
 

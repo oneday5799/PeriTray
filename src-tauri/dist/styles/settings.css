@@ -899,3 +899,30 @@ html[data-theme="dark"] .win-infobar.win-infobar-error {
 #lan-items .card-item-controls {
   flex-wrap: wrap;
 }
+
+/* ✓ 一句话说明走「同一行内换行」，✗ 不提成独立的 `.card-item`：行之间带 `border-top` 分隔线
+   （base.css:416），被提走的说明会与它解释的控件分家，读的人不知道它在说哪一行。
+   依据：`.card-item` 是不换行的 flex（base.css:411），放开 `wrap` 后本行第三项以
+   `flex-basis: 100%` 独占下一行、左缘与字段名对齐；行高增量 = 12px × 1.5 = 18px，
+   `settings-lan.js::LAN_FOLD_HEIGHT` 的算法按它算。
+   位置：字号与三级色沿用本段既有的 `.lan-clients` / `.lan-auto-tag` 口径，✗ 不另起一色。 */
+.lan-row-note {
+  flex-wrap: wrap;
+}
+
+.lan-row-note .lan-note {
+  flex: 1 1 100%;
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-tertiary, #888);
+}
+
+/* ✓ 「回到自动」链接只补间距，字色与下划线复用共享的 `.setting-link`(base.css:736)。
+   ⚠ 本类不得声明 `display`：`.setting-link` 与全仓样式都不给 `<a>` 设 display（实测
+   `grep -n '^a[ {,]' dist/styles/*.css` 无命中），故 `lanRenderAddress` 切的 `hidden` 直接吃
+   UA 的 `[hidden] { display: none }`，不必进本段开头那份兜底清单；一旦补上 display 声明，
+   作者声明胜过 UA，链接就会在自动档下常显。 */
+.lan-note-link {
+  margin-left: 10px;
+}

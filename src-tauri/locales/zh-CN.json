@@ -118,6 +118,7 @@
   "settings.lan.port.hint": "1024-65535；修改后立即生效",
   "settings.lan.interface": "网卡",
   "settings.lan.interface.auto": "自动选择",
+  "settings.lan.interface.auto-link": "回到自动",
   "settings.lan.access-code": "访问码",
   "settings.lan.access-code.eye": "显示或隐藏访问码",
   "settings.lan.access-code.reset": "随机",
