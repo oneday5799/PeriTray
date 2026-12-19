@@ -22,11 +22,6 @@ let lanAccessShown = false;
 //   赋值点是 `lanOnCodeInput`（置位）、`lanWriteCodeField` 与 `lanRenderAccess`（归假），
 //   ✗ 调用点不得再各自判「框脏不脏」。
 let lanCodeDraft = false;
-// 已知态标记：三条从后端拿到码的腿（取码 / 提交 / 随机）任一成功回过一次读数即为真。
-//   ✓ 「内存为空」只在置真后才等价于「无码档」；未取码时它只是「还不知道」，✗ 不得据此断定没有码。
-//   依据：取码腿是惰性的——明文不随设置页出现（判据见 `lanFetchAccessCode` 头），所以首帧必然停在未知态。
-//   位置：置位只有 `lanSetAccessCode` 一处，✗ 各腿不得直接改 `lanAccessCode` 而绕过它。
-let lanCodeKnown = false;
 // 提交在途标记：判据与唯一改点在 `lanCommitAccessCode`；本行不再有按钮可转灰（失焦即保存），
 //   ✗ 不得再引第二处「按钮忙」状态位。
 let lanCodeBusy = false;
@@ -210,15 +205,8 @@ function lanRenderAddress() {
 }
 
 // ── 呈现与写入：访问码 ──────────────────────────────────
-
-/// 判据：内存里那枚码只有本函数一个写点（取码 / 提交成功 / 随机成功三条腿都走它），
-///   落值的同时把已知态置真；✗ 各腿不得再直接 `lanAccessCode =`——绕过置位就等于让
-///   「还没取过」冒充「没有码」，复制按钮会跟着显隐位一起翻转。
-/// 位置：读取端判档取 `lanAccessCode` 与 `lanCodeKnown` 两个模块状态，✗ 不得从 DOM 反推。
-function lanSetAccessCode(value) {
-  lanAccessCode = value;
-  lanCodeKnown = true;
-}
+// 判据：内存里那枚码只有三条写腿（取码 / 提交成功 / 随机成功），读取端一律读 `lanAccessCode`
+//   这个模块状态，✗ 不得从输入框反推「有没有码」——框里可能装着未定稿的草稿。
 
 /// 判据：写 `#lan-access-code` 的框内值只有本函数一条腿——模型一改（取到码 / 提交成功归一 /
 ///   非法与失败的回滚 / 重置出新码）就必须落框；✗ 调用点不得各自再写一份 `input.value =`。
@@ -241,8 +229,8 @@ function lanCodeSameAsModel(input) {
   return ((input && input.value) || "").trim() === lanAccessCode;
 }
 
-/// 判据：访问码进 DOM 只有 `lanRenderAccess` 一处——框内值、`.type`、眼睛按钮的 `aria-pressed`
-///   与复制按钮的 `disabled` 都在那里落；✗ 调用点不得再各自改这些节点。
+/// 判据：访问码进 DOM 只有 `lanRenderAccess` 一处——框内值、`.type` 与眼睛按钮的 `aria-pressed`
+///   都在那里落；✗ 调用点不得再各自改这些节点。
 /// ✗ 眼睛两枚图标不得用 `hidden` 属性切：Chromium 的 UA `[hidden] { display: none }` 不吃 SVG
 ///   元素（实测 `<svg hidden>` 仍是 `display: inline`），两枚会同时显示——显隐只由
 ///   `aria-pressed` 驱动，样式见 `settings.css` 的 `.lan-eye-btn[aria-pressed=…]` 那两条。
@@ -266,13 +254,12 @@ function lanRenderAccess() {
     //   辅助技术读到的展开态会和屏幕上的反着。图标本身靠本属性选样式（判据见函数头注释）。
     eye.setAttribute("aria-pressed", lanAccessShown ? "true" : "false");
   }
-  const copy = lanEl("btn-lan-copy-code");
-  // ✓ 复制按钮只答「手上有没有码可复制」，与显隐无关：已知无码才转灰，未知态（还没取过码）保持可点
-  //   ——复制腿自带取码，未知态那一按会把码取回来；显隐位翻回去时可用性必须原地不动。
-  // 依据：地址行同一条式子是 `copy.disabled = address === ""`，那边随状态事件常驻、没有惰性读态，
-  //   所以只有本行需要额外一个 `lanCodeKnown`。
-  // 位置：同值不发命令那条式子在提交腿（`lanCommitAccessCode` 头上）；此处只有「无码可复制」这一档。
-  if (copy) copy.disabled = lanCodeKnown && lanAccessCode === "";
+  // ✓ 码行的复制按钮不再有不可点态：✗ 不得回来用灰态表达「当前没有密码可复制」。
+  // 依据：码的读数是惰性的（判据见 `lanFetchAccessCode` 头），而软件重启与切换语言都走整页重载，
+  //   重载后必然停在「还没取过码」——任何以读数为准的可用性在这两个入口都会显出错误的样子。
+  // 位置：「此刻没有密码可复制」改由点击腿的一句话承载，见 `lanCopyAccessCode`。
+  // ✗ 地址行那一档灰不得跟着撤：`lanStatus` 随状态事件常驻、没有惰性读数，那一档灰与屏幕上
+  //   可见的「未开启」同源，不会在这两类入口上说谎。
 }
 
 /// 判据：框内值一变就走本函数重算草稿位（式子取 `lanCodeSameAsModel`）并重刷 DOM；
@@ -296,21 +283,26 @@ async function lanSettleCode() {
 }
 
 /// 判据：拉码只在「内存为空」时发一次，取到就填进内存并重刷 DOM。
+/// ✓ 返回值是「本次读数可信」：本来就有码 / 取码成功 ⇒ 真，命令失败 ⇒ 假——调用点据此决定要不要
+///   把「没有密码」讲给用户；✗ 不得在读数失败时再补一句「没有密码」，那是两种不同的错。
 /// 依据：`get_lan_control_access_code` 无生效码时才回落读 `data/lan_code.txt`，未起服也回记住的码
 ///   ⇒ 内存为空只说明「还没取过」，不能当成「没有码」；后端回空串才是真的没有码（空串同时就是
 ///   「不需要访问码」这一档，档位没有第二个读数，判据见 `code_store.rs` 文件头）。
 /// 位置：眼睛 / 复制两条腿共用的唯一取码点（提交腿带送审值、「随机」腿带命令返回值，两腿都不必
 ///   再读盘），✗ 各写一份 invoke 会重复读盘。
 async function lanFetchAccessCode() {
-  if (lanAccessCode !== "") return;
+  if (lanAccessCode !== "") return true;
+  let read;
   try {
-    lanSetAccessCode((await invoke("get_lan_control_access_code")) || "");
+    read = await invoke("get_lan_control_access_code");
   } catch (e) {
     showToast(lanErrDetail(e), null, true);
-    return;
+    return false;
   }
+  lanAccessCode = typeof read === "string" ? read : "";
   // 落框由 `lanRenderAccess` 那一条写腿做（取码只在点眼睛 / 复制时发生，那两腿都不在输入态）。
   lanRenderAccess();
+  return true;
 }
 
 /// 判据：本地粗筛与后端 `code_store::is_valid_code` 同档（非空时长度 6..=16 且只含
@@ -347,7 +339,7 @@ async function lanCommitAccessCode(input) {
   lanRenderAccess();
   try {
     const applied = await invoke("set_lan_control_access_code", { code: value });
-    lanSetAccessCode(typeof applied === "string" ? applied : value);
+    lanAccessCode = typeof applied === "string" ? applied : value;
     // ✗ 成功腿不得顺手把 `lanAccessShown` 翻成真：失焦即保存 ⇒ 提交常常只是「点了一下别处」，
     //   替用户把码摊成明文会跟着截图与旁人一起可见。要看码只有眼睛那一条腿。
     // ✓ 异步返回后的每一次写框都要先核草稿（成功腿 / 清除腿 / 失败回滚三条同一条式子）：
@@ -646,10 +638,14 @@ async function lanToggleAccessCode() {
 }
 
 /// 判据：复制读的永远是内存里的生效码，✗ 不读框（框是编辑器，可能装着没定稿的草稿）。
+/// ✓ 无码档那一下必须说话：本按钮不再有不可点态（判据见 `lanRenderAccess` 尾），既不写剪贴板
+///   又不给原因，用户只能把它读成「按钮坏了」——那正是不可点态想避免的误解，换个形式又回来了。
+/// 位置：读数不可信（取码失败）时只留 `lanFetchAccessCode` 里那条错误提示，✗ 不得叠第二句。
 async function lanCopyAccessCode() {
   await lanSettleCode();
-  await lanFetchAccessCode();
+  const known = await lanFetchAccessCode();
   if (lanAccessCode !== "") lanCopyText(lanAccessCode);
+  else if (known) showToast(t("settings.lan.access-code.none"), null, false, 6000);
 }
 
 /// 判据：随机成功后必须整份状态重刷——它在同一动作内撤销全部会话
@@ -662,7 +658,7 @@ async function lanResetAccessCode() {
   await lanSettleCode();
   try {
     const fresh = await invoke("reset_lan_control_access_code");
-    lanSetAccessCode(typeof fresh === "string" ? fresh : "");
+    lanAccessCode = typeof fresh === "string" ? fresh : "";
     lanAccessShown = lanAccessCode !== "";
     // ✓ 本腿是模型侧改码，框内任何未提交编辑一律覆盖（与 F2 不是一条式子）：新码已由后端落盘，
     //   留在框里的旧草稿再失焦一次就会把刚生成的码盖掉，而用户以为用的是随机码。

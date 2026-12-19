@@ -128,6 +128,7 @@
   "settings.lan.access-code.opened": "已改为不需要访问密码，同一局域网内的设备可直接打开控制页面",
   "settings.lan.access-code.remember": "自定义后离开输入框即保存，留空则不需要访问密码",
   "settings.lan.access-code.invalid": "访问密码需为 6-16 位字母、数字、- 或 _",
+  "settings.lan.access-code.none": "本机未设置访问密码，没有可复制的内容",
   "settings.lan.copied": "已复制",
   "settings.lan.clients": "已连接设备：{count}",
   "settings.lan.retry": "重试",

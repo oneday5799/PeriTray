@@ -128,6 +128,7 @@
   "settings.lan.access-code.opened": "No access password is required now; any device on this network can open the control page",
   "settings.lan.access-code.remember": "Leaving the field saves a custom password; leave it empty to require no password",
   "settings.lan.access-code.invalid": "Access password must be 6-16 letters, digits, - or _",
+  "settings.lan.access-code.none": "This computer has no access password, so there is nothing to copy",
   "settings.lan.copied": "Copied",
   "settings.lan.clients": "Connected devices: {count}",
   "settings.lan.retry": "Retry",
