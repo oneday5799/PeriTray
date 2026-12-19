@@ -1441,8 +1441,6 @@ mod tests {
             "set_lan_control_options",
             "set_lan_control_access_code",
             "reset_lan_control_access_code",
-            "clear_lan_control_access_code",
-            "get_lan_control_code_mode",
             "open_24g_device_file",
             "frontend_log",
             "set_window_theme",

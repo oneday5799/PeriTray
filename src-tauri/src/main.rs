@@ -932,12 +932,10 @@ fn main() {
             commands::get_lan_control_status,
             commands::get_lan_control_interfaces,
             commands::set_lan_control_options,
-            // 访问码读取 / 自定义（记住与切无码）/ 重置 / 回到随机档 / 档位读数
+            // 访问码读取（即档位读数）/ 自定义（记住与切无码）/ 重置
             commands::get_lan_control_access_code,
-            commands::get_lan_control_code_mode,
             commands::set_lan_control_access_code,
             commands::reset_lan_control_access_code,
-            commands::clear_lan_control_access_code,
             // 蓝牙
             commands::connect_bluetooth_device,
             commands::disconnect_bluetooth_device,

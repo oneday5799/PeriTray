@@ -271,13 +271,14 @@ pub struct AuthManager {
 }
 
 impl AuthManager {
-    /// 由磁盘形态装配认证器：`Stored` 的三档 = 认证器的三种门禁（模式口径见 `code_store` 文件头）。
-    /// ✓ 三档装配完成即可登录或明确无门禁：不留「服务在跑却谁都进不来」的窗口，也不留
+    /// 由磁盘形态装配认证器：`Stored` 的两档 = 认证器的两种门禁（模式口径见 `code_store` 文件头）。
+    /// ✓ 两档装配完成即可登录或明确无门禁：不留「服务在跑却谁都进不来」的窗口，也不留
     ///   「说不需要码却还拦一道」的窗口。
-    /// ✓ 收到**非空但非法**的码按「无码」处理（忽略它、回落随机码）。
-    /// 依据：`code_store::load_at` 已挡一道，这里是第二道防线——将来新增的构造点绕过那层兜底时，
-    ///   装进认证器的会是一枚谁都配不上的码（服务在跑却无人能登录）。
-    ///   回落随机不会放大风险：随机码本来就是未记住时的生效档。
+    /// ✓ 收到**非空但非法**的码（`Stored::Custom` 装了枚输不出来的串）按「现取一枚顶上」处理。
+    /// 依据：`code_store::load_at` 已在读盘那一趟挡一道（非法内容折成无码档），这里是第二道防线——
+    ///   将来新增的构造点绕过那层时，装进认证器的会是一枚谁都配不上的码（服务在跑却无人能登录）。
+    ///   ⚠ 顶上这枚**不落盘**、只在本代际有效：档位的对外读数永远是文件里那枚串，
+    ///   ✗ 不得为它新开第三档，也 ✗ 不得把它写回磁盘。
     /// ✓ 无码档不预取随机码：那枚码在这一档永远用不上，装了只会被 `access_code` 捞上屏，
     ///   界面就出现「说不需要访问码、却给着一枚码」的自相矛盾。
     /// 位置：内存侧「用哪一枚码 / 要不要码」的唯一决策点；生产建认证器只经本函数
@@ -305,14 +306,15 @@ impl AuthManager {
         }
     }
 
-    /// 随机档的薄壳，等价于 `from_stored(opts, clock, Stored::Random)`。
+    /// 测试用的「有码档」薄壳：等价于 `from_stored(opts, clock, Stored::Custom(现取一枚随机码))`。
     /// ✓ 只给测试用：生产侧建认证器必须走 `from_stored` 并交出读盘结果。
     /// 依据：`data/lan_code.txt` 里那枚码只有在 `runtime::start` 那一趟读得到，生产若还能
     ///   用「不带码」的构造点起服务，「记住自定义码」就会在这条路上静默失效——把它做成
     ///   仅测试可见的构造点是结构约束，比注释提醒可靠。
     #[cfg(test)]
     pub fn new(opts: AuthLimits, clock: Arc<dyn Clock>) -> Self {
-        Self::from_stored(opts, clock, Stored::Random)
+        let code = new_access_code().unwrap_or_default();
+        Self::from_stored(opts, clock, Stored::Custom(code))
     }
 
     #[allow(dead_code)]
@@ -321,11 +323,11 @@ impl AuthManager {
     }
 
     /// 当前访问码。✓ 只由本机命令调用（设置页展示/复制）。
-    /// ⚠ 空串 = 「本代没有可展示的码」的两档同形：随机源不可用、无码档。调用方必须按空串走
-    ///   失败/无码分支，✗ 不得把空串当合法码上屏（前一档任何输入都配不上它，界面却会显示成
-    ///   「码是空的」；后一档根本没有码可展示）。
-    /// 位置：档位与空串的区分口径在 `commands.rs::get_lan_control_access_code`（读档位现算自文件），
-    ///   ✗ 不得在此再造一枚布尔返回值。
+    /// ⚠ 空串 = 「本代没有可展示的码」的两种来路同形：无码档、`from_stored` 兜底腿遇上随机源
+    ///   不可用。调用方必须按空串走无码分支，✗ 不得把空串当合法码上屏（前一档根本没有码要展示；
+    ///   后一档任何输入都配不上它，界面却会显示成「码是空的」）。
+    /// 位置：空串就是「不需要访问码」的对外读数（判据见 `code_store` 文件头），命令层回落读盘
+    ///   交出的空串与它同形；✗ 不得在此再造一枚布尔返回值（同一事实两处口径必改一半）。
     pub fn access_code(&self) -> String {
         self.access_code.clone().unwrap_or_default()
     }
@@ -352,38 +354,35 @@ impl AuthManager {
         self.access_code = None;
     }
 
-    /// 装入指定访问码（`None` = 现取随机）并**撤销全部会话**，同时退出无码档。
+    /// 装入指定访问码（**调用方已落盘的那一枚**）并撤销全部会话，同时退出无码档。
     /// ✓ 换码与撤会话必须在同一个动作里做完：只换码不撤会话，旧 token 仍能继续控制本机，
     ///   「换访问码」这个用户意图就成了假承诺（用户换码的原因恰恰是怀疑码已泄露）。
     /// ✓ 从无码档回到要码档同样落在本函数：那一档的旧会话是「没有口令」时拿到的，口令一装上去，
     ///   不撤销就等于把新门禁绕过去（判据同「换码必撤会话」）。
     /// ✓ 失败预算**不随之清零**：换的是口令，与「谁在爆破」无关，清账等于给攻击者
     ///   一条借用户之手重置锁定的通道。
-    /// ✓ `None` 档取不到随机码时，既有码、无码档标记与既有会话一律不动并回 `None`（依据同
-    ///   `access_code` 的空串信号：先赋值后判失败会留下「码变空 + 全员被踢」，
-    ///   重启前无人能再登录）。
-    /// 位置：「换码必撤会话」的唯一实现点；`Some` 档不判合法性——校验只有两处口径
-    ///   （命令层入参、`from_stored` 的读盘兜底），✗ 不得在本函数抄第三份。
-    pub fn set_access_code(&mut self, next: Option<String>) -> Option<String> {
-        let code = match next {
-            Some(code) => code,
-            None => new_access_code()?,
-        };
+    /// ✗ 入参不得是「缺席 = 现取随机」那一形：内存侧自行发码就绕过了「文件先落、内存后改」的顺序，
+    ///   重启后门禁与界面各说一套。随机码一律由命令层 `auth::new_access_code()` 取到、落盘成功后
+    ///   再交进来（顺序判据在 `commands.rs::reset_lan_control_access_code` 头上）。
+    /// 位置：「换码必撤会话」的唯一实现点；本函数不判合法性——校验只有两处口径
+    ///   （命令层入参、`code_store::load_at` 的读盘折档），✗ 不得在本函数抄第三份。
+    pub fn set_access_code(&mut self, next: String) {
         self.open = false;
-        self.access_code = Some(code.clone());
+        self.access_code = Some(next);
         self.revoke_all();
-        Some(code)
     }
 
-    /// 换发随机访问码 = `set_access_code(None)` 的薄壳（契约不变：失败回空串 `String`）。
-    /// ✓ 只给测试用：生产侧换码一律走 `Supervisor::set_access_code`，随机档由命令层显式
-    ///   `auth::new_access_code()` 拿到码、落盘成功后再交 `Some`（顺序判据在
-    ///   `commands.rs::reset_lan_control_access_code` 头上）。
-    /// 依据：命令层改造后本方法只剩测试引用，`#[cfg(test)]` 让「生产不得忽略落盘直接换码」
-    ///   由编译期挡住，而不是靠 dead-code lint 的事后提醒。
+    /// 换发随机访问码 = 现取一枚再交 `set_access_code`（契约不变：取不到回空串 `String`）。
+    /// ✓ 只给测试用：生产侧的发码与落盘都在命令层，本方法没有能调它的生产点。
+    /// 依据：`#[cfg(test)]` 让「生产不得绕过落盘直接换码」由编译期挡住，而不是靠 dead-code lint
+    ///   的事后提醒。
     #[cfg(test)]
     pub fn rotate_access_code(&mut self) -> String {
-        self.set_access_code(None).unwrap_or_default()
+        let Some(code) = new_access_code() else {
+            return String::new();
+        };
+        self.set_access_code(code.clone());
+        code
     }
 
     /// 口令校验 + 建会话。
@@ -685,14 +684,14 @@ mod tests {
         );
     }
 
-    /// 判据：`from_stored` 拿到合法存储码 ⇒ 原样装上；拿到非法码或随机档 ⇒ 回落 16 字符随机码，
-    ///   两档都必须「装配完成即有码可用」；无码档既不要码也不装码。
+    /// 判据：`from_stored` 拿到合法存储码 ⇒ 原样装上；拿到非法码 ⇒ 现取一枚 16 字符码顶上，
+    ///   两档都要「装配完成即有码可用」；无码档既不要码也不装码。
     /// ✓ 断言一律 `assert!` + 静态文案：`assert_eq` 失败会把两侧打进 panic 输出，
     ///   两侧里就可能有访问码 ⇒ 码不得进测试日志（口径同 `runtime.rs` 的访问码用例）。
     /// 可证伪：摘掉 `from_stored` 的合法性过滤 ⇒ 非法码那一档转红（装上一枚谁都配不上的码）；
-    ///   把回落腿写成 `None` ⇒ 后两档转红；无码档改成「照样 mint 一枚码」⇒ 最后两条转红。
+    ///   把顶上腿写成 `None` ⇒ 第二条转红；无码档改成「照样 mint 一枚码」⇒ 最后两条转红。
     #[test]
-    fn from_stored_maps_the_three_disk_shapes_to_three_gates() {
+    fn from_stored_maps_the_two_disk_shapes_to_two_gates() {
         let now = clock_at(0);
         let limits = AuthLimits::test_default();
         let stored = AuthManager::from_stored(limits, now.clone(), Stored::Custom("Ab3_-9".into()));
@@ -705,14 +704,11 @@ mod tests {
         );
         assert!(
             dirty.access_code().len() == 16,
-            "忽略非法码后仍要有可用的随机码，不留无码窗口"
+            "忽略非法码后仍要有可用的码，不留无码窗口"
         );
         assert!(
-            AuthManager::from_stored(limits, now.clone(), Stored::Random)
-                .access_code()
-                .len()
-                == 16,
-            "随机档 = 立刻发一枚 16 字符码"
+            dirty.code_required(),
+            "非法码顶上后仍是要码档，✗ 不得把兜底腿折成无码"
         );
         let open = AuthManager::from_stored(limits, now, Stored::Open);
         assert!(!open.code_required(), "无码档不要码");
@@ -764,8 +760,8 @@ mod tests {
             a.verify(&s.token, &s.csrf, true).is_some(),
             "放宽门禁不撤销既有授权"
         );
-        let back = a.set_access_code(Some("zzzzzz".into()));
-        assert!(back.as_deref() == Some("zzzzzz"));
+        a.set_access_code("zzzzzz".to_string());
+        assert!(a.access_code() == "zzzzzz", "装回的口令必须立即生效");
         assert!(a.code_required(), "装回口令必须退回要码档");
         assert!(
             a.verify(&s.token, &s.csrf, true).is_none(),
@@ -773,8 +769,8 @@ mod tests {
         );
     }
 
-    /// 判据：`set_access_code(Some)` 装入指定码并撤销全部既有会话；`None` 档现取随机，
-    ///   返回值就是生效码。
+    /// 判据：`set_access_code` 装入指定码、立刻生效、撤销全部既有会话，且不返回码
+    ///   （返回值形态就是「只接受真码」的结构约束，判据见该函数）。
     /// 可证伪：删掉本函数里的 `revoke_all()` ⇒ 既有会话那条转红（旧 token 换码后仍能控制本机）。
     #[test]
     fn set_access_code_installs_the_code_and_revokes_sessions() {
@@ -782,11 +778,7 @@ mod tests {
         let mut a = auth_at(now);
         let old = a.access_code();
         let s = a.try_login("192.0.2.9:1", &old).unwrap();
-        let got = a.set_access_code(Some("custom-1".to_string()));
-        assert!(
-            got.as_deref() == Some("custom-1"),
-            "返回值必须是本次生效的码"
-        );
+        a.set_access_code("custom-1".to_string());
         assert!(a.access_code() == "custom-1", "指定码必须立即生效");
         assert!(
             a.verify(&s.token, &s.csrf, true).is_none(),
@@ -796,9 +788,6 @@ mod tests {
             a.try_login("192.0.2.9:1", "custom-1").is_ok(),
             "新码必须立即可登录"
         );
-        let random = a.set_access_code(None).expect("随机档必须发得出码");
-        assert!(random.len() == 16, "随机档仍是 16 字符");
-        assert!(a.access_code() == random, "返回的码就是生效的那一枚");
     }
 
     /// 判据：访问码是 16 字符 URL-safe 且相邻实例不同（随机源真的在动）。

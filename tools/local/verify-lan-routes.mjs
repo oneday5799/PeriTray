@@ -494,6 +494,11 @@ async function runLive() {
   }
   let srvPort = initialPort;
   const gated = CHECKS.map((c) => c.id);
+  // ✓ 判据：脚本用的那枚码必须过 `code_store::is_valid_code`（6-16 位 `[A-Za-z0-9_-]`），
+  //   ✗ 不得放宽成任意串——命令层按同一档拒收，前置腿会直接把整批判成红。
+  const SCRIPT_CODE = "verify-lan-0";
+  // 档位恢复要写回的原读数：`null` = 前置腿没读到（那一档不做恢复，✗ 不得凭空写空串冒充「无码档」）。
+  let originalCode = null;
   // ✓ 判据：恢复只有一支实现（`restoreOriginal`），finally 与信号腿共用——两处各写一份迟早改一半。
   const restoreOriginal = async () =>
     cdpInvoke("set_lan_control_options", {
@@ -503,6 +508,19 @@ async function runLive() {
         interface_id: original.interface_id ?? "",
       },
     });
+  // ✓ 判据：档位恢复同样只有一支实现（`restoreCode`），finally 与信号腿共用；前置腿没读到过
+  //   （`originalCode === null`）时它无事可做——✗ 不得把读失败折成写空串，那会悄悄撤掉用户的记住档。
+  // 依据：两档口径下「原那枚串」就是原档位（空串 = 无码档，与文件缺席同档），写命令在未起服时
+  //   同样落盘，故停服后的恢复腿仍然有效。
+  const restoreCode = async () => {
+    if (originalCode === null) return;
+    try {
+      await cdpInvoke("set_lan_control_access_code", { code: originalCode });
+      console.log(`已恢复访问码档位：${originalCode === "" ? "不需要访问码" : "记住档"}`);
+    } catch (e) {
+      console.error(`恢复访问码档位失败（需人工核对设置页）：${String(e && e.message ? e.message : e).split("\n")[0]}`);
+    }
+  };
   // ✓ 判据：收到 SIGINT / SIGTERM 必须先尽力恢复再退出——`set_lan_control_options` 经
   //   `commit_intent` 落盘，脚本留下的是用户的配置文件而不是运行时态。
   // 依据：恢复腿带 1500ms 上限，第二次信号直接强退 ⇒ 恢复腿挂死时用户仍能脱身（131）。
@@ -513,10 +531,12 @@ async function runLive() {
       signalled = true;
       console.error(`收到 ${sig}：尽力恢复原配置后退出（被强杀仍可能留残留，需人工核对设置页）`);
       Promise.race([
-        restoreOriginal().catch((e) => {
-          console.error(`恢复腿出错（需人工核对设置页）：${String(e && e.message ? e.message : e).split("\n")[0]}`);
-          return null;
-        }),
+        restoreOriginal()
+          .catch((e) => {
+            console.error(`恢复腿出错（需人工核对设置页）：${String(e && e.message ? e.message : e).split("\n")[0]}`);
+            return null;
+          })
+          .then(restoreCode),
         new Promise((r) => setTimeout(r, 1500)),
       ]).finally(() => process.exit(130));
     });
@@ -545,6 +565,19 @@ async function runLive() {
       return report(findings);
     }
     const origin = `http://${host}:${srvPort}`;
+
+    // ✓ 判据：开跑前把档位钉成「要码」——R4 / R5 的「错误码必须被拒」在无码档下恒不成立
+    //   （那一档放行任何输入，两档口径见 `code_store.rs` 文件头），不钉档位就是拿环境态冒充被测代码。
+    // 依据：档位的对外读数就是 `get_lan_control_access_code` 那枚串，收尾腿把它原样写回即复原两档
+    //   （空串 = 无码档，与文件缺席同档）；写命令在未起服时同样落盘，故恢复腿在停服后仍有效。
+    try {
+      originalCode = (await cdpInvoke("get_lan_control_access_code")) || "";
+      await cdpInvoke("set_lan_control_access_code", { code: SCRIPT_CODE });
+    } catch (e) {
+      console.error(`档位前置失败：${String(e.message).split("\n")[0]}`);
+      failAll(gated, "访问码档位未能钉成要码档");
+      return report(findings);
+    }
 
     note("R1", ...apply("R1", OBS.redirect(await request(host, srvPort, { path: POPUP_PATH }))));
     note("R2", ...apply("R2", OBS.status(await request(host, srvPort, { path: "/settings.html" }))));
@@ -685,6 +718,7 @@ async function runLive() {
     } catch (e) {
       console.error(`恢复开关失败（需人工核对设置页）：${String(e.message).split("\n")[0]}`);
     }
+    await restoreCode();
   }
   return report(findings);
 }

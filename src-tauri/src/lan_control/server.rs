@@ -1853,7 +1853,7 @@ mod tests {
         assert!(v["locale"].is_string());
         // ✓ 档位字段恒在且默认档为「要码」：登录页的 fail-closed 默认与它同源，
         //   ✗ 不得把它做成 `skip_serializing_if`（缺席 = 让远端页面自己猜档位）。
-        assert_eq!(v["code_required"], true, "随机档必须明说要码");
+        assert_eq!(v["code_required"], true, "有码档必须明说要码");
         for forbidden in [
             "csrf_token",
             "capabilities",

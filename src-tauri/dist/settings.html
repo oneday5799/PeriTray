@@ -224,13 +224,9 @@
             <div class="lan-row-left">
               <span class="card-item-name" data-i18n="settings.lan.access-code">访问码</span>
               <!-- 说明走「标题下方描述行」（与端口那条同形）：一句话规则要一眼读到，✗ 不藏进 tooltip。
-                   「回到每次随机」是「清空 = 不需要访问码」改义后唯一的回档入口，由
-                   `lanRenderAccess` 按记住档位切 hidden（从未记住过码时它无意义） -->
-              <span class="lan-note">
-                <span data-i18n="settings.lan.access-code.remember">自定义后离开输入框即保存；留空则不需要访问码</span>
-                <a href="#" class="setting-link lan-note-link" id="btn-lan-random-mode" hidden
-                   data-i18n="settings.lan.access-code.random-link">回到每次随机</a>
-              </span>
+                   两档口径下「留空 = 不需要访问码」就是唯一的回档出口，✗ 不得再加一枚「撤掉记住」的
+                   入口——它与留空是同一件事的两种说法 -->
+              <span class="lan-note" data-i18n="settings.lan.access-code.remember">自定义后离开输入框即保存；留空则不需要访问码</span>
             </div>
             <span class="card-item-controls">
               <span class="lan-code-box">
