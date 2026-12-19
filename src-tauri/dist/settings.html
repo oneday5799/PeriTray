@@ -142,7 +142,10 @@
       <!-- 局域网控制：折叠卡，明细区的显隐由 settings-lan.js 单点驱动 -->
       <div class="card expandable" id="lan-card">
         <div class="card-left">
-          <span class="card-title" data-i18n="settings.lan.title">局域网控制</span>
+          <div class="card-title"><span data-i18n="settings.lan.title">局域网控制</span>
+            <!-- 安全与防火墙两条提示收进 tooltip（形态照「低电量通知」），明细区只剩可操作的行 -->
+            <span class="tooltip-trigger" data-i18n-tip="settings.lan.security.tip" data-tip="页面走 HTTP 明文，仅适合可信局域网，请勿转发到公网。若其他设备打不开页面，请在 Windows 防火墙为 PeriTray 放行专用网络入站。">?</span>
+          </div>
           <div class="card-desc" data-i18n="settings.lan.desc">开启后，同一局域网内的设备可访问本机的控制页面</div>
         </div>
         <div class="card-actions">
@@ -169,15 +172,20 @@
           <div class="card-item card-item--stack" id="lan-access-row">
             <span class="card-item-name" data-i18n="settings.lan.access-code">访问码</span>
             <span class="card-item-controls">
-              <input type="password" id="lan-access-code" class="dialog-input lan-field-code"
-                     maxlength="16" autocomplete="new-password" spellcheck="false"
-                     data-i18n-placeholder="settings.lan.access-code.placeholder">
-              <button class="dialog-btn" id="btn-lan-access-toggle" data-i18n="settings.lan.access-code.show">显示</button>
+              <span class="lan-code-box">
+                <input type="password" id="lan-access-code" class="dialog-input lan-field-code"
+                       maxlength="16" autocomplete="new-password" spellcheck="false"
+                       data-i18n-placeholder="settings.lan.access-code.placeholder">
+                <button type="button" class="lan-eye-btn" id="btn-lan-eye" aria-pressed="false"
+                        aria-label="显示或隐藏访问码" data-i18n-aria-label="settings.lan.access-code.eye">
+                  <svg class="lan-eye-open" width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M1.4 8C3.1 5.1 5.5 3.8 8 3.8s4.9 1.3 6.6 4.2C12.9 10.9 10.5 12.2 8 12.2S3.1 10.9 1.4 8Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><circle cx="8" cy="8" r="2.1" fill="currentColor"/></svg>
+                  <svg class="lan-eye-off" width="15" height="15" viewBox="0 0 16 16" fill="none" hidden><path d="M1.4 8C3.1 5.1 5.5 3.8 8 3.8s4.9 1.3 6.6 4.2C12.9 10.9 10.5 12.2 8 12.2S3.1 10.9 1.4 8Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><path d="M2.6 13.4 13.4 2.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
+                </button>
+              </span>
               <button class="dialog-btn" id="btn-lan-copy-code" data-i18n="common.copy">复制</button>
-              <button class="dialog-btn" id="btn-lan-access-save" data-i18n="settings.lan.access-code.save">保存</button>
-              <button class="dialog-btn" id="btn-lan-reset-code" data-i18n="settings.lan.access-code.reset">重置访问码</button>
+              <button class="dialog-btn" id="btn-lan-reset-code" data-i18n="settings.lan.access-code.reset">随机</button>
             </span>
-            <span class="lan-note" data-i18n="settings.lan.access-code.remember">自定义后重启仍然有效；清空并保存则每次启动随机新码</span>
+            <span class="lan-note" data-i18n="settings.lan.access-code.remember">自定义后离开输入框即保存；清空则每次启动随机新码</span>
           </div>
           <div class="lan-run" id="lan-run" hidden>
             <div class="card-item" id="lan-address-row">
@@ -218,8 +226,6 @@
                 </div>
               </div>
             </div>
-            <div class="lan-note" data-i18n="settings.lan.security.http">页面走 HTTP 明文，仅适合可信局域网，请勿转发到公网</div>
-            <div class="lan-note" id="lan-firewall-hint" data-i18n="settings.lan.firewall.hint">若其他设备打不开页面，请在 Windows 防火墙为 PeriTray 放行专用网络入站</div>
           </div>
         </div>
       </div>

@@ -13,7 +13,7 @@ let lanStatus = null;
 /// ✗ 不得落 localStorage / 日志 / 事件载荷 / `title` / `data-*` / `aria-*`；远端页面与
 ///   `config-changed` 快照永远拿不到它。
 /// 依据：`commands.rs` 每次保存配置都 `emit("config-changed", 整份 Config)`，口令进配置即进载荷；
-///   落盘只有一条腿 = 后端 `data/lan_code.txt`，且只在用户显式点「保存」时写（记住码是需求本体）。
+///   落盘只有一条腿 = 后端 `data/lan_code.txt`，且只在用户改过框内值并让它失焦时写（记住码是需求本体）。
 /// 位置：输入框在 `settings.html` 的 `#lan-access-row`，框内值只经 `lanWriteCodeField` 写、
 ///   呈现只经 `lanRenderAccess` 落，写命令只有 `lanCommitAccessCode` 一条腿。
 let lanAccessCode = "";
@@ -22,9 +22,12 @@ let lanAccessShown = false;
 //   赋值点是 `lanOnCodeInput`（置位）、`lanWriteCodeField` 与 `lanRenderAccess`（归假），
 //   ✗ 调用点不得再各自判「框脏不脏」。
 let lanCodeDraft = false;
-// 提交在途标记：判据与唯一改点在 `lanCommitAccessCode`，读取端只有 `lanRenderAccess` 的
-//   `disabled` 式子——✗ 不得再引第二处「按钮忙」状态位。
+// 提交在途标记：判据与唯一改点在 `lanCommitAccessCode`；本行不再有按钮可转灰（失焦即保存），
+//   ✗ 不得再引第二处「按钮忙」状态位。
 let lanCodeBusy = false;
+// 在途那一次提交的 promise：赋值点只有 `initLanTab` 的 blur 腿。读取端（眼睛 / 复制 / 随机）
+//   一律先 `await lanSettleCode()` 再碰模型——✗ 不得拿点下按钮那一刻的内存值当生效码。
+let lanCodeFlight = null;
 let lanComboBound = false;
 
 // ── 折叠骨架 ────────────────────────────────────────────
@@ -147,59 +150,54 @@ function applyLanStatus(s) {
 
 /// 判据：写 `#lan-access-code` 的框内值只有本函数一条腿——模型一改（取到码 / 提交成功归一 /
 ///   非法与失败的回滚 / 重置出新码）就必须落框；✗ 调用点不得各自再写一份 `input.value =`。
-/// 依据：Enter 腿提交时焦点仍在框里，渲染腿按「编辑中不回写」跳过，回滚与归一得由写腿自己兜。
+/// 依据：提交是异步腿，成功 / 归一 / 回滚落到写框时用户可能已点回框里续敲，渲染腿按「编辑中不回写」
+///   会跳过，回滚与归一得由写腿自己兜。
 /// ✓ 本函数落框即结束草稿态（`lanCodeDraft` 归假）：框里此刻与模型同源，✗ 不得留一个
 ///   「模型已改、框还自认是草稿」的中间态——那会让下一次渲染永远跳过回写。
-/// 位置：读取端只有 `lanCommitAccessCode` 的入参与 `lanRenderAccess` 的 disabled 判据，
-///   两者同值的式子都走 `lanCodeSameAsModel`。
+/// 位置：「框内与内存同值」这条式子只有 `lanCodeSameAsModel` 一处，草稿位与提交前的同值早退都取它。
 function lanWriteCodeField(value) {
   const input = lanEl("lan-access-code");
   if (input) input.value = value;
   lanCodeDraft = false;
 }
 
-/// 判据：「框内值与内存里的码同值」这条式子只有本函数一处——草稿位、`保存` 的可用性、
-///   提交前的同值早退都取它；✗ 不得再抄第二份 trim 比较（两份必然随改动作漂移）。
+/// 判据：「框内值与内存里的码同值」这条式子只有本函数一处——草稿位与提交前的同值早退都取它；
+///   ✗ 不得再抄第二份 trim 比较（两份必然随改动作漂移）。
 /// 依据：比较用 trim 后的值，与 `lanCommitAccessCode` 真正送审的值同档——「有没有未提交改动」
 ///   必须用提交端的口径，否则「框里只有空格」会被算成草稿而挡住回写。
 function lanCodeSameAsModel(input) {
   return ((input && input.value) || "").trim() === lanAccessCode;
 }
 
-/// 判据：访问码进 DOM 只有 `lanRenderAccess` 一处——框内值、`.type`、三枚按钮的文案与
-///   `disabled` 都在那里落；✗ 调用点不得再各自改这些节点。
+/// 判据：访问码进 DOM 只有 `lanRenderAccess` 一处——框内值、`.type`、眼睛两枚图标的 `hidden`
+///   与 `aria-pressed`、复制按钮的 `disabled` 都在那里落；✗ 调用点不得再各自改这些节点。
 /// ✗ 属性初值不得带明文：`aria-label` / `title` / `data-*` 会随截图与辅助技术一起泄露。
 function lanRenderAccess() {
   const input = lanEl("lan-access-code");
   // ✓ 编辑保护两条腿缺一不可：焦点还在框里、或框里装着未提交草稿时绝不回写。
-  //   依据：点相邻按钮会把焦点从框里移走，只判 `activeElement` 时「点显示 / 复制」这一腿
-  //   正好在焦点已离开之后回写，用户刚敲的字符被模型顶掉；草稿标记把这条腿也堵住。
-  //   草稿态下「复制」仍复制内存里的生效码（取码腿读模型，不读框）——框是编辑器，
-  //   「保存」亮着 = 框里的还没生效，这是同一口径的两面。
+  //   依据：点「复制 / 随机」会把焦点从框里移走（那也正是失焦提交的那一下），只判
+  //   `activeElement` 时这一腿正好在焦点已离开之后回写，用户刚敲的字符被模型顶掉；草稿位堵住它。
   // ✓ 跳过回写时若框内其实已与内存同值，草稿位必须归假：否则它会悬真到下一次写腿为止，
   //   把「有未保存改动」这件事一直谎报给后面的渲染（真实入口：用户先手输了已记住的那枚码，
-  //   再点「显示」让取码腿把内存填成同一个值）。
+  //   再点眼睛让取码腿把内存填成同一个值）。
   // ✓ 框里无草稿时始终是「当前生效 / 记住的码」，显隐只切 `.type`——✗ 不得在隐藏态清空框：
-  //   空框与「用户想清除记忆」同形，会把「保存」变成一次误触即失效的清除。
+  //   空框与「用户想清除记忆」同形，会让下一次失焦白撤一次全部会话。
   if (input && document.activeElement !== input && !lanCodeDraft) lanWriteCodeField(lanAccessCode);
   else if (input && lanCodeSameAsModel(input)) lanCodeDraft = false;
   if (input) input.type = lanAccessShown ? "text" : "password";
-  const toggle = lanEl("btn-lan-access-toggle");
-  if (toggle) {
-    toggle.textContent = lanAccessShown
-      ? t("settings.lan.access-code.hide")
-      : t("settings.lan.access-code.show");
+  const eye = lanEl("btn-lan-eye");
+  if (eye) {
+    // ✓ 图标态、`aria-pressed` 与 `.type` 同读一个 `lanAccessShown`：✗ 不得只换图标——
+    //   辅助技术读到的展开态会和屏幕上的反着。
+    eye.setAttribute("aria-pressed", lanAccessShown ? "true" : "false");
+    const open = eye.querySelector(".lan-eye-open");
+    const off = eye.querySelector(".lan-eye-off");
+    if (open) open.hidden = lanAccessShown;
+    if (off) off.hidden = !lanAccessShown;
   }
   const copy = lanEl("btn-lan-copy-code");
+  // ✓ 同值不发命令这条式子在提交腿（`lanCommitAccessCode` 头上）；此处只有「无码可复制」的档。
   if (copy) copy.disabled = lanAccessShown && lanAccessCode === "";
-  const save = lanEl("btn-lan-access-save");
-  if (save) {
-    // ✓ 同值不发命令：每次换码都撤销全部会话（判据见 `runtime.rs::Supervisor::set_access_code`），
-    //   重发同一枚码等于白撤一次登录。空框且内存也为空 = 确实没有码可清，同属「同值」这一档。
-    // ✓ 在途一律转灰：双击与双 Enter 会在上一条命令返回前各自过同值早退（那时内存还没改），
-    //   结果是连发两枚换码命令、白撤两次会话（口径同本页「重试」腿的 `retry.disabled`）。
-    save.disabled = lanCodeBusy || lanCodeSameAsModel(input);
-  }
 }
 
 /// 判据：框内值一变就走本函数重算草稿位（式子取 `lanCodeSameAsModel`）并重刷 DOM；
@@ -212,10 +210,20 @@ function lanOnCodeInput() {
   lanRenderAccess();
 }
 
+/// 判据：失焦即保存 ⇒ 「眼睛 / 复制 / 随机」按下时可能正有一条换码命令在途，读取端一律先过
+///   本函数再碰模型；✗ 不得拿点下按钮那一刻的内存值当生效码——那条命令一落，它就作废了，
+///   复制到手的是一枚已经登不上去的码。
+/// 依据：`lanCodeFlight` 只有一个赋值点（`initLanTab` 的 blur 腿），已落定的 promise 再 await
+///   只是一次微任务，✗ 不需要「谁来清空它」。
+/// 位置：`lanCodeFlight` 的读取端只有本函数，✗ 各条腿不得自己 await 那个变量（两处判空必漂移）。
+async function lanSettleCode() {
+  if (lanCodeFlight) await lanCodeFlight;
+}
+
 /// 判据：拉码只在「内存为空」时发一次，取到就填进内存并重刷 DOM。
 /// 依据：`get_lan_control_access_code` 无生效码时才回落读 `data/lan_code.txt`，未起服也回记住的码
 ///   ⇒ 内存为空只说明「还没取过」，不能当成「没有码」；后端回空串才是真的没有码。
-/// 位置：显示 / 复制 / 清除成功腿共用的唯一取码点（保存的非空腿不取码，它自带送审值），
+/// 位置：眼睛 / 复制 / 清除成功腿共用的唯一取码点（提交的非空腿不取码，它自带送审值），
 ///   ✗ 各写一份 invoke 会重复读盘。
 async function lanFetchAccessCode() {
   if (lanAccessCode !== "") return;
@@ -225,7 +233,7 @@ async function lanFetchAccessCode() {
     showToast(lanErrDetail(e), null, true);
     return;
   }
-  // 落框由 `lanRenderAccess` 那一条写腿做（取码只在点显示 / 复制时发生，焦点已离开输入框）。
+  // 落框由 `lanRenderAccess` 那一条写腿做（取码只在点眼睛 / 复制时发生，那两腿都不在输入态）。
   lanRenderAccess();
 }
 
@@ -235,19 +243,21 @@ async function lanFetchAccessCode() {
 ///   `lanAccessCode`（写值走 `lanWriteCodeField`、重刷口径同 `lanCommitPort`），
 ///   ✗ 不得把失败后的输入留在框里冒充已生效。
 /// ✓ 清空 = 空串入参，是「回到每次启动随机」的唯一出口；✗ 不得为清空另发第二枚命令、另加二次确认。
-/// ✓ 在途不得重入：闸落在本函数头上（`lanCodeBusy`），✗ 不得只靠按钮 `disabled` 挡——
-///   Enter 腿绕得开 `disabled`，而双击 / 双 Enter 都会在上一条命令返回前通过同值早退（那时内存
-///   还没改），结果是连发两枚换码命令、每枚都撤一次全部会话。
-/// 位置：本函数是访问码唯一的写腿（保存按钮与 Enter 都走它），状态字段仍由
-///   `lanQueueWrite` 那一条链负责，两腿不共用命令。
+/// ✓ 在途不得重入：闸落在本函数头上（`lanCodeBusy`），✗ 不得只靠「框与内存同值」挡——
+///   命令在途时内存还是旧码，同值早退对它一律不成立：重新点框再失焦（或连按两次 Enter）会在
+///   上一条返回前再发一枚换码命令，每枚都撤一次全部会话。
+/// 位置：本函数是访问码唯一的写腿，入口只有 `initLanTab` 的 blur 一条（Enter 先 blur ⇒ 复用同
+///   一条腿，口径同 `#lan-port`），状态字段仍由 `lanQueueWrite` 那一条链负责，两腿不共用命令。
 async function lanCommitAccessCode(input) {
-  // ✓ 同值直接不发命令（式子取 `lanCodeSameAsModel`，与 `lanRenderAccess` 的 `disabled` 同源）。
+  // ✓ 同值直接不发命令：每次换码都撤销全部会话（判据见 `runtime.rs::Supervisor::set_access_code`），
+  //   重发同一枚码等于白撤一次登录；式子取 `lanCodeSameAsModel`。空框且内存也为空 = 确实没有码可清，
+  //   同属「同值」这一档。
   if (lanCodeBusy || lanCodeSameAsModel(input)) return;
   const value = (input.value || "").trim();
   if (value !== "" && !/^[A-Za-z0-9_-]{6,16}$/.test(value)) {
     lanWriteCodeField(lanAccessCode);
-    // ✓ 回滚后必须重刷：不然「保存」停在上一次的可用性上，点了只会走同值早退，
-    //   按钮亮着却不发命令 = 界面与状态不一致。
+    // ✓ 回滚后必须整份重刷：写框之外还要重算 `.type` / 眼睛态 / 复制可用性，✗ 不得只改框
+    //   就返回——那会让界面停在「非法值还在、态位却是上一次的」这种与状态不一致的样子。
     lanRenderAccess();
     showToast(t("settings.lan.access-code.invalid"), null, true);
     return;
@@ -260,18 +270,19 @@ async function lanCommitAccessCode(input) {
   try {
     const applied = await invoke("set_lan_control_access_code", { code: value });
     lanAccessCode = typeof applied === "string" ? applied : value;
-    lanAccessShown = true;
+    // ✗ 成功腿不得顺手把 `lanAccessShown` 翻成真：失焦即保存 ⇒ 提交常常只是「点了一下别处」，
+    //   替用户把码摊成明文会跟着截图与旁人一起可见。要看码只有眼睛那一条腿。
     // ✓ 异步返回后的每一次写框都要先核草稿（成功腿 / 清除腿 / 失败回滚三条同一条式子）：
-    //   命令在途时用户可能已经重新点框续敲，无脑写框就是第二次「点相邻按钮吞掉刚敲的字符」。
+    //   命令在途时用户可能已经点回框里续敲，无脑写框就是「点相邻按钮吞掉刚敲的字符」的失焦版。
     if (!lanCodeDraft) lanWriteCodeField(lanAccessCode);
     lanRenderAccess();
     showToast(value === "" ? t("settings.lan.access-code.randomized")
       : t("settings.lan.access-code.saved"), null, false, 6000);
     // ✓ 清除成功腿补一次取码：随机档下**本次运行**的生效码是后端刚新发的那一枚，框留空等于
-    //   把现在能用的码藏起来（要再点两次显隐才拿得到，而远端正需要它）。
+    //   把现在能用的码藏起来（要点一次眼睛才拿得到，而远端正需要它）。
     //   取码腿自带「内存非空即不发」早退，随机源失败档（后端回空串）仍停在空框 ⇒ 不新增第三态。
-    // ✓ 取到码必须自己落框：Enter 腿提交后焦点仍在框里，渲染腿按编辑保护会跳过，
-    //   只填内存不写框会让「框空 / 内存有码」把「保存」算成可用，再点一次就成了白白换发一次码。
+    // ✓ 取到码必须自己落框：只填内存不写框会留下「框空 / 内存有码」，用户下一次失焦就把
+    //   「空框」当成清除意图 ⇒ 白换发一次随机码并撤掉全部会话。
     //   落框前再核一次草稿：取码是异步腿，窗口里用户若重新点框续敲，新敲的字符不得被顶掉。
     if (value === "") {
       await lanFetchAccessCode();
@@ -471,22 +482,30 @@ function initLanTab() {
     });
   }
 
-  const accessToggle = lanEl("btn-lan-access-toggle");
-  if (accessToggle) accessToggle.addEventListener("click", lanToggleAccessCode);
+  const eye = lanEl("btn-lan-eye");
+  if (eye) {
+    // ✓ 眼睛的 `mousedown` 必须挡默认动作：它一抢走焦点就触发失焦提交，把「看一眼」变成「定稿」
+    //   （顺带撤掉全部会话）。挡下之后焦点留在框里，这一腿只切 `.type`。
+    eye.addEventListener("mousedown", (e) => e.preventDefault());
+    eye.addEventListener("click", lanToggleAccessCode);
+  }
   const copyCode = lanEl("btn-lan-copy-code");
   if (copyCode) copyCode.addEventListener("click", lanCopyAccessCode);
   const resetCode = lanEl("btn-lan-reset-code");
   if (resetCode) resetCode.addEventListener("click", lanResetAccessCode);
   const accessInput = lanEl("lan-access-code");
-  const saveCode = lanEl("btn-lan-access-save");
-  if (accessInput && saveCode) {
-    // ✓ 提交只有「点保存」与「Enter」两条腿，都汇进 `lanCommitAccessCode`；✗ 不绑 blur 提交——
-    //   点显示 / 复制同样会挤走焦点，焦点一离格就换码会把误触当成定稿（还会撤掉全部会话）。
-    saveCode.addEventListener("click", () => lanCommitAccessCode(accessInput));
-    accessInput.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") { e.preventDefault(); lanCommitAccessCode(accessInput); }
+  if (accessInput) {
+    // ✓ 提交只有「失焦」一条腿：Enter 先 `blur()` 复用同一条腿（口径同本页端口框 `#lan-port`），
+    //   ✗ 不得再留一条 Enter 直提的腿——两条提交腿必然改一半。
+    //   依据：误触定稿的代价由两条式子兜住——与内存同值不发命令（`lanCodeSameAsModel`）、
+    //   非法值本地挡下并回滚框；眼睛不抢焦点，所以「点相邻处」只剩真正离开输入框这一种。
+    accessInput.addEventListener("blur", () => {
+      lanCodeFlight = lanCommitAccessCode(accessInput);
     });
-    // 框里的值一变：先重算草稿标记，再重算保存按钮的可用性（口径同 `lanRenderAccess`）。
+    accessInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); accessInput.blur(); }
+    });
+    // 框里的值一变：重算草稿标记并重刷呈现（口径同 `lanRenderAccess`）。
     accessInput.addEventListener("input", lanOnCodeInput);
   }
   const copyAddress = lanEl("btn-lan-copy-address");
@@ -518,30 +537,36 @@ function lanCopyText(text) {
   );
 }
 
-/// 判据：点「隐藏」只切 `.type`、不发请求；点「显示」才确保取过一次码（唯一取码腿
+/// 判据：点眼睛只切 `.type`、不发请求；切到「显示」才确保取过一次码（唯一取码腿
 ///   `lanFetchAccessCode`）。取不到码（空串）就留空框，✗ 不得折成第三种状态、也不得为此新增错误码。
+/// ✓ 先 `lanSettleCode()`：焦点留在框里时这条腿不会撞上在途提交，但从 Enter / 别处失焦进来的
+///   那一下可能正有命令在飞，拿旧内存值判断「要不要取码」会白取一次。
 async function lanToggleAccessCode() {
+  await lanSettleCode();
   if (!lanAccessShown) await lanFetchAccessCode();
   lanAccessShown = !lanAccessShown;
   lanRenderAccess();
 }
 
+/// 判据：复制读的永远是内存里的生效码，✗ 不读框（框是编辑器，可能装着没定稿的草稿）。
 async function lanCopyAccessCode() {
+  await lanSettleCode();
   await lanFetchAccessCode();
   if (lanAccessCode !== "") lanCopyText(lanAccessCode);
 }
 
-/// 判据：重置成功后必须整份状态重刷——重置在同一动作内撤销全部会话
+/// 判据：随机成功后必须整份状态重刷——它在同一动作内撤销全部会话
 ///   （判据见 `runtime.rs` 的 `Supervisor::set_access_code`），只换界面上的码会让「已连接设备」停在旧数。
 /// 依据：命令层先落盘再交内存（顺序判据在 `commands.rs::reset_lan_control_access_code` 头上），
 ///   未起服时回 `busy`，失败腿只上屏文案、不动内存里的码。
 async function lanResetAccessCode() {
+  await lanSettleCode();
   try {
     const fresh = await invoke("reset_lan_control_access_code");
     lanAccessCode = typeof fresh === "string" ? fresh : "";
     lanAccessShown = lanAccessCode !== "";
-    // ✓ 重置是模型侧改码，框内的未保存编辑一并覆盖：新码已由后端落盘，留在框里的旧
-    //   草稿再保存会把刚生成的码盖掉。
+    // ✓ 本腿是模型侧改码，框内任何未提交编辑一律覆盖（与 F2 不是一条式子）：新码已由后端落盘，
+    //   留在框里的旧草稿再失焦一次就会把刚生成的码盖掉，而用户以为用的是随机码。
     lanWriteCodeField(lanAccessCode);
     lanRenderAccess();
     showToast(t("settings.lan.access-code.reset-done"), null, false, 6000);

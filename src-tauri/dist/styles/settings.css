@@ -819,12 +819,37 @@ html[data-theme="dark"] .win-infobar.win-infobar-error {
   flex: none;
 }
 
-/* ✓ 访问码框同上只改几何。依据：`maxlength="16"` 定住排印上界——16 个圆点在
-   `.dialog-input` 的 14px 下约 128px，加左右内边距 16px 后取整到 168px；明文态最长
-   16 字符同档。位置：宽度只在 `#lan-access-code` 上由本类给。 */
+/* ✓ 访问码框同上只改几何，外加右侧让位给内嵌的眼睛。依据：`maxlength="16"` 定住排印上界
+   ——16 个圆点在 `.dialog-input` 的 14px 下约 128px；共享类给左右内边距各 8px、边框各 1px，
+   眼睛占 `right: 3px` + 22px = 25px，故右内边距取 30px（留 5px 让笔画不贴脸）。
+   合计 8 + 128 + 30 + 2 = 168px ⇒ **宽度与加眼睛前同档**，让位全部从右内边距里出。
+   位置：宽度与让位只在本类；`#lan-access-code` 的 `.type` 与眼睛态由
+   `settings-lan.js::lanRenderAccess` 单点驱动。 */
 .lan-field-code {
   width: 168px;
   flex: none;
+  padding-right: 30px;
+}
+
+/* ✓ 框内按钮的定位只写几何：无边框 / 透明底 / 圆角 / 过渡 / 悬停底色全部复用 base.css 的
+   图标按钮共享基座（`.lan-eye-btn` 就列在 `.win-nav-icon-btn` 那一组里），✗ 不得在本段再写
+   第二份 chrome（口径同本段开头的禁令）。
+   位置：两枚 `<svg>` 的显隐由 `lanRenderAccess` 切 `hidden` 属性——本段**不声明** `display`，
+   不声明就直接吃 UA 的 `[hidden] { display: none }`，无需按上面的纪律同批补兜底规则。 */
+.lan-code-box {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.lan-eye-btn {
+  position: absolute;
+  top: 50%;
+  right: 3px;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
+  padding: 0;
 }
 
 .lan-note {
@@ -833,10 +858,10 @@ html[data-theme="dark"] .win-infobar.win-infobar-error {
   color: var(--text-tertiary, #888);
 }
 
-/* ✓ 本卡的字段行允许换行：`.card-item-controls` 是 `flex-shrink: 0` 的不换行行，
-   而访问码行有 168px 输入框加四枚 `.dialog-btn`（en 包最长一枚「Reset access code」）。
-   依据：按 `.dialog-btn` 的 `padding: 5px 11px 6px` + 14px 字号估料 ≈ 150px，四枚加
-   4×10px 间距加输入框 ≈ 590px，加字段名已接近窄窗内容列——`.card.expandable` 带
+/* ✓ 本卡的字段行允许换行：`.card-item-controls` 是 `flex-shrink: 0` 的不换行行，而访问码行
+   有 168px 输入框加两枚 `.dialog-btn`（en 包最长一枚「Randomize」）。
+   依据：按 `.dialog-btn` 的 `padding: 5px 11px 6px` + 14px 字号估料 ≈ 90px，两枚加 2×10px
+   间距加输入框 ≈ 370px，加字段名在窄窗里仍会顶到内容列——`.card.expandable` 带
    `overflow: hidden`，撑不下的控件不是换行而是被裁掉。
    位置：共享的 `.card-item-controls`(base.css:457) 不改，只在本卡的行内放开。 */
 #lan-items .card-item-controls {
