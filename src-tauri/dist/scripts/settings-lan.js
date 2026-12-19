@@ -32,9 +32,12 @@ let lanComboBound = false;
 
 // ── 折叠骨架 ────────────────────────────────────────────
 
-// ✓ 展开高度取固定 "999px"、✗ 不得取 "content"。依据：卡内行随状态事件增删（`#lan-run`
-//   三行与错误行进出），"content" 量的是切换瞬间的 scrollHeight，后来出现的行会被裁掉；
-//   本卡行数上界固定（状态 / 错误 / 访问码 / 运行块 ≤ 6 行）⇒ 999px 恒够用。
+// ✓ 展开高度取固定 "999px"、✗ 不得取 "content"。依据：卡内行随状态事件增删（`#lan-run` 与
+//   错误行进出），"content" 量的是切换瞬间的 scrollHeight，后来出现的行会被裁掉。
+//   999px 恒不裁的算法：本卡明细区最多 4 行，行高上界取「控件换行档」≈ 76px（`padding: 10px
+//   16px` + 两行 28px 控件），4 × 76 = 304px ⇒ 远小于 999px。
+//   ⚠ 固定值的代价是收起动画有死时间：`max-height` 从 999px 过渡回 0，只有末段约 300px 真有
+//   可见位移（过渡见 base.css:404）。
 const LAN_FOLD_HEIGHT = "999px";
 // 展开态的唯一记录点：首帧收起，之后由标题点击与开关成功腿改它。
 let lanExpanded = false;
@@ -122,17 +125,12 @@ function applyLanStatus(s) {
 
   const run = lanQuery(".lan-run");
   if (run) run.hidden = !running;
+
   // ✓ 内存里的码 = 运行时的生效码，或停止时已记住的码；两者都无 ⇒ 空串。
   // ✗ 不得在每次状态事件里无脑清空它——那会把用户刚输进框的、和服务关掉后仍然记住的码一起
   //   抹掉，「记住」就只剩命令层那一半；取数只有 `lanFetchAccessCode` 一条腿（未起服时后端
   //   同样回记住的码）。
   // 依据：`#lan-access-row` 在 `#lan-run` 之外，可见域与 phase 无关，停止态也要能把码改回去。
-
-  const address = typeof s.address === "string" ? s.address.trim() : "";
-  const addressText = lanEl("lan-address");
-  if (addressText) addressText.textContent = address === "" ? t("settings.lan.address.none") : address;
-  const copyAddress = lanEl("btn-lan-copy-address");
-  if (copyAddress) copyAddress.hidden = address === "";
 
   // 正在键入时不回写：状态事件会把用户刚敲的数字顶掉。
   const port = lanEl("lan-port");
@@ -143,7 +141,46 @@ function applyLanStatus(s) {
   const clients = lanEl("lan-clients");
   if (clients) clients.textContent = tf("settings.lan.clients", { count: Number(s.client_count) || 0 });
 
+  // ✓ 本函数尾部两条呈现腿各写自己那一行、且在本函数内各只出现一次：`applyLanStatus` 是这张卡
+  //   的唯一渲染入口（判据见函数头），✗ 不得在上面的分支里再补一次 `lanRenderAddress`——
+  //   同一份输入连算两遍结果相同，多一处调用点只是多一个「改一半」的地方。
   lanRenderAccess();
+  lanRenderAddress();
+}
+
+// ── 呈现：访问地址行 ────────────────────────────────────
+
+/// 判据：当前生效的 `ip:port` 只经本函数从模型取——标签、可用性、复制腿都读它；
+///   ✗ 不得各自再摸 `lanStatus.address`（各摸一份会把「界面显示的地址」和「到手的字符串」拆成两副）。
+/// 依据：`runtime.rs` 断言地址口径是 `ip:port`（不带 scheme）；停止态后端回空串。
+function lanLiveAddress() {
+  const raw = lanStatus && typeof lanStatus.address === "string" ? lanStatus.address : "";
+  return raw.trim();
+}
+
+/// 判据：地址行只有本函数一个写手（下拉按钮的 IP 标签 + 「自动」条目的文本 + 复制按钮可用性）；
+///   ✗ 静态标记里 `.win-combo-content` 不得挂 `data-i18n` —— 它是「生效 IP」的显示位，
+///   挂上键就会被下一次 `applyI18n()` 翻回模式名而谎报地址。
+/// ✓ 「自动」条目的文本必须与按钮标签同源（同一个 IP）：`bindComboBox` 在绑定、开合与回滚三处
+///   都会按「选中条目的文本」回写按钮，两处同源那次回写就只是抄同一个值；✗ 条目留「自动选择」
+///   时，一开下拉按钮就从 IP 翻回模式名，两个写手互相顶。模式身份交给条目上的 `.lan-auto-tag`。
+/// 位置：网卡条目（克隆体）的文本只在 `lanLoadInterfaces` 建条目时落，本函数不碰它们；
+///   语言切换由 `settings.js` 的 `locale-changed` 整页重载兜，JS 写的文本不会停在旧语言。
+function lanRenderAddress() {
+  const address = lanLiveAddress();
+  // 取最后一个冒号前的一段当 IP：`ip:port` 里只有那一个冒号是分隔符，且服务只绑 IPv4
+  //   （`network.rs` 只放行 `Ipv4Addr`），不存在 IPv6 里成串的冒号。
+  const sep = address.lastIndexOf(":");
+  const ip = sep > 0 ? address.slice(0, sep) : address;
+  const combo = lanEl("combo-lan-interface");
+  const label = combo ? combo.querySelector(".win-combo-content") : null;
+  if (label) label.textContent = ip === "" ? t("settings.lan.address.none") : ip;
+  const auto = combo ? combo.querySelector('.win-combo-item[data-value=""] .win-combo-item-content') : null;
+  if (auto && ip !== "") auto.textContent = ip;
+  // ✓ 「无地址可复制」用 `disabled` 表达，✗ 不用 `hidden`：按钮留在文档里才继续吃 `data-i18n`，
+  //   摘掉再装回来会让它的译文停在语言切换前那一刻（隐藏态还要另补一条 `[hidden]` 兜底规则）。
+  const copy = lanEl("btn-lan-copy-address");
+  if (copy) copy.disabled = address === "";
 }
 
 // ── 呈现与写入：访问码 ──────────────────────────────────
@@ -169,8 +206,11 @@ function lanCodeSameAsModel(input) {
   return ((input && input.value) || "").trim() === lanAccessCode;
 }
 
-/// 判据：访问码进 DOM 只有 `lanRenderAccess` 一处——框内值、`.type`、眼睛两枚图标的 `hidden`
-///   与 `aria-pressed`、复制按钮的 `disabled` 都在那里落；✗ 调用点不得再各自改这些节点。
+/// 判据：访问码进 DOM 只有 `lanRenderAccess` 一处——框内值、`.type`、眼睛按钮的 `aria-pressed`
+///   与复制按钮的 `disabled` 都在那里落；✗ 调用点不得再各自改这些节点。
+/// ✗ 眼睛两枚图标不得用 `hidden` 属性切：Chromium 的 UA `[hidden] { display: none }` 不吃 SVG
+///   元素（实测 `<svg hidden>` 仍是 `display: inline`），两枚会同时显示——显隐只由
+///   `aria-pressed` 驱动，样式见 `settings.css` 的 `.lan-eye-btn[aria-pressed=…]` 那两条。
 /// ✗ 属性初值不得带明文：`aria-label` / `title` / `data-*` 会随截图与辅助技术一起泄露。
 function lanRenderAccess() {
   const input = lanEl("lan-access-code");
@@ -188,12 +228,8 @@ function lanRenderAccess() {
   const eye = lanEl("btn-lan-eye");
   if (eye) {
     // ✓ 图标态、`aria-pressed` 与 `.type` 同读一个 `lanAccessShown`：✗ 不得只换图标——
-    //   辅助技术读到的展开态会和屏幕上的反着。
+    //   辅助技术读到的展开态会和屏幕上的反着。图标本身靠本属性选样式（判据见函数头注释）。
     eye.setAttribute("aria-pressed", lanAccessShown ? "true" : "false");
-    const open = eye.querySelector(".lan-eye-open");
-    const off = eye.querySelector(".lan-eye-off");
-    if (open) open.hidden = lanAccessShown;
-    if (off) off.hidden = !lanAccessShown;
   }
   const copy = lanEl("btn-lan-copy-code");
   // ✓ 同值不发命令这条式子在提交腿（`lanCommitAccessCode` 头上）；此处只有「无码可复制」的档。
@@ -408,7 +444,12 @@ window.refreshLanStatus = refreshLanStatus;
 ///   `.win-combo-item`，绑完再追加的条目永远点不动。
 /// 依据：条目节点按静态标记里的首项克隆，✗ 不得在 JS 里重写一遍
 ///   `win-combo-item/-layout/-pill/-content` 结构（两份结构必然与样式漂移）。
-/// 位置：克隆体必须摘掉 `data-i18n`——留着它会让下一次 `applyI18n()` 把网卡名翻成「自动选择」。
+/// ✓ 条目文本只取 `item.address`，✗ 不带网卡名：本行是「访问地址」，名称 + 破折号会把 IP 顶进
+///   省略号（行宽按 15 字符 IPv4 定，见 `settings.css` 的 `.lan-addr-combo`）。
+/// 位置：克隆体必须摘掉角标 `.lan-auto-tag`——它是「自动」档的身份牌，跟着克隆进每一块网卡就把
+///   条目说成了模式；条目文本位无 `data-i18n`（模板里就不挂），故 `applyI18n()` 不会碰它们。
+///   按钮标签不归本函数写，见 `lanRenderAddress`。条目集合只在绑定这一次枚举，
+///   ✗ 不得在这里重绑（`bindComboBox` 的监听挂在按钮与条目节点上，重绑一次就多一套处理器）。
 async function lanLoadInterfaces() {
   const combo = lanEl("combo-lan-interface");
   if (!combo || lanComboBound) return;
@@ -418,7 +459,7 @@ async function lanLoadInterfaces() {
   try {
     list = (await invoke("get_lan_control_interfaces")) || [];
   } catch (e) {
-    // 枚举失败仍要绑定：静态的「自动选择」项本身就是可用档位。
+    // 枚举失败仍要绑定：首项「自动」档本身就是可用档位。
     showToast(lanErrDetail(e), null, true);
   }
   if (template && Array.isArray(list)) {
@@ -426,17 +467,19 @@ async function lanLoadInterfaces() {
       if (!item || typeof item.id !== "string" || item.id === "") continue;
       const node = template.cloneNode(true);
       node.dataset.value = item.id;
+      const tag = node.querySelector(".lan-auto-tag");
+      if (tag) tag.remove();
       const content = node.querySelector(".win-combo-item-content");
-      if (content) {
-        content.removeAttribute("data-i18n");
-        content.textContent = item.name + " — " + item.address;
-      }
+      if (content) content.textContent = item.address;
       presenter.appendChild(node);
     }
   }
   lanComboBound = true;
   initComboBox("combo-lan-interface", (lanStatus && lanStatus.desired.interface_id) || "",
     lanCommitInterface);
+  // ✓ 绑定完必须补一次地址渲染：`bindComboBox` 收尾会把「选中条目的文本」抄进按钮标签，而条目
+  //   文本位是空的（IP 由状态给，静态标记里没有）——不补这一下，按钮在第一次状态事件前是一片空白。
+  lanRenderAddress();
 }
 
 /// 判据：拉取顺序固定「先状态、后网卡」——下拉的初值取状态里的 `interface_id`，
@@ -511,9 +554,10 @@ function initLanTab() {
   const copyAddress = lanEl("btn-lan-copy-address");
   if (copyAddress) {
     copyAddress.addEventListener("click", () => {
-      const address = lanEl("lan-address");
-      const text = address ? address.textContent.trim() : "";
-      if (text !== "") lanCopyText(text);
+      // ✓ 复制读模型（`ip:port` 整串），✗ 不读界面：行里现在只有 IP 段与端口段两个节点，
+      //   拼 DOM 等于把地址的口径交给排印，与 `lanRenderAddress` 的判定分家。
+      const address = lanLiveAddress();
+      if (address !== "") lanCopyText(address);
     });
   }
 

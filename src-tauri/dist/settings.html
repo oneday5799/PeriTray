@@ -169,8 +169,12 @@
             <span class="lan-error" id="lan-error"></span>
             <button class="dialog-btn" id="btn-lan-retry" data-i18n="settings.lan.retry">重试</button>
           </div>
-          <div class="card-item card-item--stack" id="lan-access-row">
-            <span class="card-item-name" data-i18n="settings.lan.access-code">访问码</span>
+          <div class="card-item" id="lan-access-row">
+            <span class="card-item-name">
+              <span data-i18n="settings.lan.access-code">访问码</span>
+              <!-- 说明收进字段名后的 tooltip（形态照本卡标题的「?」），行内只留控件 -->
+              <span class="tooltip-trigger" data-i18n-tip="settings.lan.access-code.remember" data-tip="自定义后离开输入框即保存；清空则每次启动随机新码">?</span>
+            </span>
             <span class="card-item-controls">
               <span class="lan-code-box">
                 <input type="password" id="lan-access-code" class="dialog-input lan-field-code"
@@ -179,51 +183,53 @@
                 <button type="button" class="lan-eye-btn" id="btn-lan-eye" aria-pressed="false"
                         aria-label="显示或隐藏访问码" data-i18n-aria-label="settings.lan.access-code.eye">
                   <svg class="lan-eye-open" width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M1.4 8C3.1 5.1 5.5 3.8 8 3.8s4.9 1.3 6.6 4.2C12.9 10.9 10.5 12.2 8 12.2S3.1 10.9 1.4 8Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><circle cx="8" cy="8" r="2.1" fill="currentColor"/></svg>
-                  <svg class="lan-eye-off" width="15" height="15" viewBox="0 0 16 16" fill="none" hidden><path d="M1.4 8C3.1 5.1 5.5 3.8 8 3.8s4.9 1.3 6.6 4.2C12.9 10.9 10.5 12.2 8 12.2S3.1 10.9 1.4 8Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><path d="M2.6 13.4 13.4 2.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
+                  <svg class="lan-eye-off" width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M1.4 8C3.1 5.1 5.5 3.8 8 3.8s4.9 1.3 6.6 4.2C12.9 10.9 10.5 12.2 8 12.2S3.1 10.9 1.4 8Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><path d="M2.6 13.4 13.4 2.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
                 </button>
               </span>
               <button class="dialog-btn" id="btn-lan-copy-code" data-i18n="common.copy">复制</button>
               <button class="dialog-btn" id="btn-lan-reset-code" data-i18n="settings.lan.access-code.reset">随机</button>
             </span>
-            <span class="lan-note" data-i18n="settings.lan.access-code.remember">自定义后离开输入框即保存；清空则每次启动随机新码</span>
           </div>
           <div class="lan-run" id="lan-run" hidden>
             <div class="card-item" id="lan-address-row">
               <span class="card-item-name" data-i18n="settings.lan.address">访问地址</span>
-              <span class="card-item-controls">
-                <span class="lan-row-value" id="lan-address"></span>
-                <button class="dialog-btn" id="btn-lan-copy-address" data-i18n="common.copy">复制</button>
-              </span>
-            </div>
-            <div class="card-item">
-              <span class="card-item-name" data-i18n="settings.lan.port">端口</span>
-              <span class="card-item-controls">
-                <input type="text" id="lan-port" class="dialog-input lan-field-narrow" inputmode="numeric" maxlength="5">
-                <span class="lan-row-hint" id="lan-port-hint" data-i18n="settings.lan.port.hint">1024-65535；修改后立即生效</span>
-              </span>
-            </div>
-            <div class="card-item">
-              <span class="card-item-name" data-i18n="settings.lan.interface">网卡</span>
-              <div class="win-combo-box" id="combo-lan-interface">
-                <button class="win-combo-btn" role="combobox" aria-expanded="false">
-                  <span class="win-combo-content" data-i18n="settings.lan.interface.auto">自动选择</span>
-                  <span class="win-combo-chevron">
-                    <svg width="12" height="12" viewBox="0 0 8.098 4.598" fill="none" xmlns="http://www.w3.org/2000/svg">
-                      <path d="M0.195 0.195C0.39 0 0.708 0 0.903 0.195L4.049 3.342 7.195 0.195C7.39 0 7.708 0 7.903 0.195C8.098 0.39 8.098 0.708 7.903 0.903L4.403 4.403C4.208 4.598 3.89 4.598 3.695 4.403L0.195 0.903C0 0.708 0 0.39 0.195 0.195Z" fill="currentColor"/>
-                    </svg>
-                  </span>
-                </button>
-                <div class="win-combo-flyout">
-                  <div class="win-combo-items-presenter">
-                    <!-- 首项同时是 settings-lan.js 克隆网卡条目的结构模板 -->
-                    <button class="win-combo-item" data-value="">
-                      <span class="win-combo-item-layout">
-                        <span class="win-combo-item-pill"></span>
-                        <span class="win-combo-item-content" data-i18n="settings.lan.interface.auto">自动选择</span>
+              <div class="card-item-controls">
+                <div class="lan-addr-group">
+                  <div class="win-combo-box lan-addr-combo" id="combo-lan-interface">
+                    <button class="win-combo-btn" role="combobox" aria-expanded="false"
+                            aria-label="网卡" data-i18n-aria-label="settings.lan.interface">
+                      <!-- ✗ 本 span 不带 data-i18n：它是「生效 IP」的显示位，由 settings-lan.js::lanRenderAddress
+                           按状态写；挂着键就会被下一次 applyI18n() 翻回「自动选择」而谎报地址 -->
+                      <span class="win-combo-content"></span>
+                      <span class="win-combo-chevron">
+                        <svg width="12" height="12" viewBox="0 0 8.098 4.598" fill="none" xmlns="http://www.w3.org/2000/svg">
+                          <path d="M0.195 0.195C0.39 0 0.708 0 0.903 0.195L4.049 3.342 7.195 0.195C7.39 0 7.708 0 7.903 0.195C8.098 0.39 8.098 0.708 7.903 0.903L4.403 4.403C4.208 4.598 3.89 4.598 3.695 4.403L0.195 0.903C0 0.708 0 0.39 0.195 0.195Z" fill="currentColor"/>
+                        </svg>
                       </span>
                     </button>
+                    <div class="win-combo-flyout">
+                      <div class="win-combo-items-presenter">
+                        <!-- 首项同时是 settings-lan.js 克隆网卡条目的结构模板（克隆体要摘掉角标）。
+                             文本位空着：由 `lanRenderAddress` 填成生效 IP，模式身份交给角标——
+                             ✗ 不得在这里写「自动选择」，`bindComboBox` 会把条目文本抄进按钮标签，
+                             与地址行的 IP 口径顶牛（判据见 settings-lan.js::lanRenderAddress） -->
+                        <button class="win-combo-item" data-value="">
+                          <span class="win-combo-item-layout">
+                            <span class="win-combo-item-pill"></span>
+                            <span class="win-combo-item-content"></span>
+                            <span class="lan-auto-tag" data-i18n="settings.lan.interface.auto">自动选择</span>
+                          </span>
+                        </button>
+                      </div>
+                    </div>
                   </div>
+                  <span class="lan-addr-sep">:</span>
+                  <input type="text" id="lan-port" class="dialog-input lan-field-narrow"
+                         inputmode="numeric" maxlength="5"
+                         aria-label="端口" data-i18n-aria-label="settings.lan.port"
+                         data-tip="1024-65535；修改后立即生效" data-i18n-tip="settings.lan.port.hint">
                 </div>
+                <button class="dialog-btn" id="btn-lan-copy-address" data-i18n="common.copy">复制</button>
               </div>
             </div>
           </div>

@@ -743,12 +743,13 @@ html[data-theme="dark"] .win-infobar.win-infobar-error {
 
 /* ✓ 靠 `hidden` 开关的块只要写了作者级 `display`，就必须同批补一条 `[hidden]` 兜底规则。
    依据：作者正常声明在层叠中恒胜过 UA 的 `[hidden] { display: none }`（层叠起源优先级，
-   与特异度无关），漏一条那块就常显；`.card-item`(base.css:411) 与 `.dialog-btn`(base.css:654)
-   都声明了 `display`，所以复制地址那枚按钮也在这条列表里。
-   位置：本页先例见 `.win-infobar.win-infobar-card[hidden]`；显隐开关仍是 JS 的 `el.hidden`。 */
+   与特异度无关），漏一条那块就常显；`.lan-error-line` 吃 `.card-item`(base.css:411) 的
+   `display: flex`，`.lan-run` 自己声明了 `display: flex`，两条都在列表里。
+   位置：本页先例见 `.win-infobar.win-infobar-card[hidden]`；显隐开关仍是 JS 的 `el.hidden`。
+   ⚠ 地址行的复制按钮不在本列表：它用 `disabled` 表达「无地址可复制」，摘出文档才会同时踩到
+   「不再吃 `applyI18n()`」与「要补兜底规则」两个坑。 */
 .lan-error-line[hidden],
-.lan-run[hidden],
-#btn-lan-copy-address[hidden] {
+.lan-run[hidden] {
   display: none;
 }
 
@@ -795,14 +796,42 @@ html[data-theme="dark"] .win-infobar.win-infobar-error {
   gap: 8px;
 }
 
-.lan-row-value {
-  font-size: 13px;
-  color: var(--text-secondary, #666);
-  word-break: break-all;
+/* ✓ 地址行是一整块不可拆的控件：下拉 + 冒号 + 端口框用本类包成一个 flex 子项，
+   依据：`.card-item-controls` 允许换行（见本段末尾），三者不包起来就会在窄窗口里被拆成
+   「`192.168.6.142` 一行 / `: 17890` 一行」——地址读起来不再是地址；复制按钮留在包外，
+   它跟地址不成一个语义单元。包内间距取 6px（冒号要贴住两侧才读得出分隔），✗ 不得沿用
+   共享的 10px 行内间距。
+   位置：`.card-item-controls` 是共享类（base.css:457）不动，包与宽度只在本段。 */
+.lan-addr-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
 }
 
-.lan-row-hint {
-  font-size: 12px;
+/* ✓ 下拉宽度按 IP 的排印上界定：最长 IPv4 = 15 字符，`.win-combo-content` 在 14px 下约
+   118px，加左侧内边距 12px 与右列（`.win-combo-btn` 的 `grid-template-columns` 第二列）38px
+   = 168px，取整 172px。依据：共享基座只给 `min-width: 120px`（base.css:840），15 字符会被
+   省略号吃掉尾数——地址看不全等于没有地址。
+   位置：本宽度只加在本卡的下拉上，`min-width` 留给别的下拉。 */
+.lan-addr-combo {
+  width: 172px;
+  flex: none;
+}
+
+.lan-addr-sep {
+  font-size: 13px;
+  color: var(--text-secondary, #666);
+}
+
+/* ✓ 「自动」档的身份牌只给样式，条目文本位仍归 IP（口径见 settings-lan.js::lanRenderAddress）。
+   依据：`.win-combo-item-content` 是 `min-width: 0` + 省略号的弹性项（base.css:980），角标必须
+   `flex: none` 才不会被挤掉——挤掉了条目就读不出它是「自动」档还是某块网卡。
+   位置：本类只出现在网卡下拉的首项上，克隆体在 `lanLoadInterfaces` 里摘掉本元素。 */
+.lan-auto-tag {
+  flex: none;
+  margin-right: 11px;
+  font-size: 11px;
   color: var(--text-tertiary, #888);
 }
 
@@ -834,8 +863,11 @@ html[data-theme="dark"] .win-infobar.win-infobar-error {
 /* ✓ 框内按钮的定位只写几何：无边框 / 透明底 / 圆角 / 过渡 / 悬停底色全部复用 base.css 的
    图标按钮共享基座（`.lan-eye-btn` 就列在 `.win-nav-icon-btn` 那一组里），✗ 不得在本段再写
    第二份 chrome（口径同本段开头的禁令）。
-   位置：两枚 `<svg>` 的显隐由 `lanRenderAccess` 切 `hidden` 属性——本段**不声明** `display`，
-   不声明就直接吃 UA 的 `[hidden] { display: none }`，无需按上面的纪律同批补兜底规则。 */
+   ✓ 两枚图标靠按钮的 `aria-pressed` 选显隐，✗ 不得改回给 `<svg>` 加 `hidden`：Chromium 的 UA
+   规则 `[hidden] { display: none }` 只命中 HTML 命名空间的元素，SVG 元素加了属性也不隐藏
+   （WebView2 实测：`<svg hidden>` 计算样式仍是 `display: inline`，同批 `<div hidden>` 是 `none`）
+   —— 两枚同显就是用户看到的「一个按钮两个图标」。
+   位置：`aria-pressed` 的唯一改点在 `settings-lan.js::lanRenderAccess`，两枚图标恒在文档里。 */
 .lan-code-box {
   position: relative;
   display: inline-flex;
@@ -852,17 +884,17 @@ html[data-theme="dark"] .win-infobar.win-infobar-error {
   padding: 0;
 }
 
-.lan-note {
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text-tertiary, #888);
+.lan-eye-btn[aria-pressed="true"] .lan-eye-open,
+.lan-eye-btn[aria-pressed="false"] .lan-eye-off {
+  display: none;
 }
 
 /* ✓ 本卡的字段行允许换行：`.card-item-controls` 是 `flex-shrink: 0` 的不换行行，而访问码行
-   有 168px 输入框加两枚 `.dialog-btn`（en 包最长一枚「Randomize」）。
+   有 168px 输入框加两枚 `.dialog-btn`（en 包最长一枚「Randomize」），地址行有 172px 下拉加
+   96px 端口框再加一枚按钮。
    依据：按 `.dialog-btn` 的 `padding: 5px 11px 6px` + 14px 字号估料 ≈ 90px，两枚加 2×10px
-   间距加输入框 ≈ 370px，加字段名在窄窗里仍会顶到内容列——`.card.expandable` 带
-   `overflow: hidden`，撑不下的控件不是换行而是被裁掉。
+   间距加输入框 ≈ 370px；地址行 172 + 6 + 96 + 10 + 90 ≈ 374px——加字段名在窄窗里仍会顶到
+   内容列，而 `.card.expandable` 带 `overflow: hidden`，撑不下的控件不是换行而是被裁掉。
    位置：共享的 `.card-item-controls`(base.css:457) 不改，只在本卡的行内放开。 */
 #lan-items .card-item-controls {
   flex-wrap: wrap;
