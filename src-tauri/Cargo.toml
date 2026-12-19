@@ -133,7 +133,7 @@ features = [
 # macros 已由 axum 的 tokio feature 连带打开（axum-0.8.9 的 tokio feature 明文含
 # "tokio/macros"）⇒ 本条 dev 化不减少生产编译图，属声明侧卫生；test-util 不同，
 # 放进生产会把时钟插桩与 pause 分支带进发布编译图（tokio-1.53.1 的
-# test-util = ["rt","sync","time"]），故两者一律只进 dev。
+# test-util = ["rt", "sync", "time"]），故两者一律只进 dev。
 tokio = { version = "1", features = ["macros", "test-util"] }
 # axum 路由测试用 `tower::ServiceExt::oneshot`（不起 TCP 也能打路由），只在测试侧出现。
 tower = "0.5"
