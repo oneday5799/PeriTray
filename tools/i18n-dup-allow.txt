@@ -23,4 +23,4 @@ settings.nav.audio	tray.volume-control	音量控制	Volume control	Volume	语义
 error.lan.rate-limited	lan.rate-limited	尝试次数过多，请稍后再试	Too many attempts; try again later	Too many attempts; try again later	刻意同值：错误码表那一枚由 ERROR_CODES 对账、登录页这一枚走 data-i18n，两个 surface 各留一键（✗ 不得合并成一键）
 lan.submit	popup.device.connect	连接	Connect	Connect	刻意同值：同一个动词在登录按钮与设备卡片两处同形，各归自己的页面
 settings.lan.title	lan.title	局域网控制	LAN control	LAN control	刻意同值：设置页卡片标题与登录页标题指同一功能名，本机面与远程面各留一键（✗ 不得跨页共用）
-settings.lan.access-code	lan.placeholder	访问码	Access code	Access code	刻意同值：同一词在设置页字段名与登录页输入框占位符两处 UI，两页键不共用
+settings.lan.access-code	lan.placeholder	访问密码	Access code	Access code	刻意同值：同一词在设置页字段名与登录页输入框占位符两处 UI，两页键不共用

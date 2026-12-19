@@ -222,11 +222,11 @@
           </div>
           <div class="card-item" id="lan-access-row">
             <div class="lan-row-left">
-              <span class="card-item-name" data-i18n="settings.lan.access-code">访问码</span>
+              <span class="card-item-name" data-i18n="settings.lan.access-code">访问密码</span>
               <!-- 说明走「标题下方描述行」（与端口那条同形）：一句话规则要一眼读到，✗ 不藏进 tooltip。
                    两档口径下「留空 = 不需要访问码」就是唯一的回档出口，✗ 不得再加一枚「撤掉记住」的
                    入口——它与留空是同一件事的两种说法 -->
-              <span class="lan-note" data-i18n="settings.lan.access-code.remember">自定义后离开输入框即保存；留空则不需要访问码</span>
+              <span class="lan-note" data-i18n="settings.lan.access-code.remember">自定义后离开输入框即保存，留空则不需要访问密码</span>
             </div>
             <span class="card-item-controls">
               <span class="lan-code-box">
@@ -234,7 +234,7 @@
                        maxlength="16" autocomplete="new-password" spellcheck="false"
                        data-i18n-placeholder="settings.lan.access-code.placeholder">
                 <button type="button" class="lan-eye-btn" id="btn-lan-eye" aria-pressed="false"
-                        aria-label="显示或隐藏访问码" data-i18n-aria-label="settings.lan.access-code.eye">
+                        aria-label="显示或隐藏访问密码" data-i18n-aria-label="settings.lan.access-code.eye">
                   <svg class="lan-eye-open" width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M1.4 8C3.1 5.1 5.5 3.8 8 3.8s4.9 1.3 6.6 4.2C12.9 10.9 10.5 12.2 8 12.2S3.1 10.9 1.4 8Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><circle cx="8" cy="8" r="2.1" fill="currentColor"/></svg>
                   <svg class="lan-eye-off" width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M1.4 8C3.1 5.1 5.5 3.8 8 3.8s4.9 1.3 6.6 4.2C12.9 10.9 10.5 12.2 8 12.2S3.1 10.9 1.4 8Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><path d="M2.6 13.4 13.4 2.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
                 </button>
@@ -249,7 +249,7 @@
       <div class="card">
         <div class="card-left">
           <span class="card-title" data-i18n="settings.general.language.title">软件语言</span>
-          <div class="card-desc" data-i18n="settings.general.language.desc">切换后立即生效，无需重启（安装向导语言由系统语言决定，与此无关）</div>
+          <div class="card-desc" data-i18n="settings.general.language.desc">切换后立即生效，无需重启</div>
         </div>
         <div class="win-combo-box" id="combo-language">
           <button class="win-combo-btn" role="combobox" aria-expanded="false">
