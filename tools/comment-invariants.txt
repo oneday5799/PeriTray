@@ -339,8 +339,11 @@ src-tauri/src/lan_control/code_store.rs	<file>	✓	3
 src-tauri/src/lan_control/code_store.rs	<file>	✗	6
 src-tauri/src/lan_control/code_store.rs	fn code	✓	1
 src-tauri/src/lan_control/code_store.rs	fn code	✗	4
+src-tauri/src/lan_control/code_store.rs	fn code_validity_bounds_are_pinned	✗	1
 src-tauri/src/lan_control/code_store.rs	fn is_valid_code	✗	2
-src-tauri/src/lan_control/code_store.rs	fn load_at	✓	2
+src-tauri/src/lan_control/code_store.rs	fn load_at	✓	1
+src-tauri/src/lan_control/code_store.rs	fn load_at	✗	2
+src-tauri/src/lan_control/code_store.rs	fn load_at_checked	✓	2
 src-tauri/src/lan_control/code_store.rs	fn path	✗	2
 src-tauri/src/lan_control/code_store.rs	mod tests	✓	1
 src-tauri/src/lan_control/dispatch.rs	<file>	✓	2
@@ -554,7 +557,7 @@ src-tauri/src/lan_control/runtime.rs	fn bind_failure	✗	2
 src-tauri/src/lan_control/runtime.rs	fn bind_failure_splits_port_conflict_from_address_failure	✓	1
 src-tauri/src/lan_control/runtime.rs	fn bind_failure_splits_port_conflict_from_address_failure	✗	1
 src-tauri/src/lan_control/runtime.rs	fn bind_target	✓	1
-src-tauri/src/lan_control/runtime.rs	fn bind_target	✗	2
+src-tauri/src/lan_control/runtime.rs	fn bind_target	✗	1
 src-tauri/src/lan_control/runtime.rs	fn build	✓	2
 src-tauri/src/lan_control/runtime.rs	fn calls	✓	2
 src-tauri/src/lan_control/runtime.rs	fn calls	✗	1
@@ -575,7 +578,7 @@ src-tauri/src/lan_control/runtime.rs	fn inject_finished_serve	✓	1
 src-tauri/src/lan_control/runtime.rs	fn inject_finished_serve	✗	1
 src-tauri/src/lan_control/runtime.rs	fn inject_recheck_rows	✓	2
 src-tauri/src/lan_control/runtime.rs	fn install_stored	✓	2
-src-tauri/src/lan_control/runtime.rs	fn install_stored	✗	1
+src-tauri/src/lan_control/runtime.rs	fn install_stored	✗	2
 src-tauri/src/lan_control/runtime.rs	fn judge_recheck	✗	1
 src-tauri/src/lan_control/runtime.rs	fn loopback_open	✓	1
 src-tauri/src/lan_control/runtime.rs	fn next_generation	✗	1
@@ -585,7 +588,9 @@ src-tauri/src/lan_control/runtime.rs	fn post_restore	✓	1
 src-tauri/src/lan_control/runtime.rs	fn post_restore	✗	3
 src-tauri/src/lan_control/runtime.rs	fn post_shutdown	✗	2
 src-tauri/src/lan_control/runtime.rs	fn publish	✓	1
-src-tauri/src/lan_control/runtime.rs	fn read_stored_code	✗	1
+src-tauri/src/lan_control/runtime.rs	fn read_stored_code	✓	1
+src-tauri/src/lan_control/runtime.rs	fn read_stored_code	✗	2
+src-tauri/src/lan_control/runtime.rs	fn read_stored_code_checked	✗	1
 src-tauri/src/lan_control/runtime.rs	fn recheck	✗	3
 src-tauri/src/lan_control/runtime.rs	fn recheck_compares_the_same_adapter_not_just_the_address	✓	2
 src-tauri/src/lan_control/runtime.rs	fn recheck_compares_the_same_adapter_not_just_the_address	✗	1
@@ -613,6 +618,7 @@ src-tauri/src/lan_control/runtime.rs	fn shutdown_revokes_sessions_and_closes_str
 src-tauri/src/lan_control/runtime.rs	fn shutdown_revokes_sessions_and_closes_streams	✗	5
 src-tauri/src/lan_control/runtime.rs	fn start	✓	7
 src-tauri/src/lan_control/runtime.rs	fn start	✗	4
+src-tauri/src/lan_control/runtime.rs	fn startup_without_code_change_keeps_live_subscribers	✗	1
 src-tauri/src/lan_control/runtime.rs	fn status	✓	2
 src-tauri/src/lan_control/runtime.rs	fn status	✗	3
 src-tauri/src/lan_control/runtime.rs	fn still_bound	✓	2
@@ -1542,4 +1548,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2920
+# FLOOR	✗+✓ 总数下界	2928

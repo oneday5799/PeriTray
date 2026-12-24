@@ -307,14 +307,17 @@ struct Inner {
     ///   `late_start_result_cannot_resurrect_a_stopped_generation`）。
     #[cfg(test)]
     start_delay: Option<Duration>,
-    /// ✓ 注入档 = 磁盘形态本身（`Stored` 的两档），外层 `None` = 不注入、走真读盘腿。
-    /// 依据：起服务时「记住的码有没有交给认证器」「无码档有没有摘掉门禁」只能在这里注入才能被
-    ///   用例看见（判据见 `stored_code`）；档位口径是 `Stored`，注入别的形状就是开第二个口径。
+    /// ✓ 注入档 = 磁盘形态本身（`Stored` 的两档）或「说不清」，外层 `None` = 不注入、走真读盘腿；
+    ///   `Some(Some(stored))` = 注入一枚确定的磁盘形态，`Some(None)` = 注入「对账读盘说不清」这一档
+    ///   （模拟非 `NotFound` 的 IO 失败 / `JoinError`，判据见 `reconcile_stored_code`）。
+    /// 依据：起服务时「记住的码有没有交给认证器」「无码档有没有摘掉门禁」「读不出来会不会误降档」
+    ///   只能在这里注入才能被用例看见（判据见 `stored_code`）；档位口径是 `Stored` 外加一枚「说不清」，
+    ///   注入别的形状就是开第二个对外口径。
     /// ✓ 装进锁里而不是取常量：用例要在起服落账之前改写它，才演得出「命令层已落盘、随后的内存
     ///   腿够不到认证器」这一时序（判据见
     ///   `access_code_change_during_startup_lands_on_new_generation`）。
     #[cfg(test)]
-    stored_code: Mutex<Option<Stored>>,
+    stored_code: Mutex<Option<Option<Stored>>>,
     /// ✓ 只为准钉「第一趟读盘之后、认证器句柄落账之前」这段窗口：装一枚闸门即让消费任务停在
     ///   落账前（停放点见 `Inner::start` 的注入支），用例等到「到站」才动手、动完再放行。
     /// ✗ 不得与 `start_delay` 合并成一枚：两枚各钉一次缺陷，共用会让
@@ -402,7 +405,7 @@ impl Supervisor {
             #[cfg(test)]
             start_delay,
             #[cfg(test)]
-            stored_code: Mutex::new(stored_code),
+            stored_code: Mutex::new(stored_code.map(Some)),
             #[cfg(test)]
             publish_park: Mutex::new(None),
             #[cfg(test)]
@@ -942,7 +945,14 @@ impl Inner {
     /// 测试注入面：改写「磁盘形态」注入档（判据见 `Inner::stored_code`）。
     #[cfg(test)]
     fn inject_disk_form(&self, stored: Stored) {
-        *lock_unpoisoned(&self.stored_code) = Some(stored);
+        *lock_unpoisoned(&self.stored_code) = Some(Some(stored));
+    }
+
+    /// 测试注入面：把「对账读盘」置为说不清档（模拟非 `NotFound` 的 IO 失败 / `JoinError`，
+    ///   判据见 `Inner::stored_code` 的 `Some(None)` 与 `reconcile_stored_code` 的跳过支）。
+    #[cfg(test)]
+    fn inject_disk_unreadable(&self) {
+        *lock_unpoisoned(&self.stored_code) = Some(None);
     }
 
     /// 测试注入面：改写「复核用网卡表」注入档（判据见 `Inner::recheck_rows`）。
@@ -1058,30 +1068,46 @@ impl Inner {
         Ok((bound, SocketAddr::new(ip, opts.port)))
     }
 
-    /// 判据：起服一趟最多读两趟盘——装配前读一次、落账后对账再读一次（判据见
-    ///   `reconcile_stored_code`），两趟都必须包在 `spawn_blocking` 里。
-    /// 依据：同一启动序列的网卡枚举走同一接缝（见 `bind_target`）——`start` 跑在异步运行时的
-    ///   任务上，同步文件 IO 会占住 worker 线程（AGENTS 纪律 6 / 14）；文件只在启动与界面命令
-    ///   时读写，量级是一次 `read_to_string`，但它仍是磁盘腿，✗ 不得就地直调。
-    /// ✓ 阻塞任务本身失败（`JoinError`：取消 / panic）回 `Stored::Open` + 一行**不带取值**的说明，
-    ///   与 `code_store::load_at` 对「读不到」的折档同一口径（两档口径下没有第三种「说不清」，
-    ///   ✗ 不得在此另引一档把服务停在门外）。
-    /// 位置：本文件唯一读 `data/lan_code.txt` 的地方；写侧全在 `commands.rs` 的本机管理面。
+    /// 判据：装配腿的读数——走 `read_stored_code_checked` 这一枚共用读盘腿，再把「说不清」塌进
+    ///   无码档，取向是「服务起得来」（对账腿另按「已装好的门不被凭空卸掉」处置，判据见
+    ///   `reconcile_stored_code`）。
+    /// ✓ 说不清档（`JoinError` 或非 `NotFound` 的 IO 失败）在此折成 `Stored::Open` + 一行**不带取值**
+    ///   的说明，与 `code_store::load_at` 对外两档同一口径——两档对外读数里没有第三种「说不清」，
+    ///   ✗ 不得在装配腿另引一档把服务停在门外。
+    /// 位置：磁盘腿的实现在 `read_stored_code_checked`，本函数只是它的 fail-open 薄壳。
     async fn read_stored_code(&self) -> Stored {
-        #[cfg(test)]
-        {
-            let injected = lock_unpoisoned(&self.stored_code).clone();
-            if let Some(stored) = injected {
-                return stored;
-            }
-        }
-        match tokio::task::spawn_blocking(|| code_store::load_at(&code_store::path())).await {
-            Ok(stored) => stored,
-            Err(_) => {
+        match self.read_stored_code_checked().await {
+            Some(stored) => stored,
+            None => {
                 append_verbose_log("[lan] 记住的访问码未能读出，本次起服务按不需要访问码处理");
                 Stored::Open
             }
         }
+    }
+
+    /// 判据：两趟读盘共用的磁盘腿——装配（`read_stored_code`）与对账（`reconcile_stored_code`）
+    ///   都走它，交回 `code_store::load_at_checked` 的 `Option<Stored>`，两趟都包在 `spawn_blocking`
+    ///   里。
+    /// 依据：同一启动序列的网卡枚举走同一接缝（见 `bind_target`）——`start` 跑在异步运行时的任务上，
+    ///   同步文件 IO 会占住 worker 线程（AGENTS 纪律 6 / 14）；量级虽是一次 `read_to_string` 但仍是
+    ///   磁盘腿，✗ 不得就地直调。
+    /// ✓ 阻塞任务本身失败（`JoinError`：取消 / panic）折成 `None`，与 `load_at_checked` 对「非
+    ///   `NotFound` 的读盘错误」归为同一档（都是说不清）；「说不清」要不要当成「无码」由各调用腿
+    ///   自定，✗ 本函数不替它们定夺（装配 fail-open 成无码、对账整腿跳过）。
+    /// 位置：本文件唯一读 `data/lan_code.txt` 的地方；写侧全在 `commands.rs` 的本机管理面。
+    async fn read_stored_code_checked(&self) -> Option<Stored> {
+        #[cfg(test)]
+        {
+            let injected = lock_unpoisoned(&self.stored_code).clone();
+            if let Some(slot) = injected {
+                return slot;
+            }
+        }
+        // 阻塞任务失败（`JoinError`：取消 / panic）折成 `None`（说不清）——正是 `Option::default()`，
+        //   与 `load_at_checked` 对非 `NotFound` 的读盘错误同一档。
+        tokio::task::spawn_blocking(|| code_store::load_at_checked(&code_store::path()))
+            .await
+            .unwrap_or_default()
     }
 
     /// 判据：认证器句柄克隆的唯一实现点（`LAN_RUNTIME` 锁内只克隆 `Arc`，摸 `LAN_AUTH` 一律在
@@ -1120,9 +1146,15 @@ impl Inner {
     ///   输得出来的码」，故比 `Stored::code` 即比档位，✗ 不得再引入第二枚状态位。
     /// ✓ 跳过档不可省：不判等就等于每一次正常起服都走一遍「换码」腿，白摘一遍本代际订阅行
     ///   （纪律 4 的反面：没有事实变化时不得留下后果）。
+    /// ✗ 第二趟读盘「说不清」时不得降档：把「盘上读不出来」当成「盘上已改成无码」会把刚落账这一代
+    ///   已经装好的口令凭空卸掉，而设置页读文件仍显示「需要访问码」——界面与服务端各说一套（AGENTS
+    ///   「失败后状态与用户操作不一致不得静默」+ 纪律 4）；此档整腿跳过、保持装配档位并留一行动作日志。
     /// 位置：唯一调用点是 `Inner::start` 的成功落账之后；失败与关停路径没有代际可对齐。
     async fn reconcile_stored_code(&self, installed: Stored) {
-        let disk = self.read_stored_code().await;
+        let Some(disk) = self.read_stored_code_checked().await else {
+            append_log("[lan] 记住的访问码未能读出，本次起服务保持已装配档位");
+            return;
+        };
         if disk.code() == installed.code() {
             return;
         }
@@ -2300,6 +2332,38 @@ mod tests {
         );
         assert_eq!(bus.subscriber_count(), 1, "没有发生的换码不得摘掉订阅行");
         assert!(!first.is_closed(), "旧流必须继续存活到下一次真正的收尾");
+    }
+
+    /// 判据：起服窗口里第二趟读盘「说不清」（模拟非 `NotFound` 的 IO 失败）⇒ 对账腿整腿跳过，
+    ///   刚落账这一代保持装配那一趟装进去的要码档，✗ 不得把「读不出来」折成无码档把门卸掉。
+    /// 可证伪（注入实测）：把 `reconcile_stored_code` 的 None 早退支摘掉、让 `unwrap_or(Stored::Open)`
+    ///   顶上 ⇒ `code_required` 与「码还在」两条断言转红（认证器被降成无码、已装好的口令凭空卸掉）。
+    #[tokio::test(flavor = "current_thread")]
+    async fn unreadable_reconcile_read_keeps_installed_access_mode() {
+        let port = free_port();
+        let h = harness_with_code(None, Some(Stored::Custom("real-123456".to_string())));
+        h.sup.inner.park_before_publish();
+        let start = Arc::clone(&h.sup);
+        let pending = tokio::spawn(async move { start.apply(enable_opts(port)).await.unwrap() });
+        h.wait_parked().await;
+        assert!(
+            h.sup.access_code().is_none(),
+            "落账前句柄不可见 ⇒ 读码腿必须回 None（不在场就是没演出缺陷）"
+        );
+        // 模拟瞬态 IO 错误：对账那一趟读盘「说不清」（装配那一趟已读到真码并装进认证器）
+        h.sup.inner.inject_disk_unreadable();
+        h.release_parked();
+        let st = pending.await.expect("启动任务必须返回");
+        assert_eq!(st.phase, LanPhase::Running);
+        let auth = h.sup.auth().expect("运行中的服务必须有认证器");
+        assert!(
+            lock_unpoisoned(&auth).code_required(),
+            "对账读盘说不清时不得降档 ⇒ 本代仍要访问码"
+        );
+        assert!(
+            h.sup.access_code().as_deref() == Some("real-123456"),
+            "读不出来时装配那趟装好的码必须原样还在"
+        );
     }
 
     /// 判据：`Supervisor::set_access_code` 要当场摘掉本代际订阅行，且未起服时**无事可做也不报错**

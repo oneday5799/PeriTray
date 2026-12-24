@@ -1,7 +1,7 @@
 //! 局域网控制访问码的持久化：`data/lan_code.txt` 的读盘 / 写盘唯一实现点。
 //!
 //! 依赖：`process::data_dir`（与 `config.toml` 同一可写根，口径见该函数）
-//! 提供：`Stored` / `path` / `load_at` / `save_at` / `is_valid_code`
+//! 提供：`Stored` / `path` / `load_at` / `load_at_checked` / `save_at` / `is_valid_code`
 //!
 //! ✓ 「文件的形态 = 访问码的模式」是本层唯一的模式口径，只有两档：文件里有一枚合法码 =
 //!   需要访问码；其余一切（不存在 / 读不到 / 空 / 内容非法）= 不需要访问码。
@@ -84,15 +84,31 @@ impl Stored {
 ///   空串天然落进 `is_valid_code` 的失败支（长度下界 6），✗ 不得在它之前另写一条空判早退
 ///   ——那会把「空文件」与「脏文件」重新拆成两档。
 ///   容忍行尾是必需的：文件可被记事本改过，留下的 `\r` 会让一枚合法码整条判非法而落进无码档。
+/// 位置：本函数是「说不清」塌进无码档的唯一收口，解析体只在 `load_at_checked`。
 pub(crate) fn load_at(file: &Path) -> Stored {
-    let Ok(raw) = std::fs::read_to_string(file) else {
-        return Stored::Open;
+    load_at_checked(file).unwrap_or(Stored::Open)
+}
+
+/// 读盘并区分「确认无码」与「说不清」——解析的唯一实现点（对外两档由 `load_at` 交本函数兜底塌成）。
+/// ✓ 三档划分：`Some(Stored::Open)` = 文件不存在（`NotFound`）或整读成功但内容非法（确认无码档）；
+///   `Some(Stored::Custom)` = 读到一枚合法码；`None` = 非 `NotFound` 的读盘错误（说不清）。
+/// ✗ 不得把非 `NotFound` 的读盘错误折进 `Open`：那会把「盘上读不出来」当成「盘上确是无码」，
+///   让调用方据以放宽一道已经装好的门（缺陷链与判据见 `runtime.rs::reconcile_stored_code`）。
+/// 依据：原子写已排除「读到半截内容」（结论见 `save_at` 头），读盘只剩「整读成功」与「整读失败」
+///   两态；失败里 `NotFound` 是可确认的无码，其余（杀软 / 索引器在新 rename 出来的文件上短暂
+///   独占共享读一类）是说不清，两件事不得混为一档。
+/// 位置：`load_at` 只做 `unwrap_or(Open)` 的薄壳，✗ 不得在它之外再复制一份判档代码。
+pub(crate) fn load_at_checked(file: &Path) -> Option<Stored> {
+    let raw = match std::fs::read_to_string(file) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Some(Stored::Open),
+        Err(_) => return None,
     };
     let code = raw.trim_end();
     if !is_valid_code(code) {
-        return Stored::Open;
+        return Some(Stored::Open);
     }
-    Stored::Custom(code.to_string())
+    Some(Stored::Custom(code.to_string()))
 }
 
 /// 原子写：`<path>.tmp` 落定后 `rename` 替换，父目录不存在先建。
@@ -168,7 +184,7 @@ mod tests {
     }
 
     /// 判据：文件不存在与脏内容同档 = 不需要访问码（读不到 / 含非法字符 / 越界长度一律同形）。
-    /// 可证伪：把 `load_at` 的 `is_valid_code` 判定摘掉 ⇒ 含空格、含中文、含 `+`/`=`
+    /// 可证伪：把 `load_at_checked` 的 `is_valid_code` 判定摘掉 ⇒ 含空格、含中文、含 `+`/`=`
     ///   与 17 字符四档全部转红（脏内容被当成码装上，谁都输不出来）。
     #[test]
     fn missing_or_dirty_file_means_open_access() {
@@ -199,7 +215,7 @@ mod tests {
     /// 判据：空内容（含只有空白 / 只有换行）= 不需要访问码档，且**写空串与不写文件同档**——
     ///   两档口径下没有「第三种空」要区分，故清空腿只许走 `save_at(&file, "")` 这一条写腿。
     /// 可证伪：把 `Stored::Open` 改成只在「文件存在且空」时产生 ⇒ 末条 `missing` 断言转红；
-    ///   给 `load_at` 补一条「空文件另折成要码」的分支 ⇒ 前三档样本转红。
+    ///   给 `load_at_checked` 补一条「空文件另折成要码」的分支 ⇒ 前三档样本转红。
     #[test]
     fn empty_file_and_absent_file_are_the_same_mode() {
         let dir = temp_dir("open");
@@ -233,7 +249,7 @@ mod tests {
     }
 
     /// 判据：CRLF 结尾仍读出干净的码（记事本改过文件是常态）。
-    /// 可证伪：删掉 `load_at` 的 `trim_end` ⇒ 本条转红（`\r` 不在字符集里）。
+    /// 可证伪：删掉 `load_at_checked` 的 `trim_end` ⇒ 本条转红（`\r` 不在字符集里）。
     #[test]
     fn trailing_crlf_is_tolerated() {
         let dir = temp_dir("crlf");
@@ -263,5 +279,35 @@ mod tests {
         ] {
             assert!(!is_valid_code(bad), "{bad} 不应是合法码");
         }
+    }
+
+    /// 判据：非 `NotFound` 的读盘失败落进 `load_at_checked` 的 `None`（说不清）档，且薄壳 `load_at`
+    ///   把它塌回对外两档里的 `Open`——内部三档不得漏出界面对外读数。
+    /// 可证伪：把 `load_at_checked` 的 `Err(_) => return None` 折成 `Some(Stored::Open)` ⇒
+    ///   `None` 那条转红（说不清被当成确认无码，对账腿据此降档）；把它整段删早退 ⇒ 塌壳那条转红。
+    /// ⚠ 触发用的是「路径指向一枚目录」：Windows 实测对目录 `read_to_string` 的 `kind()` =
+    ///   `PermissionDenied`（`raw_os_error = 5`），与「杀软 / 索引器短暂独占共享读」同类，非
+    ///   `NotFound`；缺文件才回 `NotFound`。断言只钉「非 NotFound」与「落 None」两档，
+    ///   ✗ 不得把具体 `kind` 写死进判据（跨平台取值不同）。
+    #[test]
+    fn unreadable_read_is_say_cant_not_confirmed_open() {
+        let dir = temp_dir("unreadable");
+        std::fs::create_dir_all(&dir).expect("目录必须能建");
+        let err =
+            std::fs::read_to_string(&dir).expect_err("读目录应失败，否则 `None` 档没有真实触发");
+        assert_ne!(
+            err.kind(),
+            io::ErrorKind::NotFound,
+            "这条腿触发的必须是非 NotFound 的读盘失败，而不是「文件不存在」那一档"
+        );
+        assert!(
+            load_at_checked(&dir).is_none(),
+            "非 NotFound 的读盘失败应落说不清档"
+        );
+        assert!(
+            matches!(load_at(&dir), Stored::Open),
+            "薄壳 `load_at` 必须把说不清塌回对外两档里的无码档"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
