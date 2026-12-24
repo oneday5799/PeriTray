@@ -8286,6 +8286,16 @@ struct TickPlan {
     ///
     /// ✓ 判据必须留在这一格里，✗ 不得写进循环体的 `if`：这一臂的失效方式是**零日志零报错**
     ///   的「线程自灭后界面停在陈旧快照，直到用户下一次按键」，只有纯数据臂能被用例钉住。
+    /// ✓ 补起节拍必须搭 `REFRESH_EVERY_TICKS`（30s）。
+    /// ✗ 不得每拍（2s）补起。
+    ///   依据：线程「起了就退」时 `WORKER_GEN` 随即复位 ⇒ `!music_alive` 恒真，每拍补一次
+    ///   = 每 2s 建一条线程 + 三行标准级日志（`[music] SMTC 后台线程已启动` /
+    ///   `[music] 取 SMTC 会话管理器失败` / `[widget] 音乐后台线程按需启动`）
+    ///   ⇒ 90 行/分，且正面撞 `MAINTENANCE_TICK_SECS` 头那条「tick 只做廉价动作」。
+    ///   搭慢节拍仍算自愈：即时恢复另有两条腿在事件上（`send_cmd` 的补投复活、
+    ///   `apply_from_config` 的按需启动），本臂只兜「无人操作且线程一直起不来」这一档，
+    ///   代价上界 = 陈旧快照多留 30s，与面板自身的数据刷新节拍同量级。
+    /// 位置：节拍口径的唯一实现在本臂，循环体只消费 `plan.revive_music`。
     revive_music: bool,
 }
 
@@ -8295,7 +8305,8 @@ struct TickPlan {
 ///   · `raise` 写漏 ⇒ Z 序被后来者压住后**永不恢复**（窗口还在、只是看不见）；
 ///   · `remount` 判据写反 ⇒ 要么 Explorer 重建后空等 30s，要么**每 2s 挂一次**
 ///     （反复操作任务栏会触发「越试越糟」的环境效应，→ Wiki 15 §6.3）；
-///   · `revive_music` 写反 ⇒ 音乐线程自灭后无人补起（事件驱动的三个调用点都不在定时循环上）。
+///   · `revive_music` 写反 ⇒ 音乐线程自灭后无人补起（事件驱动的三个调用点都不在定时循环上，
+///     本臂是唯一的定时兜底）；写成每拍补 ⇒ 线程起不来时刷出无上限的线程与日志。
 ///   三者都不报错、不崩溃，只能靠用例钉住。
 #[cfg(target_os = "windows")]
 fn plan_tick(alive: bool, taskbar_changed: bool, music_alive: bool, tick: u64) -> TickPlan {
@@ -8310,14 +8321,15 @@ fn plan_tick(alive: bool, taskbar_changed: bool, music_alive: bool, tick: u64) -
             // ✓ 与 `remount` 无关：挂载腿只在 `should_show()` 时才走 `apply_from_config`，
             //   而「局域网开着、任务栏面板不显示」正是不该显示却需要音乐线程的一档
             //   （判据见 `music_worker_needed`）⇒ 两臂各自独立。
-            revive_music: !music_alive,
+            //   ✓ 但节拍与 `refresh` 同档（只落在 `due`）：见 `revive_music` 字段的判据。
+            revive_music: !music_alive && due,
         };
     }
     TickPlan {
         raise: true,
         refresh: due,
         remount: false,
-        revive_music: !music_alive,
+        revive_music: !music_alive && due,
     }
 }
 
@@ -8520,8 +8532,9 @@ pub fn start_refresh_loop(app: &tauri::AppHandle) {
                 let changed = taskbar != MOUNTED_TASKBAR.load(Ordering::SeqCst);
                 // ✓ 音乐线程只问一次**原子读**，把结果当参数交给 `plan_tick`：
                 //   健康路径每拍只多一次 `Ordering::Acquire`（线程在跑 ⇔ 代际非 0）。
-                //   ✗ 不得无条件调 `ensure_music_worker`——它自己要拿配置锁读两个开关，
+                //   ✗ 不得在本行就地调 `ensure_music_worker`——它自己要拿配置锁读两个开关，
                 //   那等于把「本 tick 只做廉价动作」这条判据（见 `MAINTENANCE_TICK_SECS` 头）抹掉。
+                //   ✓ 调用点唯一：下面的 `revive_music` 臂（节拍判据见 `TickPlan` 同名字段）。
                 let music_alive = crate::taskbar_music::worker_started();
                 // ── 矩形签名轮询兜底（钩子装不上 / 被环境拦截时仍能重排）──────
                 // ✓ 判据：签名变了 ⇒ 置 `FORCE_REPAINT` + `mark_slot_stale` + `refresh_async`。
@@ -8605,14 +8618,14 @@ pub fn start_refresh_loop(app: &tauri::AppHandle) {
                     }
                 }
                 if plan.revive_music {
-                    // ── 音乐后台线程兜底补起 ──────────────────────────────
-                    // ✓ 这一格只在上面那次原子读判「没人在跑」时才进（`plan_tick` 的臂），
+                    // ── 音乐后台线程兜底补起（30s 节拍）─────────────────────
+                    // ✓ 这一格只由 `plan_tick` 的臂决定，循环体不再加任何条件：臂里已同时
+                    //   装了「原子读到没人在跑」与「搭 `REFRESH_EVERY_TICKS` 节拍」两道闸。
                     //   幂等性由 `spawn_worker` 的 CAS 早退保证：「原子读到假 → 别处刚抢注」
-                    //   这一竞态最多多一次配置读 + 一次 CAS 失败，✗ 不会双装通道、
-                    //   ✗ 不会起第二条线程。
-                    //   依据：`ensure_music_worker` 原有的三个调用点（进程启动 /
-                    //   `apply_from_config` / 起服）全是事件驱动，线程自灭后没有任何定时腿
-                    //   会补起 ⇒ 界面停在陈旧快照，直到用户下一次按键才由命令通道自愈。
+                    //   这一竞态最多多一次配置读 + 一次 CAS 失败，既不会双装通道也不会起第二条线程。
+                    // 依据：事件驱动的三个调用点（进程启动 / `apply_from_config` / 起服）都不在
+                    //   定时循环上，线程自灭后无人补起 ⇒ 界面停在陈旧快照，直到用户下一次按键
+                    //   才由命令通道自愈；节拍为何取 30s 见 `TickPlan::revive_music`。
                     ensure_music_worker(&app);
                 }
                 std::thread::sleep(std::time::Duration::from_secs(MAINTENANCE_TICK_SECS));
@@ -12584,16 +12597,13 @@ mod tests {
         }
     }
 
-    /// ✓ 音乐臂必须**严格等于**「调用方说没人跑」：线程在跑时每一拍都不得置真，
-    ///   线程没跑时（无论窗口挂没挂）都必须置真。
+    /// ✓ 线程在跑时音乐臂恒假：任何 tick、任何窗口状态下都不得置真。
     ///
-    /// 依据：`ensure_music_worker` 要拿配置锁读两个开关 ⇒ 这一臂写错成恒真，就等于把配置锁
-    ///   拉进每 2s 一拍，正面撞 `MAINTENANCE_TICK_SECS` 头那条「tick 只做廉价动作」；
-    ///   写反成恒假，则线程自灭后界面停在陈旧快照直到用户下一次按键（零日志）。
-    /// 可证伪：把两处的 `!music_alive` 改成 `true` ⇒ 前半转红；改成 `false` 或整臂删掉
-    ///   ⇒ 后半转红。
+    /// 依据：`ensure_music_worker` 要拿配置锁读两个开关 ⇒ 臂写错成恒真，就等于把配置锁
+    ///   拉进每 2s 一拍，正面撞 `MAINTENANCE_TICK_SECS` 头那条「tick 只做廉价动作」。
+    /// 可证伪：把两处的 `!music_alive` 删掉（臂只剩 `due`）⇒ 本条转红。
     #[test]
-    fn plan_tick_revives_music_only_when_the_worker_is_absent() {
+    fn plan_tick_never_revives_music_while_the_worker_runs() {
         for tick in 1..=40u64 {
             assert!(
                 !plan_tick(true, false, true, tick).revive_music
@@ -12601,30 +12611,27 @@ mod tests {
                     && !plan_tick(false, true, true, tick).revive_music,
                 "tick={tick}：线程在跑时不得再抢配置锁"
             );
-            assert!(
-                plan_tick(true, false, false, tick).revive_music
-                    && plan_tick(false, false, false, tick).revive_music
-                    && plan_tick(false, true, false, tick).revive_music,
-                "tick={tick}：线程不在跑时必须补起，与窗口挂载状态无关"
-            );
         }
     }
 
-    /// ✓ 音乐臂**不得搭 30s 取数节拍**：线程死了要在下一个 tick（≤2s）就补起。
+    /// ✓ 线程缺席时音乐臂**恰好等于 30s 节拍**，与窗口挂载状态无关。
     ///
-    /// 依据：挂载风暴那条禁令（每 tick 重试 = 越试越糟）只针对**操作任务栏窗口**，
-    ///   补一条内存里的线程没有该环境效应，等 30s 只是让用户多看 30s 陈旧快照。
-    /// 可证伪：把 `revive_music` 改成 `!music_alive && due` ⇒ 1..14 拍全假 ⇒ 本条转红。
+    /// 依据：线程「起了就退」时 `!music_alive` 恒真，节拍太密就退化成每 2s 建一条线程 +
+    ///   三行标准级日志（数字与取舍见 `TickPlan::revive_music`）；整臂写假则线程自灭后
+    ///   界面停在陈旧快照，直到用户下一次按键才由命令通道自愈（零日志）。
+    /// 可证伪：删掉 `&& due` ⇒ 非节拍拍多置真；把臂写成 `false` ⇒ 节拍拍漏置真。
     #[test]
-    fn plan_tick_revives_music_on_the_next_tick_not_the_refresh_beat() {
-        let revived: Vec<u64> = (1..=REFRESH_EVERY_TICKS)
-            .filter(|&t| plan_tick(true, false, false, t).revive_music)
-            .collect();
-        assert_eq!(
-            revived.len() as u64,
-            REFRESH_EVERY_TICKS,
-            "线程缺席期间每一拍都该补起，✗ 不得只在 30s 边界补"
-        );
+    fn plan_tick_revives_absent_worker_only_on_the_refresh_beat() {
+        for tick in 1..=3 * REFRESH_EVERY_TICKS {
+            let due = tick.is_multiple_of(REFRESH_EVERY_TICKS);
+            for (alive, changed) in [(true, false), (true, true), (false, false), (false, true)] {
+                assert_eq!(
+                    plan_tick(alive, changed, false, tick).revive_music,
+                    due,
+                    "tick={tick}（窗口 alive={alive} / 换栏={changed}）：缺席补起只许落在节拍上"
+                );
+            }
+        }
     }
 
     // ── wants_widget：窗口「该不该存在」的判据 ─────────────────

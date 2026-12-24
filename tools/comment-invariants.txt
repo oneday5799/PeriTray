@@ -1036,8 +1036,8 @@ src-tauri/src/taskbar_widget.rs	const ORIENTATION_WAKE_MS	✓	4
 src-tauri/src/taskbar_widget.rs	const ORIENTATION_WAKE_MS	✗	1
 src-tauri/src/taskbar_widget.rs	const PAD_X_DIP	✓	1
 src-tauri/src/taskbar_widget.rs	const PRESS_CURSOR	✓	1
-src-tauri/src/taskbar_widget.rs	const REFRESH_EVERY_TICKS	✓	1
-src-tauri/src/taskbar_widget.rs	const REFRESH_EVERY_TICKS	✗	2
+src-tauri/src/taskbar_widget.rs	const REFRESH_EVERY_TICKS	✓	2
+src-tauri/src/taskbar_widget.rs	const REFRESH_EVERY_TICKS	✗	3
 src-tauri/src/taskbar_widget.rs	const REPARENT_ERR	✓	1
 src-tauri/src/taskbar_widget.rs	const REPARENT_ERR	✗	2
 src-tauri/src/taskbar_widget.rs	const SLOT_STALE	✓	1
@@ -1045,8 +1045,8 @@ src-tauri/src/taskbar_widget.rs	const SLOT_STALE	✗	1
 src-tauri/src/taskbar_widget.rs	const SLOT_VALID	✓	1
 src-tauri/src/taskbar_widget.rs	const SLOT_VALID	✗	1
 src-tauri/src/taskbar_widget.rs	const SNAPSHOT	✓	1
-src-tauri/src/taskbar_widget.rs	const STARTED	✓	16
-src-tauri/src/taskbar_widget.rs	const STARTED	✗	10
+src-tauri/src/taskbar_widget.rs	const STARTED	✓	17
+src-tauri/src/taskbar_widget.rs	const STARTED	✗	8
 src-tauri/src/taskbar_widget.rs	const SWITCH_ANIM_FRAME_MS	✗	1
 src-tauri/src/taskbar_widget.rs	const SWITCH_ANIM_TIMEOUT_MS	✗	1
 src-tauri/src/taskbar_widget.rs	const SWITCH_DARK impl	✗	1
@@ -1295,14 +1295,14 @@ src-tauri/src/taskbar_widget.rs	fn pinned_dev	✓	1
 src-tauri/src/taskbar_widget.rs	fn pinned_dev	✗	1
 src-tauri/src/taskbar_widget.rs	fn place_widget_vertical	✓	1
 src-tauri/src/taskbar_widget.rs	fn place_widget_vertical	✗	2
-src-tauri/src/taskbar_widget.rs	fn plan_tick	✓	3
+src-tauri/src/taskbar_widget.rs	fn plan_tick	✓	4
 src-tauri/src/taskbar_widget.rs	fn plan_tick	✗	3
 src-tauri/src/taskbar_widget.rs	fn plan_tick_never_raises_while_not_alive	✓	1
+src-tauri/src/taskbar_widget.rs	fn plan_tick_never_revives_music_while_the_worker_runs	✓	1
 src-tauri/src/taskbar_widget.rs	fn plan_tick_refreshes_only_on_the_thirty_second_boundary	✓	1
 src-tauri/src/taskbar_widget.rs	fn plan_tick_remounts_immediately_when_taskbar_handle_changed	✗	1
-src-tauri/src/taskbar_widget.rs	fn plan_tick_revives_music_on_the_next_tick_not_the_refresh_beat	✓	1
-src-tauri/src/taskbar_widget.rs	fn plan_tick_revives_music_on_the_next_tick_not_the_refresh_beat	✗	1
-src-tauri/src/taskbar_widget.rs	fn plan_tick_revives_music_only_when_the_worker_is_absent	✓	1
+src-tauri/src/taskbar_widget.rs	fn plan_tick_revives_absent_worker_only_on_the_refresh_beat	✓	1
+src-tauri/src/taskbar_widget.rs	fn plan_tick_revives_absent_worker_only_on_the_refresh_beat	✗	1
 src-tauri/src/taskbar_widget.rs	fn position_locked	✓	2
 src-tauri/src/taskbar_widget.rs	fn position_locked	✗	1
 src-tauri/src/taskbar_widget.rs	fn positioning_chain_projects_every_step_onto_the_main_axis	✗	1
@@ -1542,4 +1542,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2918
+# FLOOR	✗+✓ 总数下界	2920
