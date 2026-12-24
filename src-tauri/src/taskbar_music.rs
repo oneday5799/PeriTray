@@ -22,13 +22,14 @@
 //! ## 会话增删的订阅维护
 //!
 //! `SessionsChanged` 到来时 diff `GetSessions()`：
-//! · 新增会话 → 给它挂 4 个事件回调（媒体属性 / 播放信息 / 播放状态 / 时间线）
+//! · 新增会话 → 给它挂 3 个事件回调（媒体属性 / 播放信息 / 时间线）
 //! · 消失会话 → 退订并 **drop 闭包**
-//! ✗ 闭包持有 `Session` 强引用 ⇒ 不 drop 就等于**会话永不释放**（泄漏）。
+//! ✗ 守卫持有 `Session` 强引用 ⇒ 不 drop 就等于**会话永不释放**（泄漏）。
 //!   这一层第三方库会替调用方做，直连 WinRT 时**得自己做**。
 //!
-//! manager 层那两枚事件（`SessionsChanged` / `CurrentSessionChanged`）由 `ManagerSubscription`
-//! 记账，随 worker 线程退出析构退订——同一件事的另一半：不退订 = 回调比线程活得久。
+//! 会话层那三枚事件（`MediaPropertiesChanged` / `PlaybackInfoChanged` /
+//! `TimelinePropertiesChanged`）由 `Subscription` 记账、manager 层那两枚由 `ManagerSubscription`
+//! 记账，都随 worker 线程退出析构退订——不退订 = 回调比线程活得久，一条事件就能复活线程。
 //!
 //! ## SMTC API 的几个坑（全部由探针实测确认，勿凭直觉改）
 //!
@@ -540,18 +541,15 @@ fn music_worker_loop(rx: Receiver<Cmd>) {
                     cur != ids.iter().collect::<Vec<&String>>()
                 };
                 if changed {
-                    // 退订消失的（drop 闭包 = 解引用 = 不泄漏）
-                    // ✗ `retain` 给的是 `&T` 拿不走所有权 ⇒ 先 `std::mem::take`
-                    //   把要退订的那些**移出来**，再统一退订（退订会 drop 闭包与 session）。
+                    // ✗ `retain` 给的是 `&T` 拿不走所有权 ⇒ 先 `std::mem::take` 把要摘的会话
+                    //   **移出来**，`drop(gone)` 即完成退订（口径只在 `Subscription` 的 `Drop`）。
                     let gone: Vec<Subscription> = std::mem::take(&mut watched)
                         .into_iter()
                         .filter(|(id, _)| !ids.contains(id))
                         .map(|(_, sub)| sub)
                         .collect();
                     watched.retain(|(id, _)| ids.contains(id));
-                    for sub in gone {
-                        sub.unsubscribe();
-                    }
+                    drop(gone);
                     // 订阅新增的
                     for (session, info) in &list {
                         if watched.iter().any(|(id, _)| id == &info.id) {
@@ -569,11 +567,12 @@ fn music_worker_loop(rx: Receiver<Cmd>) {
         refresh_snapshot(&mgr);
         refresh_session_volume();
     }
-    // ✓ 退出顺序：先断 manager 事件源，再清快照。
+    // ✓ 退出顺序：先断 manager 与会话两层事件源，再清快照。
     //   依据：守卫还挂着时一次 SMTC 事件就能 `request_refresh()` → `send_cmd` 复活线程，
-    //   「清空」与「回填」打架；`ManagerSubscription` 的 `Drop` 仍是兜底，漏写本行只是
-    //   顺序退化，不会漏退订。
+    //   「清空」与「回填」打架；两层守卫的 `Drop` 仍是兜底，漏写这两行只是顺序退化，
+    //   不会漏退订。
     drop(manager_events);
+    drop(watched);
     // 线程退出前把快照清空：否则音乐面板会永远停在最后一帧的旧数�
     {
         let mut s = lock_unpoisoned(&SNAPSHOT);
@@ -652,27 +651,57 @@ fn read_session_info(s: &GlobalSystemMediaTransportControlsSession) -> Option<Se
 // 会话订阅
 // ═══════════════════════════════════════════════════════════════════
 
-/// 一个会话上的 4 个事件订阅句柄。
+/// 一个会话上三枚事件订阅的**退订守卫**：持有会话句柄与三枚令牌，析构即退订。
 ///
-/// ✗ `Drop` 时必须退订：闭包持有 `Session` 强引用，不退订 = 闭包永远不释放
-///   = 会话对象泄漏。这正是「失败/退出路径必须清理」那条纪律的适用场景。
+/// ✓ 三枚令牌各自 `Option`，`Drop` 腿只对 `Some` 动手。
+/// ✗ 不得用 `.ok()?` 一类写法把已订成功的那枚连人一起扔掉——「失败路径不得留下成功状态」
+///    在这里的具体形状就是「后一枚订阅失败时前面已订的仍须可退」。
+/// 依据：WinRT 事件在退订之前一直挂着 ⇒ 不退订 = worker 线程死后回调仍能 `request_refresh()`
+///    → `send_cmd` 复活线程；会话层与 manager 层走的是同一条唤醒腿。
+/// 位置：令牌只由 [`subscribe`] 记账、只在本结构的 `Drop` 消费，✗ 不得在别处另写退订腿。
 struct Subscription {
-    media_props: i64,
-    playback_info: i64,
-    timeline: i64,
+    media_props: Option<i64>,
+    playback_info: Option<i64>,
+    timeline: Option<i64>,
+    /// 事件挂在它上面，退订必须经它 ⇒ 必须持一份强引用（RCW 的 clone 只是一次 AddRef）。
     session: GlobalSystemMediaTransportControlsSession,
 }
 
-impl Subscription {
-    fn unsubscribe(self) {
-        let s = &self.session;
-        let _ = s.RemoveMediaPropertiesChanged(self.media_props);
-        let _ = s.RemovePlaybackInfoChanged(self.playback_info);
-        let _ = s.RemoveTimelinePropertiesChanged(self.timeline);
-        crate::process::append_verbose_log("[music] 已退订会话事件");
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        // ✓ 三枚腿各自取自己那枚令牌：一枚退订失败不带走其余两枚（共用一条守卫即违反本条）。
+        // ✓ 退订失败只落详细级：这里是线程出口与会话消失腿，既无处通知用户也不影响后续
+        //   ⇒ 属「不可上报」一类，落标准级会把每次正常退出都刷成噪音。
+        if let Some(token) = self.media_props {
+            if let Err(e) = self.session.RemoveMediaPropertiesChanged(token) {
+                crate::process::append_verbose_log(&format!(
+                    "[music] 退订 MediaPropertiesChanged 失败: {e}"
+                ));
+            }
+        }
+        if let Some(token) = self.playback_info {
+            if let Err(e) = self.session.RemovePlaybackInfoChanged(token) {
+                crate::process::append_verbose_log(&format!(
+                    "[music] 退订 PlaybackInfoChanged 失败: {e}"
+                ));
+            }
+        }
+        if let Some(token) = self.timeline {
+            if let Err(e) = self.session.RemoveTimelinePropertiesChanged(token) {
+                crate::process::append_verbose_log(&format!(
+                    "[music] 退订 TimelinePropertiesChanged 失败: {e}"
+                ));
+            }
+        }
     }
 }
 
+/// 订阅一个会话的三枚事件，**边订边记账**后交回守卫：先立一枚全 `None` 的守卫，
+/// 逐枚把令牌写进它，任一枚失败就地交回 `None`——已订的那几枚随守卫析构退掉。
+///
+/// 依据：会话集合每变一轮就要重订一遍，半途失败若丢令牌 = 每轮漏几枚没人退的常驻回调；
+///   与 [`subscribe_manager`] 「两枚各自独立、一枚失败不带走另一枚」同一条口径。
+/// 位置：退订口径在 [`Subscription`] 的 `Drop`，本函数只负责记账。
 fn subscribe(session: &GlobalSystemMediaTransportControlsSession) -> Option<Subscription> {
     use windows::Foundation::TypedEventHandler;
     use windows::Media::Control::{
@@ -685,7 +714,7 @@ fn subscribe(session: &GlobalSystemMediaTransportControlsSession) -> Option<Subs
     //   `sender: Option<&Session>` ⇒ 不需要 clone 进去。
     //   这不是风格问题：闭包若捕获 `Session` 就是一条**强引用**，
     //   而 WinRT 事件是**长生命**的（退订前一直挂着）⇒ 会话对象永远不释放 = 泄漏。
-    //   会话由 `Subscription.session` 字段持有，`unsubscribe` 时随 self 一起 drop。
+    //   会话由 `Subscription.session` 字段持有，退订随守卫析构发生。
     let fire = |tag: &str| {
         SESSION_EPOCH.fetch_add(1, Ordering::AcqRel);
         if crate::config::verbose_log_enabled() {
@@ -694,44 +723,61 @@ fn subscribe(session: &GlobalSystemMediaTransportControlsSession) -> Option<Subs
         request_refresh();
     };
 
-    let media_props = session
-        .MediaPropertiesChanged(&Handler::<MediaPropertiesChangedEventArgs>::new(
-            move |_, _| {
-                fire("media_props");
-                // ⚠ `TypedEventHandler` 的闭包返回 `Result<()>`，不是 `()`
-                Ok(())
-            },
-        ))
-        .ok()?;
+    let mut guard = Subscription {
+        media_props: None,
+        playback_info: None,
+        timeline: None,
+        session: session.clone(),
+    };
+
+    let mp_handler = Handler::<MediaPropertiesChangedEventArgs>::new(move |_, _| {
+        fire("media_props");
+        // ⚠ `TypedEventHandler` 的闭包返回 `Result<()>`，不是 `()`
+        Ok(())
+    });
+    guard.media_props = match session.MediaPropertiesChanged(&mp_handler) {
+        Ok(token) => Some(token),
+        Err(e) => {
+            crate::process::append_verbose_log(&format!(
+                "[music] 订阅 MediaPropertiesChanged 失败: {e}"
+            ));
+            return None;
+        }
+    };
 
     // ⚠ **平台没有独立的 `PlaybackStateChanged` 事件**（实测：该 crate 的 session
     //   只有 Timeline/PlaybackInfo/MediaProperties 三个）⇒ 播放状态变化由
     //   `PlaybackInfoChanged` 一并覆盖。**别照抄第三方库那份四事件列表**
     //   （它有独立事件，本仓直连 WinRT 没有）。
-    let playback_info = session
-        .PlaybackInfoChanged(&Handler::<PlaybackInfoChangedEventArgs>::new(
-            move |_, _| {
-                fire("playback_info");
-                Ok(())
-            },
-        ))
-        .ok()?;
+    let pi_handler = Handler::<PlaybackInfoChangedEventArgs>::new(move |_, _| {
+        fire("playback_info");
+        Ok(())
+    });
+    guard.playback_info = match session.PlaybackInfoChanged(&pi_handler) {
+        Ok(token) => Some(token),
+        Err(e) => {
+            crate::process::append_verbose_log(&format!(
+                "[music] 订阅 PlaybackInfoChanged 失败: {e}"
+            ));
+            return None;
+        }
+    };
 
-    let timeline = session
-        .TimelinePropertiesChanged(&Handler::<TimelinePropertiesChangedEventArgs>::new(
-            move |_, _| {
-                fire("timeline");
-                Ok(())
-            },
-        ))
-        .ok()?;
+    let tl_handler = Handler::<TimelinePropertiesChangedEventArgs>::new(move |_, _| {
+        fire("timeline");
+        Ok(())
+    });
+    guard.timeline = match session.TimelinePropertiesChanged(&tl_handler) {
+        Ok(token) => Some(token),
+        Err(e) => {
+            crate::process::append_verbose_log(&format!(
+                "[music] 订阅 TimelinePropertiesChanged 失败: {e}"
+            ));
+            return None;
+        }
+    };
 
-    Some(Subscription {
-        media_props,
-        playback_info,
-        timeline,
-        session: session.clone(),
-    })
+    Some(guard)
 }
 
 // ═══════════════════════════════════════════════════════════════════
@@ -1481,8 +1527,8 @@ mod tests {
 
     /// 判据：manager 层**每一枚**事件订阅都必须有同名的 `Remove*` 退订腿，缺哪一枚就点名哪一枚。
     /// 依据：WinRT 退订要真机 COM，单测构造不出管理器 ⇒ 只能钉调用点文本（同文件的会话级
-    ///   `Subscription::unsubscribe` 就是无测先例）；不退订的后果是回调与线程死活无关地常驻，
-    ///   一次媒体事件就能唤醒并复活 worker。
+    ///   `every_session_event_subscription_has_a_matching_remove` 与之并列）；不退订的后果是
+    ///   回调与线程死活无关地常驻，一次媒体事件就能唤醒并复活 worker。
     /// ✓ 判定面必须先剥注释：不剥等于把「写了这行注释」当成「做了这件事」——摘掉调用、留一句
     ///   提到它的注释照样绿。
     /// ✓ 配对按**事件名**判：缺哪一枚就要点名哪一枚。
@@ -1563,6 +1609,118 @@ mod tests {
                 "退订腿 {event} 没有自己的取令牌守卫：一枚订阅失败会连带另一枚不退"
             );
             window_start = *call_at;
+        }
+    }
+
+    /// 判据：会话级**每一枚**事件订阅都必须有同名的 `Remove*` 退订腿，缺哪一枚就点名哪一枚。
+    /// 依据：会话回调与 manager 层走同一条唤醒腿（`fire` → `request_refresh` → `send_cmd`
+    ///   复活线程）；单测构造不出 SMTC 会话 ⇒ 只能钉调用点文本（同文件的 manager 用例同一手法）。
+    /// ✓ 判定面必须先剥注释：不剥等于把「写了这行注释」当成「做了这件事」——摘掉调用、留一句
+    ///   提到它的注释照样绿。
+    /// ✓ 配对按**事件名**判：缺哪一枚就要点名哪一枚。
+    /// ✗ 不得写成「命中数相等」一类计数式判定——换名的加减两手都能蒙过计数。
+    /// ✓ 每一枚退订调用前都必须有**它自己的** `if let Some` 取令牌守卫（相邻两枚之间也算）：
+    ///   三枚共用一条守卫 = 一枚订阅失败就把其余两枚的退订一起带走。
+    /// ✓ 每一枚订阅腿都必须「边订边记账」：腿内要有显式失败出口，✗ 不得退回 `.ok()?` 半途返回
+    ///   ——那是「失败路径留下成功状态」在会话层的第二种形状（守卫从未构造，已订的无处可退）。
+    /// 位置：切片从守卫结构的声明起、到下一段的第一个函数为止，测试模块整体落在它之后 ⇒
+    ///   本用例自己的字面量进不了判定面（切片里出现 `#[test]` 说明锚点已落进测试模块，直接判红）。
+    /// 剥注释的唯一实现点是 `lan_control::events::strip_comments`（跨模块门面），✗ 不得在此另写一份。
+    /// 可证伪：注释掉 `RemovePlaybackInfoChanged` 那一整块 ⇒ 红并点名 `PlaybackInfoChanged`；
+    ///   三枚退订合成一条共用守卫 ⇒ 红并点名第一枚；第 2 枚订阅腿退回 `.ok()?` ⇒ 红并点名它；
+    ///   给 `subscribe` 补一枚没有退订腿的事件 ⇒ 红并点名该枚。
+    #[test]
+    fn every_session_event_subscription_has_a_matching_remove() {
+        // ✓ 两枚锚点串都必须拆成两段拼出来：写成一条字面量会让首次命中落在本用例这两行上
+        //   ⇒ 切片起点或终点退进测试模块（下面的 `#[test]` 守卫正是为此而设，注入实测即红）。
+        const ANCHOR: &str = concat!("struct ", "Subscription {");
+        const ANCHOR_END: &str = concat!("fn dev_empty_", "artist_enabled");
+        const RECEIVER: &str = "session.";
+        const OWN_GUARD: &str = "if let Some(";
+        const FAILURE_EXIT: &str = "return None";
+        const DISCARD: &str = ".ok()?";
+        let src = include_str!("taskbar_music.rs");
+        let at = src
+            .find(ANCHOR)
+            .expect("会话退订守卫已不在订阅段之前 ⇒ 切片起点锚点失效");
+        let end = src
+            .find(ANCHOR_END)
+            .expect("会话订阅段之后的锚点已失效 ⇒ 切片终点无从确定");
+        assert!(
+            end > at,
+            "会话订阅的两枚锚点已换序 ⇒ 判定面是空集，不得当成干净放行"
+        );
+        let stripped = crate::lan_control::events::strip_comments(&src[at..end]);
+        assert!(
+            !stripped.contains("#[test]"),
+            "会话订阅的判定面里卷进了测试代码 ⇒ 锚点已落到测试模块之内"
+        );
+
+        let mut subscribed: Vec<(&str, usize)> = Vec::new();
+        // 退订腿记「事件名 + 调用点在剥注释文本里的字节偏移」，偏移供守卫独立性判定用
+        let mut removals: Vec<(&str, usize)> = Vec::new();
+        let mut base = 0usize;
+        let mut rest = stripped.as_str();
+        while let Some(head) = rest.find(RECEIVER) {
+            let call_at = base + head + RECEIVER.len();
+            let tail = &rest[head + RECEIVER.len()..];
+            let name_end = tail
+                .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .unwrap_or(tail.len());
+            let name = &tail[..name_end];
+            base = call_at;
+            rest = tail;
+            // `session.` 后面不紧跟 `(` ⇒ 不是会话上的调用（字段声明 / 路径中段），跳过
+            if !tail[name_end..].starts_with('(') {
+                continue;
+            }
+            if let Some(event) = name.strip_prefix("Remove") {
+                removals.push((event, call_at));
+            } else if name.ends_with("Changed") {
+                subscribed.push((name, call_at));
+            }
+        }
+        let removed: Vec<&str> = removals.iter().map(|(event, _)| *event).collect();
+        assert!(
+            !subscribed.is_empty(),
+            "一枚会话事件订阅都没扫到 ⇒ 扫描失效，不得当成干净放行"
+        );
+        for (event, _) in &subscribed {
+            assert!(
+                removed.contains(event),
+                "会话事件 {event} 只订不退：线程死后它的回调仍能唤醒并复活 worker"
+            );
+        }
+        for event in &removed {
+            assert!(
+                subscribed.iter().any(|(name, _)| name == event),
+                "退订腿 {event} 找不到对应订阅 ⇒ 守卫字段与订阅腿已不同源"
+            );
+        }
+        // 上一枚退订之后、本枚退订之前必须再出现一次取令牌守卫，否则这几枚共用同一条守卫
+        let mut window_start = 0usize;
+        for (event, call_at) in &removals {
+            assert!(
+                stripped[window_start..*call_at].contains(OWN_GUARD),
+                "退订腿 {event} 没有自己的取令牌守卫：一枚订阅失败会连带其余几枚不退"
+            );
+            window_start = *call_at;
+        }
+        // 每一枚订阅腿的窗口 = 本枚调用点到下一枚调用点（最后一枚到判定面末尾）
+        for (idx, (event, call_at)) in subscribed.iter().enumerate() {
+            let next = match subscribed.get(idx + 1) {
+                Some((_, at)) => *at,
+                None => stripped.len(),
+            };
+            let leg = &stripped[*call_at..next];
+            assert!(
+                leg.contains(FAILURE_EXIT),
+                "订阅腿 {event} 没有显式失败出口：半途失败时守卫已订的那几枚无处交回"
+            );
+            assert!(
+                !leg.contains(DISCARD),
+                "订阅腿 {event} 用 .ok()? 半途返回：已订成功的令牌连人一起丢掉，永不退订"
+            );
         }
     }
 }

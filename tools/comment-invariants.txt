@@ -856,9 +856,11 @@ src-tauri/src/taskbar_music.rs	<file>	✗	5
 src-tauri/src/taskbar_music.rs	const CMD_TX	✓	2
 src-tauri/src/taskbar_music.rs	const COVER_CACHE	✓	1
 src-tauri/src/taskbar_music.rs	const COVER_CACHE	✗	1
+src-tauri/src/taskbar_music.rs	const DISCARD	✓	2
+src-tauri/src/taskbar_music.rs	const DISCARD	✗	1
 src-tauri/src/taskbar_music.rs	const MAX_DECODE_PX	✗	1
-src-tauri/src/taskbar_music.rs	const OWN_GUARD	✓	2
-src-tauri/src/taskbar_music.rs	const OWN_GUARD	✗	1
+src-tauri/src/taskbar_music.rs	const OWN_GUARD	✓	4
+src-tauri/src/taskbar_music.rs	const OWN_GUARD	✗	3
 src-tauri/src/taskbar_music.rs	const PLAYPAUSE_POLL_MAX	✓	1
 src-tauri/src/taskbar_music.rs	const PLAYPAUSE_POLL_MAX	✗	2
 src-tauri/src/taskbar_music.rs	const SERIAL	✓	2
@@ -880,18 +882,20 @@ src-tauri/src/taskbar_music.rs	fn dead_worker_releases_single_flight_and_rearms_
 src-tauri/src/taskbar_music.rs	fn decode_cover	✓	1
 src-tauri/src/taskbar_music.rs	fn decode_cover	✗	1
 src-tauri/src/taskbar_music.rs	fn dev_artist_gate_blanks_only_when_enabled	✓	1
-src-tauri/src/taskbar_music.rs	fn drop	✓	3
+src-tauri/src/taskbar_music.rs	fn drop	✓	5
 src-tauri/src/taskbar_music.rs	fn drop	✗	1
 src-tauri/src/taskbar_music.rs	fn encode_cover_jpeg_base64_composites_premultiplied_rgba	✓	3
 src-tauri/src/taskbar_music.rs	fn encode_cover_jpeg_base64_composites_premultiplied_rgba	✗	2
 src-tauri/src/taskbar_music.rs	fn every_manager_event_subscription_has_a_matching_remove	✓	1
+src-tauri/src/taskbar_music.rs	fn every_session_event_subscription_has_a_matching_remove	✓	1
 src-tauri/src/taskbar_music.rs	fn fnv1a	✓	1
 src-tauri/src/taskbar_music.rs	fn music_worker_loop	✓	4
 src-tauri/src/taskbar_music.rs	fn music_worker_loop	✗	4
 src-tauri/src/taskbar_music.rs	fn notify_widget	✗	1
 src-tauri/src/taskbar_music.rs	fn playpause_poll_budget_must_stay_below_the_fallback_interval	✓	1
 src-tauri/src/taskbar_music.rs	fn playpause_poll_budget_must_stay_below_the_fallback_interval	✗	1
-src-tauri/src/taskbar_music.rs	fn read_session_info	✗	1
+src-tauri/src/taskbar_music.rs	fn read_session_info	✓	1
+src-tauri/src/taskbar_music.rs	fn read_session_info	✗	2
 src-tauri/src/taskbar_music.rs	fn refresh_session_volume	✓	2
 src-tauri/src/taskbar_music.rs	fn refresh_session_volume	✗	1
 src-tauri/src/taskbar_music.rs	fn refresh_snapshot	✓	3
@@ -1555,4 +1559,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2949
+# FLOOR	✗+✓ 总数下界	2961
