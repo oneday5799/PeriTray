@@ -1152,6 +1152,16 @@ mod tests {
         false
     }
 
+    /// ✓ 动 `WORKER_GEN` / `CMD_TX` 的用例必须**整段串行**（含用例内部的 `send_cmd`）。
+    /// 依据：单飞槽与通道槽是进程级全局，`cargo test` 默认多线程跑用例 ⇒ 并发的另一条
+    ///   用例会把「此刻没有 worker 在跑」这个前提踩成「别人正占着槽」，
+    ///   于是「必须认领成功」与「必须拒绝再起」两侧都能随机翻面。
+    /// 位置：本模块内凡碰这两枚全局的用例，第一行就取该守卫并持有到用例结束。
+    fn worker_guard() -> std::sync::MutexGuard<'static, ()> {
+        static SERIAL: Mutex<()> = Mutex::new(());
+        lock_unpoisoned(&SERIAL)
+    }
+
     /// ✓ **后台线程自灭后必须能被重新拉起，且命令通道跟着换代**。
     ///
     /// 根因：单飞标志是一次性布尔，线程在「取 SMTC 会话管理器失败」那条腿上直接 return，
@@ -1163,6 +1173,7 @@ mod tests {
     ///   （那会 `CoInitializeEx` 并无超时等 WinRT）。
     #[test]
     fn dead_worker_releases_single_flight_and_rearms_channel() {
+        let _guard = worker_guard();
         // ① 第一代：桩线程取一条命令就返回
         let first = std::sync::Arc::new(Mutex::new(Vec::<Cmd>::new()));
         let sink = first.clone();
@@ -1212,6 +1223,116 @@ mod tests {
             "第二代线程只能收到换装后通道里的命令"
         );
         // 收尾：等第二代桩线程退出并复位，✗ 不得把全局状态留给其他用例
+        assert!(
+            wait_until(2000, || !worker_started()),
+            "桩线程退出后代际必须回到 0"
+        );
+    }
+
+    /// ✓ **`send_cmd` 遇到断开的通道必须当场复活线程并把那条命令投进去**。
+    ///
+    /// 根因：旧实现 `send` 失败只落一行日志就返回，而 `ensure_music_worker` 的三个调用点都
+    ///   不在定时循环上 ⇒ 没有任何后续触发会补起线程；`cmd_play_pause()` 返回 `()`、
+    ///   LAN 命令层回 `Ok` ⇒ 用户按了键、界面以为切了，实际什么都没发生。
+    /// 可证伪：删掉 `send_cmd_reviving` 的复活腿（退回旧实现）⇒ ①② 两段同批转红；
+    ///   把 `CMD_TX` 换回只在首次写入的 `OnceLock` ⇒ ② 转红。
+    /// ✓ 桩线程体必须**持续收直到显式叫停**（真 worker 是循环）：一次性的桩会在补投落地前
+    ///   就复位代际，①「由假变真」就退化成看调度的断言。
+    #[test]
+    fn send_cmd_revives_a_dead_channel_and_redelivers() {
+        let _guard = worker_guard();
+        // 前置：起一枚立刻返回的桩线程并等它退出 ⇒ 造出「worker 自灭」的真实现场
+        //   （代际已复位、`CMD_TX` 里留着接收端已析构的旧 `Sender`）。
+        //   ✗ 不得手改这两枚全局造状态——手改会把「出口复位腿是否真的跑过」一起抹掉。
+        assert!(spawn_worker(|_rx| {}), "前置桩线程必须能认领代际");
+        assert!(
+            wait_until(2000, || !worker_started()),
+            "前置桩线程必须已退出，否则本条测的是幂等腿而不是复活腿"
+        );
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let got = std::sync::Arc::new(Mutex::new(Vec::<Cmd>::new()));
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // ✓ 投递要放到另一条线程上、并等它**有界**完成：哪天有人把复活调用挪进 `CMD_TX`
+        //   锁内，`spawn_worker` 会在这把非重入锁上自锁 ⇒ 本断言 2s 后转红，
+        //   ✗ 而不是让整个测试进程挂死（挂死会拖着一旁所有用例一起超时，看不出谁的锅）。
+        let stopping = stop.clone();
+        let received = got.clone();
+        let finished = done.clone();
+        std::thread::spawn(move || {
+            send_cmd_reviving(Cmd::PlayPause, move |rx| {
+                while !stopping.load(Ordering::Acquire) {
+                    if let Ok(cmd) = rx.recv_timeout(Duration::from_millis(20)) {
+                        lock_unpoisoned(&received).push(cmd);
+                    }
+                }
+            });
+            finished.store(true, Ordering::Release);
+        });
+        assert!(
+            wait_until(2000, || done.load(Ordering::Acquire)),
+            "send_cmd 不能在自己的锁上自锁（复活调用点必须在锁外）"
+        );
+        // ① 复活腿：代际必须由 0 变非 0（旧码在这里恒 0，只留下一行日志）
+        assert!(
+            worker_started(),
+            "通道断开后必须当场复活后台线程，只记日志等于静默吞掉按键"
+        );
+        // ② 补投腿：命令必须落进**换装后的新通道**，而不是被丢进旧 Sender
+        assert!(
+            wait_until(2000, || !lock_unpoisoned(&got).is_empty()),
+            "复活后必须重新取一次通道补投，否则用户那一次按键仍然丢失"
+        );
+        assert_eq!(
+            lock_unpoisoned(&got).clone(),
+            vec![Cmd::PlayPause],
+            "复活那一趟只许补投一次"
+        );
+        // ③ 幂等腿：复活成功后紧接着再投，不得再起第二条线程（`WORKER_GEN` 只能被认领一次）
+        send_cmd_reviving(Cmd::Next, |_| {});
+        assert!(
+            wait_until(2000, || lock_unpoisoned(&got).len() == 2),
+            "第二条命令必须继续落进同一代通道"
+        );
+        assert_eq!(
+            lock_unpoisoned(&got).clone(),
+            vec![Cmd::PlayPause, Cmd::Next]
+        );
+        // 收尾：叫停桩线程并等代际归零，✗ 不得把全局状态留给其他用例
+        stop.store(true, Ordering::Release);
+        assert!(
+            wait_until(2000, || !worker_started()),
+            "桩线程退出后代际必须回到 0（否则下一条用例的起点就不成立）"
+        );
+    }
+
+    /// ✓ **通道从没装过（`CMD_TX` 为 `None`）时也必须复活并投出去**——旧实现对这一支整段跳过，
+    /// 连日志都不打（`if let Some(tx)` 把 `None` 直接吞了）。
+    /// 依据：这一支是真机可达路径，「worker 还没起就有命令进来」在按需启动的口径下必然出现。
+    /// 可证伪：把复活腿塞回 `if let Some(tx) = tx { … }` 块内 ⇒ 本条转红（线程起不来）。
+    #[test]
+    fn send_cmd_revives_from_an_unset_channel() {
+        let _guard = worker_guard();
+        // 前置：把通道退回进程初态「从未装过」。✗ 这是**用例侧**的复位，生产写手仍只有
+        //   [`spawn_worker`]（判据在 `CMD_TX` 头上），故整段留在 `#[cfg(test)]` 模块里。
+        *lock_unpoisoned(&CMD_TX) = None;
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let got = std::sync::Arc::new(Mutex::new(Vec::<Cmd>::new()));
+        let stopping = stop.clone();
+        let received = got.clone();
+        send_cmd_reviving(Cmd::PlayPause, move |rx| {
+            while !stopping.load(Ordering::Acquire) {
+                if let Ok(cmd) = rx.recv_timeout(Duration::from_millis(20)) {
+                    lock_unpoisoned(&received).push(cmd);
+                }
+            }
+        });
+        assert!(worker_started(), "`CMD_TX` 为空同样要复活后台线程");
+        assert!(
+            wait_until(2000, || !lock_unpoisoned(&got).is_empty()),
+            "空通道复活后必须补投，否则第一次按键仍然被吞"
+        );
+        assert_eq!(lock_unpoisoned(&got).clone(), vec![Cmd::PlayPause]);
+        stop.store(true, Ordering::Release);
         assert!(
             wait_until(2000, || !worker_started()),
             "桩线程退出后代际必须回到 0"
@@ -1367,18 +1488,49 @@ pub enum Cmd {
 ///
 /// ✓ 必须是**可换装**的槽而不是 `OnceLock`：worker 自灭后重起的是另一条通道，
 ///   旧 `Sender` 的接收端已随旧线程析构 ⇒ 发进去只会被丢弃，自愈只剩显示、
-///   控制键（播放 / 上下曲）全哑。写入点只有 [`spawn_worker`] 一处。
+///   控制键（播放 / 上下曲）全哑。生产写入点只有 [`spawn_worker`] 一处。
 static CMD_TX: Mutex<Option<Sender<Cmd>>> = Mutex::new(None);
 
 /// 投递一条控制命令（**fire-and-forget**，UI 线程零等待）。
+///
+/// ✓ 通道不可用时必须**当场复活后台线程并补投一次**（`send` 失败与 `CMD_TX` 为空**两支都要**）：
+/// ✓ 复活只许经 [`spawn_worker`]，本函数不得自己装通道、不得自己复位代际。
+/// 依据：`Sender::send` 失败 ⇔ 接收端已随 worker 线程析构；而 `ensure_music_worker` 的三个调用点
+///   （进程启动 / `apply_from_config` 挂载决策 / 起服）都不在定时循环上，这条路径**没有**
+///   「下一轮自动收敛」⇒ 只记日志等于「用户按了播放键、界面以为切了、实际什么都没发生」，
+///   正面撞 AGENTS「失败后状态与用户操作不一致的一律不得静默」。
+/// 位置：`WORKER_GEN` 与 `CMD_TX` 的写手只有 [`spawn_worker`]，本函数只是它的又一个调用点。
 pub fn send_cmd(cmd: Cmd) {
+    send_cmd_reviving(cmd, music_worker_loop)
+}
+
+/// [`send_cmd`] 的实现体，**复活线程体可注入**（沿用 [`spawn_worker`] 的取向：生产传真身、
+/// 用例传桩）。
+/// 依据：真 `music_worker_loop` 一进门就 `CoInitializeEx` 并无超时等 WinRT，单测调它 = 挂死。
+fn send_cmd_reviving(cmd: Cmd, revive: impl FnOnce(Receiver<Cmd>) + Send + 'static) {
     // ✓ 锁内只取 `Sender` 的克隆（纯内存），`send` 在锁外——持锁发送等于把通道内部锁
     //   叠在 `CMD_TX` 上，而这条边不在锁序白名单里。
+    // ✓ 守卫是语句级临时量，本行结束即放锁 ⇒ 下面的复活调用点天然在锁外
+    //   （`spawn_worker` 自己要拿 `CMD_TX` 换装，持锁调用即自死锁）。
     let tx = lock_unpoisoned(&CMD_TX).as_ref().cloned();
     if let Some(tx) = tx {
-        if tx.send(cmd).is_err() {
-            crate::process::append_log("[music] 命令通道已断开（后台线程已退出？）");
+        if tx.send(cmd).is_ok() {
+            return;
         }
+    }
+    // ── 没投出去：要么从没起过线程（`None`），要么接收端已随线程析构 ──────────
+    // ✗ 重试只做一次：不轮询、不退避等待、不引入第二条唤醒原语——本函数会在 UI 线程与
+    //   异步上下文上被调用，任何等待都可能把「worker 卡死」放大成「整个界面假死」。
+    crate::process::append_log("[music] 命令通道不可用 ⇒ 复活后台线程后补投一次");
+    spawn_worker(revive);
+    // ⚠ 单飞 CAS 失败到 `*CMD_TX = Some(tx)` 之间有数条指令的窗口：并发复活者已认领代际
+    //   却还没换装通道，这里读到的仍是旧 `Sender` ⇒ 补投照样失败。
+    //   ✗ 不加自旋、不做二次重试（为一个数指令宽的窗口轮询不值，代价是丢一次按键），
+    //   只落标准级日志说明实况，真机排查据此能区分「线程没起」与「抢在窗口里撞上」。
+    match lock_unpoisoned(&CMD_TX).as_ref().cloned() {
+        Some(tx) if tx.send(cmd).is_ok() => {}
+        Some(_) => crate::process::append_log("[music] 补投仍失败（本代刚被别处抢先复活）"),
+        None => crate::process::append_log("[music] 补投仍失败（复活后通道仍未装上）"),
     }
 }
 
