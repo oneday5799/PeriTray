@@ -182,6 +182,15 @@
       showError("lan.unreachable");
       return;
     }
+    // ✓ 判据：会话还在就直接进控制页，且必须赶在档位切换之前 `return`——跳转前切档位会闪一帧
+    //   必填输入框的表单。✗ 不得为此加超时或重试：载荷缺席照旧停在要码档（fail-closed）。
+    // 依据：书签 / 历史恢复 `/login.html` 时页面上的会话往往仍然有效，而 `authenticated` 是后端
+    //   契约里的恒序列化字段（`server.rs` 的 `bootstrap_payload` 按同一枚 `csrf` 存在与否给出），
+    //   popup 侧的传输层早已拿它分流（`lan-transport.js` 的 `boot()`）⇒ 再敲一遍 16 字符没有意义。
+    if (info.authenticated === true) {
+      location.replace(POPUP_URL);
+      return;
+    }
     // ✓ 档位只认引导载荷里**明确的** `false`：字段缺席 / 非布尔一律停在要码档。
     // 依据：`code_required` 在 `server.rs::bootstrap_payload` 是恒序列化字段，缺席只可能是
     //   「服务端比本页旧」——对旧服务端放开无码提交只会换来一个 401，而误判成要码不损失任何可达性。
