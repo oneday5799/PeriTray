@@ -98,8 +98,9 @@ CHECKS = [
         # ✓ 判据：本段只声称**桌面视口**下的计算高——起窗走 `--window-size=1000,800`（见
         #   `launch()`）且全程不发 `Emulation.setDeviceMetricsOverride`，窄屏媒体查询把靶高
         #   压下去时本段恒绿 ⇒ ✗ 标题不得写成「触摸靶达标」的证明。
-        # 依据：44px 是 `lan.css` 头部那条触控下限的口径；手机视口的真实靶高另由 CDP 手机仿真档
-        #   （窄屏 + 手机 UA）实测覆盖，不在本脚本的观测面内。
+        # 依据：44px 是 `lan.css` 头部那条触控下限的口径；手机窄屏下的真实靶高**不在本脚本的
+        #   观测面内**——本段不起仿真、不发 `Emulation.setDeviceMetricsOverride`，窄屏媒体查询
+        #   把靶高压下去时这里照样绿，只能由控制方在真机 / CDP 手机仿真档人工核那一次。
         # 判据：数量也必须在册——`min()` 对空集回 None 时若不看数量就会「绿」。
         "assert": lambda o: (
             o["count"] > 0 and o["min_height"] is not None and o["min_height"] >= 44,
