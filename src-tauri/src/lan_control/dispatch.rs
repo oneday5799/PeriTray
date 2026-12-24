@@ -2760,4 +2760,201 @@ mod tests {
             "三枚发送位一处字面量实参都没扫到 ⇒ 扫描失效，不得当成干净放行"
         );
     }
+
+    // ── 本机 invoke 名 ↔ generate_handler 注册表对账 ──────
+
+    /// 判据：把 `src-tauri/dist` 递归摊平成 `(相对路径, 剥注释正文)`，只收 `.js` / `.html`。
+    /// 依据：`tauri.conf.json` 的 `frontendDist = "dist"` ⇒ 这个目录就是随二进制内嵌的前端全集；
+    ///   上一主题的 `ASSETS` 语料只有 14 个文件，桌面设置页的 `settings.html` 与八支
+    ///   `settings*.js` 都不在它里面，拿它当本机命令面的口径会整批漏掉（两侧去重名数恰好都叫
+    ///   「61」，是不同事实，✗ 不得混用）。相对路径用 `/` 拼接，免得判定与报错文案跟着平台分隔符走。
+    /// ✓ 目录必须递归枚举后排序，✗ 不得改成手写文件名清单——新增一支脚本要自动进语料。
+    /// ✓ 摊平结果必须盖住 `ASSETS` 的每一行、且含 `settings.html`：两条都是防「口径被悄悄收窄」，
+    ///   少了它们，把这份语料替换成上一主题那 14 个文件时本模块仍全绿。
+    /// ⚠ 样式文件不在收集范围内（CSS 里没有 `invoke(` 调用位），上面的覆盖守卫按同一后缀跳过它们，
+    ///   ✗ 不得把守卫写成「路由表全表都在摊平结果里」——那会因 3 个样式行恒红。
+    /// 可证伪：把摊平根从 `dist` 收窄成 `dist/scripts` ⇒ 本模块两支用例同时红在覆盖守卫（点名 `/popup.html`）。
+    fn dist_frontend_sources() -> Vec<(String, String)> {
+        fn walk(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<(String, String)>) {
+            let entries = std::fs::read_dir(dir)
+                .unwrap_or_else(|e| panic!("前端目录读不出来 {}: {e}", dir.display()));
+            for entry in entries {
+                let path = entry
+                    .unwrap_or_else(|e| panic!("前端目录条目读不出来 {}: {e}", dir.display()))
+                    .path();
+                if path.is_dir() {
+                    walk(&path, root, out);
+                    continue;
+                }
+                let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+                if ext != "js" && ext != "html" {
+                    continue;
+                }
+                let raw = std::fs::read_to_string(&path)
+                    .unwrap_or_else(|e| panic!("前端文件读不出来 {}: {e}", path.display()));
+                let code = crate::lan_control::events::strip_comments(&raw);
+                let code = if ext == "html" {
+                    strip_html_comments(&code)
+                } else {
+                    code
+                };
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().to_string())
+                    .collect::<Vec<String>>()
+                    .join("/");
+                out.push((rel, code));
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("dist");
+        let mut out: Vec<(String, String)> = Vec::new();
+        walk(&root, &root, &mut out);
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        assert!(
+            !out.is_empty(),
+            "dist 摊平结果为空 ⇒ 目录口径失效，不得当成干净放行"
+        );
+        for (path, ..) in crate::lan_control::assets::ASSETS {
+            if !path.ends_with(".js") && !path.ends_with(".html") {
+                continue;
+            }
+            let rel = path.trim_start_matches('/');
+            assert!(
+                out.iter().any(|(f, _)| f == rel),
+                "路由表里的 {path} 不在 dist 摊平结果里 ⇒ 语料覆盖面比发布面窄"
+            );
+        }
+        assert!(
+            out.iter().any(|(f, _)| f == "settings.html"),
+            "语料里没有 settings.html ⇒ 被收窄成了局域网那份，本机命令面整批脱保"
+        );
+        out
+    }
+
+    /// 判据：从一段前端正文取出所有 `invoke(` 调用位的首实参字面量。
+    /// 依据：`invoke` 前一枚字符不得是标识符字符（防同名后缀误命中），但**允许** `.`——
+    ///   `core.invoke(…)` 与裸 `invoke(…)` 是同一命令面（`common.js` 的包装最终转它）；
+    ///   `lanInvoke` 的 `I` 大写 ⇒ 大小写敏感天然把局域网名单挡在本口径之外，两套名单不会串。
+    /// ✓ 只认字面量实参：`invoke(args)` 那类节流/重发包装的变量腿不在判定面内。
+    fn invoke_literal_names(code: &str) -> Vec<&str> {
+        let bytes = code.as_bytes();
+        let mut out: Vec<&str> = Vec::new();
+        let mut at = 0usize;
+        while let Some(pos) = code[at..].find("invoke(") {
+            let start = at + pos;
+            at = start + "invoke(".len();
+            if start > 0 {
+                let p = bytes[start - 1];
+                if p.is_ascii_alphanumeric() || p == b'_' || p == b'$' {
+                    continue;
+                }
+            }
+            out.extend(quoted_literals(first_argument(&code[at..])));
+        }
+        out
+    }
+
+    /// 判据：本机命令注册表 = `main.rs` 里 `tauri::generate_handler![…]` 列表中的 `commands::名`，
+    ///   且该标记在全文必须恰好出现一次。
+    /// 依据：`include_str!` 读源码文本再扫 ⇒ 新增注册自动纳入覆盖，与 `model.rs` 扫错误码同一手法；
+    ///   出现两枚（例如测试模块里也写一份）时按「首个」切片会让对账面静默换边 ⇒ 计数即红。
+    ///   宏体里的说明行是 `//` 注释，必须先过 `strip_comments`，否则注释中的命令名会被当成注册项。
+    /// 位置：注册入口只有 `.invoke_handler(...)` 这一处，✗ 不得再扫别处的 `commands::` 引用来凑名单。
+    /// 可证伪：在 `main.rs` 靠前的位置多放一枚该标记的字符串字面量 ⇒ 本模块两支用例同时红在计数断言。
+    fn registered_handler_names() -> Vec<String> {
+        const MARKER: &str = "tauri::generate_handler![";
+        let src = crate::lan_control::events::strip_comments(include_str!("../main.rs"));
+        assert_eq!(
+            src.matches(MARKER).count(),
+            1,
+            "main.rs 里的注册标记不是恰好一枚，按首个切体会让对账面换边"
+        );
+        let at = src.find(MARKER).expect("main.rs 必须注册命令处理器");
+        let tail = &src[at + MARKER.len()..];
+        let end = tail.find("])").expect("注册列表必须闭合");
+        let mut names: Vec<String> = Vec::new();
+        let mut rest = &tail[..end];
+        while let Some(pos) = rest.find("::") {
+            rest = &rest[pos + 2..];
+            let stop = rest
+                .find(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
+                .unwrap_or(rest.len());
+            if stop > 0 {
+                names.push(rest[..stop].to_string());
+            }
+            rest = &rest[stop..];
+        }
+        assert!(
+            !names.is_empty(),
+            "注册表里一枚命令名都没扫到 ⇒ 扫描口径失效，不得当成干净放行"
+        );
+        names
+    }
+
+    /// 判据：前端每一处 `invoke("…")` 的字面量命令名都必须已在 `generate_handler` 注册。
+    /// 依据：本机侧改名或漏注册同样没有机械信号——未注册的名字在运行时才报
+    ///   `Command X not found`，界面表现为「点了没反应」，与局域网那一类缺陷同源只是另一枚。
+    ///   实测基线：dist 摊平 20 个前端文件（17 支 js + 3 支 html）、116 处字面量调用位 /
+    ///   去重 62 枚，注册表 64 条，违例集合为空 ⇒ 这条锁今天钉得住。首实参口径比
+    ///   「`invoke(` 紧跟双引号」多一枚 `get_devices_fresh`（它只出现在
+    ///   `invoke(fresh24g ? "a" : "b")` 的三元实参里）。
+    /// ✓ 命中数必须 > 0，防「dist 路径算错导致语料为空」冒充干净。
+    /// 可证伪：把 `popup-devices.js` 的 `invoke("get_config")` 改一个字母 ⇒ 本用例点名该串转红；
+    ///   新建一支只含未注册名的深层脚本（`scripts/b9deep/b9-deep.js`）⇒ 同样点名该新文件，
+    ///   这证明收集面是运行时递归摊平，✗ 换成手写文件清单会让新脚本静默脱保。
+    #[test]
+    fn every_shipped_invoke_name_is_registered_in_the_handler_list() {
+        let registered = registered_handler_names();
+        let mut sites = 0usize;
+        for (file, code) in dist_frontend_sources() {
+            for name in invoke_literal_names(&code) {
+                sites += 1;
+                assert!(
+                    registered.iter().any(|r| r.as_str() == name),
+                    "{file} 里 invoke 送出的 {name} 没在 main.rs 的 generate_handler 里注册"
+                );
+            }
+        }
+        assert!(
+            sites > 0,
+            "整个 dist 一处 invoke 字面量都没扫到 ⇒ 扫描失效，不得当成干净放行"
+        );
+    }
+
+    /// 判据：注册表里与局域网控制有关的命令，每一枚都必须至少被前端 `invoke` 一次。
+    /// 依据：筛法取子串 `lan_control`——注册表 64 条里命中的恰是本机管理面那 6 枚
+    ///   （状态 / 网卡枚举 / 三字段唯一写入口 / 访问码读改重置），命名口径写在 `main.rs`
+    ///   的注册注释里。这些设置项若被改名，设置页那块卡片会静默空白，没有任何运行时报错。
+    /// ✗ 不得把判定面放宽到全部 64 条「JS 必须用到」：实测有 2 枚注册项（`get_taskbar_devices` /
+    ///   `get_selectable_devices`）本就不经 `invoke` 字面量调用，硬要求必假红。
+    /// ✓ 筛出的集合必须非空，否则本条退化成一轮不跑的空循环。
+    /// 可证伪：给 `commands.rs` 加一枚 `get_lan_control_*` 命令并同批注册进 `main.rs`（不动 JS）
+    ///   ⇒ 本用例点名那枚转红。注册名改一个字母这条路走不通：宏要的是同名 `#[tauri::command]`，
+    ///   改名会 E0433 编不过，「注册了但前端没发」这格只能靠多塞一枚注册项来验。
+    #[test]
+    fn registered_lan_control_commands_are_invoked_by_the_frontend() {
+        let registered = registered_handler_names();
+        let lan: Vec<&str> = registered
+            .iter()
+            .map(|n| n.as_str())
+            .filter(|n| n.contains("lan_control"))
+            .collect();
+        assert!(
+            !lan.is_empty(),
+            "注册表里一枚 lan_control 命令都没筛到 ⇒ 命名口径已变，本条空转不得当成干净放行"
+        );
+        let mut sent: Vec<&str> = Vec::new();
+        let sources = dist_frontend_sources();
+        for (_file, code) in &sources {
+            sent.extend(invoke_literal_names(code));
+        }
+        for name in &lan {
+            assert!(
+                sent.contains(name),
+                "注册的本机局域网命令 {name} 在前端没有任何 invoke 调用位：一侧改了名，设置页静默失效"
+            );
+        }
+    }
 }
