@@ -1231,8 +1231,9 @@ mod tests {
 
     /// ✓ **`send_cmd` 遇到断开的通道必须当场复活线程并把那条命令投进去**。
     ///
-    /// 根因：旧实现 `send` 失败只落一行日志就返回，而 `ensure_music_worker` 的三个调用点都
-    ///   不在定时循环上 ⇒ 没有任何后续触发会补起线程；`cmd_play_pause()` 返回 `()`、
+    /// 根因：旧实现 `send` 失败只落一行日志就返回，而按键本身等不到任何兜底——事件驱动的三条
+    ///   腿不由按键触发，定时腿最长要等一个 30s 节拍（口径见
+    ///   `taskbar_widget::TickPlan::revive_music`）；`cmd_play_pause()` 返回 `()`、
     ///   LAN 命令层回 `Ok` ⇒ 用户按了键、界面以为切了，实际什么都没发生。
     /// 可证伪：删掉 `send_cmd_reviving` 的复活腿（退回旧实现）⇒ ①② 两段同批转红；
     ///   把 `CMD_TX` 换回只在首次写入的 `OnceLock` ⇒ ② 转红。
@@ -1495,9 +1496,10 @@ static CMD_TX: Mutex<Option<Sender<Cmd>>> = Mutex::new(None);
 ///
 /// ✓ 通道不可用时必须**当场复活后台线程并补投一次**（`send` 失败与 `CMD_TX` 为空**两支都要**）：
 /// ✓ 复活只许经 [`spawn_worker`]，本函数不得自己装通道、不得自己复位代际。
-/// 依据：`Sender::send` 失败 ⇔ 接收端已随 worker 线程析构；而 `ensure_music_worker` 的三个调用点
-///   （进程启动 / `apply_from_config` 挂载决策 / 起服）都不在定时循环上，这条路径**没有**
-///   「下一轮自动收敛」⇒ 只记日志等于「用户按了播放键、界面以为切了、实际什么都没发生」，
+/// 依据：`Sender::send` 失败 ⇔ 接收端已随 worker 线程析构；三条事件驱动腿（进程启动 /
+///   `apply_from_config` 挂载决策 / 起服）都不会被这次按键触发，唯一会补起的定时腿最长要等
+///   一个 30s 节拍（口径见 `taskbar_widget::TickPlan::revive_music`）⇒ 只记日志等于「用户按了
+///   播放键、界面以为切了、实际什么都没发生」，
 ///   正面撞 AGENTS「失败后状态与用户操作不一致的一律不得静默」。
 /// 位置：`WORKER_GEN` 与 `CMD_TX` 的写手只有 [`spawn_worker`]，本函数只是它的又一个调用点。
 pub fn send_cmd(cmd: Cmd) {

@@ -8285,16 +8285,22 @@ struct TickPlan {
     /// 补起音乐后台线程（只在调用方原子读到「没人在跑」时为真）。
     ///
     /// ✓ 判据必须留在这一格里，✗ 不得写进循环体的 `if`：这一臂的失效方式是**零日志零报错**
-    ///   的「线程自灭后界面停在陈旧快照，直到用户下一次按键」，只有纯数据臂能被用例钉住。
+    ///   的「线程自灭后面板退化成无会话空态，直到用户下一次按键」，只有纯数据臂能被用例钉住。
+    /// ⚠ 线程**卡住**（`WORKER_GEN` 非 0、无超时等 WinRT）不是本臂的现场：`music_alive` 恒真
+    ///   ⇒ 本臂恒假，且 `send_cmd` 的 `send` 会成功入队（队列没人取），两腿同时失明；
+    ///   那一档要的是带超时的 worker 心跳（AGENTS 纪律 9 未收的正是这一档）。
     /// ✓ 补起节拍必须搭 `REFRESH_EVERY_TICKS`（30s）。
     /// ✗ 不得每拍（2s）补起。
     ///   依据：线程「起了就退」时 `WORKER_GEN` 随即复位 ⇒ `!music_alive` 恒真，每拍补一次
-    ///   = 每 2s 建一条线程 + 三行标准级日志（`[music] SMTC 后台线程已启动` /
-    ///   `[music] 取 SMTC 会话管理器失败` / `[widget] 音乐后台线程按需启动`）
-    ///   ⇒ 90 行/分，且正面撞 `MAINTENANCE_TICK_SECS` 头那条「tick 只做廉价动作」。
+    ///   = 每 2s 建一条线程，且一次「起了就退」落**四行**标准级日志（`start` 的「已启动」/
+    ///   `music_worker_loop` 取管理器失败那行 / 线程体出口的「已退出」/ `ensure_music_worker`
+    ///   的「按需启动」）⇒ 120 行/分，搭 30s 节拍降到 8 行/分，且正面撞
+    ///   `MAINTENANCE_TICK_SECS` 头那条「tick 只做廉价动作」。
+    ///   ⚠ `log_level` 默认 `off`（`config::default_log_level`）时四行一条都不写，
+    ///   该档下真代价只剩线程 churn。
     ///   搭慢节拍仍算自愈：即时恢复另有两条腿在事件上（`send_cmd` 的补投复活、
     ///   `apply_from_config` 的按需启动），本臂只兜「无人操作且线程一直起不来」这一档，
-    ///   代价上界 = 陈旧快照多留 30s，与面板自身的数据刷新节拍同量级。
+    ///   代价上界 = 无会话空态多留 30s，与面板自身的数据刷新节拍同量级。
     /// 位置：节拍口径的唯一实现在本臂，循环体只消费 `plan.revive_music`。
     revive_music: bool,
 }
@@ -8305,8 +8311,8 @@ struct TickPlan {
 ///   · `raise` 写漏 ⇒ Z 序被后来者压住后**永不恢复**（窗口还在、只是看不见）；
 ///   · `remount` 判据写反 ⇒ 要么 Explorer 重建后空等 30s，要么**每 2s 挂一次**
 ///     （反复操作任务栏会触发「越试越糟」的环境效应，→ Wiki 15 §6.3）；
-///   · `revive_music` 写反 ⇒ 音乐线程自灭后无人补起（事件驱动的三个调用点都不在定时循环上，
-///     本臂是唯一的定时兜底）；写成每拍补 ⇒ 线程起不来时刷出无上限的线程与日志。
+///   · `revive_music` 写反 ⇒ 音乐线程自灭后无人补起（四个调用点里只有本臂在定时循环上）；
+///     写成每拍补 ⇒ 线程起不来时刷出无上限的线程与日志。
 ///   三者都不报错、不崩溃，只能靠用例钉住。
 #[cfg(target_os = "windows")]
 fn plan_tick(alive: bool, taskbar_changed: bool, music_alive: bool, tick: u64) -> TickPlan {
@@ -8623,9 +8629,8 @@ pub fn start_refresh_loop(app: &tauri::AppHandle) {
                     //   装了「原子读到没人在跑」与「搭 `REFRESH_EVERY_TICKS` 节拍」两道闸。
                     //   幂等性由 `spawn_worker` 的 CAS 早退保证：「原子读到假 → 别处刚抢注」
                     //   这一竞态最多多一次配置读 + 一次 CAS 失败，既不会双装通道也不会起第二条线程。
-                    // 依据：事件驱动的三个调用点（进程启动 / `apply_from_config` / 起服）都不在
-                    //   定时循环上，线程自灭后无人补起 ⇒ 界面停在陈旧快照，直到用户下一次按键
-                    //   才由命令通道自愈；节拍为何取 30s 见 `TickPlan::revive_music`。
+                    // 依据：调用点共四处、只有本臂在定时循环上；失效方式与节拍取舍的唯一记录点
+                    //   在 `TickPlan::revive_music`，此处 ✗ 不得再抄一份。
                     ensure_music_worker(&app);
                 }
                 std::thread::sleep(std::time::Duration::from_secs(MAINTENANCE_TICK_SECS));
@@ -12616,9 +12621,9 @@ mod tests {
 
     /// ✓ 线程缺席时音乐臂**恰好等于 30s 节拍**，与窗口挂载状态无关。
     ///
-    /// 依据：线程「起了就退」时 `!music_alive` 恒真，节拍太密就退化成每 2s 建一条线程 +
-    ///   三行标准级日志（数字与取舍见 `TickPlan::revive_music`）；整臂写假则线程自灭后
-    ///   界面停在陈旧快照，直到用户下一次按键才由命令通道自愈（零日志）。
+    /// 依据：线程「起了就退」时 `!music_alive` 恒真，节拍太密就退化成每 2s 建一条线程与随之
+    ///   而起的日志洪水（数字与取舍见 `TickPlan::revive_music`）；整臂写假则线程自灭后面板
+    ///   退化成无会话空态，直到用户下一次按键才由命令通道自愈（零日志）。
     /// 可证伪：删掉 `&& due` ⇒ 非节拍拍多置真；把臂写成 `false` ⇒ 节拍拍漏置真。
     #[test]
     fn plan_tick_revives_absent_worker_only_on_the_refresh_beat() {

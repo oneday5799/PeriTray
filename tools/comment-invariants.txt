@@ -1052,7 +1052,7 @@ src-tauri/src/taskbar_widget.rs	const SLOT_VALID	✓	1
 src-tauri/src/taskbar_widget.rs	const SLOT_VALID	✗	1
 src-tauri/src/taskbar_widget.rs	const SNAPSHOT	✓	1
 src-tauri/src/taskbar_widget.rs	const STARTED	✓	17
-src-tauri/src/taskbar_widget.rs	const STARTED	✗	8
+src-tauri/src/taskbar_widget.rs	const STARTED	✗	9
 src-tauri/src/taskbar_widget.rs	const SWITCH_ANIM_FRAME_MS	✗	1
 src-tauri/src/taskbar_widget.rs	const SWITCH_ANIM_TIMEOUT_MS	✗	1
 src-tauri/src/taskbar_widget.rs	const SWITCH_DARK impl	✗	1
@@ -1548,4 +1548,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2929
+# FLOOR	✗+✓ 总数下界	2930
