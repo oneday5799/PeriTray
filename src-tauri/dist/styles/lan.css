@@ -5,7 +5,8 @@
  * ✓ 颜色一律取 base.css 的真实令牌名且不带回退值：令牌名不在任何闸门里，写错就是静默无色，
  *   回退值会把这种失败伪装成设计选择。深色态由 base.css 的 html[data-theme="dark"] 整块换值 ⇒
  *   ✗ 不得在本文件另写第二份深色色值。
- * ✓ 触控控件取 44px 高度：本页面唯一的读者是手机与平板浏览器，桌面 32px 那一档够不到手指。 */
+ * ✓ 触控控件取 44px 高度：本页面唯一的读者是手机与平板浏览器，桌面 32px 那一档够不到手指。
+ *   作用面 = 登录壳的输入框与按钮、状态条按钮、卡片菜单按钮、底栏操作按钮、二级菜单条目。 */
 
 /* ── 登录壳 ─────────────────────────────────────────── */
 .lan-login {
@@ -123,7 +124,9 @@
 }
 
 .lan-status-bar button {
-  height: 28px;
+  /* ✓ 判据：状态条里的按钮同样是触控靶，取本文件的 44px 下限（口径见文件头）。
+   * 依据：断线后「重连」是页面上唯一的手动出路，28px 是桌面弹窗的密度档、够不到手指。 */
+  height: 44px;
   padding: 0 10px;
   border: 1px solid var(--field-border);
   border-radius: 4px;
@@ -418,6 +421,15 @@ body[data-runtime="lan"] .popup-container {
   height: 100dvh;
 }
 
+/* ── 二级菜单条目触控靶 ─────────────────────────────── */
+/* ✓ 判据：局域网档把菜单条目抬到 44px 下限，✗ 桌面档保持 base.css 的 32px（弹窗要保密度）。
+ * 依据：触屏没有右键，`appendLanMenuButton` 是设备/音频/会话卡二级动作的唯一入口，条目本身
+ *   就是那条动作的靶；特异度 (0,2,1) 天然压过 `.context-menu-item` 的 (0,1,0)，✗ 不用 `!important`。
+ * 位置：只加长高度，字号与内边距仍取 base.css 那一档。 */
+body[data-runtime="lan"] .context-menu-item {
+  min-height: 44px;
+}
+
 /* ── 窄屏菜单避让 ───────────────────────────────────── */
 /* ✓ 判据：整段必须限定在 `body[data-runtime="lan"]` 之下。
  * 依据：桌面弹窗的三档宽度是 300 / 360 / 420 DIP，全部落在 560 以内 ⇒ 少了运行时限定，
@@ -425,8 +437,8 @@ body[data-runtime="lan"] .popup-container {
 @media (max-width: 560px) {
   /* ✓ 判据：菜单限高 60vh 并自带滚动。
    * ✗ 不得靠把条目缩小去凑。
-   * 依据：条目高度由 `.context-menu-item` 的 32px 下限决定，手机上十几条一列就会顶出视口；
-   *   钳到 60vh 后 clampMenuPosition 量到的 offsetHeight 恒在视口内，上下都不出界。 */
+   * 依据：条目高度由 `.context-menu-item` 的下限决定（桌面 32px、局域网档 44px），手机上十几条
+   *   一列就会顶出视口；钳到 60vh 后 clampMenuPosition 量到的 offsetHeight 恒在视口内，上下都不出界。 */
   body[data-runtime="lan"] .context-menu {
     max-height: 60vh;
     overflow-y: auto;
