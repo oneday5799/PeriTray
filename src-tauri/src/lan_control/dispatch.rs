@@ -2566,4 +2566,198 @@ mod tests {
             );
         }
     }
+
+    // ── 白名单 ↔ 发布前端的命令名对账 ────────────────────
+
+    /// 局域网发送位的函数名，前向对账只认这三枚。
+    /// 判据：新增一枚把命令名交给 `postCommand` 的包装函数 ⇒ 必须同批登记到这里。
+    /// 依据：`postCommand` 是唯一 HTTP 出口（`lan-transport.js`），`window.lanInvoke` 是它的
+    ///   就绪包装、`sendMusicCommand` 是音乐底栏按钮的再包装；三枚之外的调用位最终都要落到
+    ///   `postCommand` 才发得出去 ⇒ 再往名单里加第四枚就是重复判定面。
+    /// ✗ 不得把 `invoke("…")` 的字面量收进来：那是本机 Tauri 命令面（`common.js` 的双通道包装），
+    ///   与白名单是两套名单，混进来必假红。
+    const LAN_SENDERS: [&str; 3] = ["postCommand", "lanInvoke", "sendMusicCommand"];
+
+    /// 判据：剥掉 HTML 注释 `<!-- … -->`（读到首个闭标记为止，内部换行保留）。
+    /// 依据：`strip_comments` 认的是 JS/CSS 的两套注释语法，`<!--` 在其中不是注释起点 ⇒
+    ///   两支页面的注释腿必须另补，否则「命令名只剩在页面注释里」会以「语料命中」冒充「前端在发」。
+    ///   保留换行是因为把两行粘成一行会造出源码里不存在的形态。
+    /// 位置：HTML 注释腿只在这一处；JS/CSS 的剥法一律取 `lan_control::events::strip_comments`，
+    ///   ✗ 不得在这里重写那两腿。
+    fn strip_html_comments(src: &str) -> String {
+        let mut out = String::with_capacity(src.len());
+        let mut rest = src;
+        while let Some(at) = rest.find("<!--") {
+            out.push_str(&rest[..at]);
+            let tail = &rest[at + "<!--".len()..];
+            match tail.find("-->") {
+                Some(end) => rest = &tail[end + "-->".len()..],
+                None => {
+                    rest = tail;
+                    break;
+                }
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// 判据：从调用位 `(` 之后的文本切出**第一个实参**——扫到顶层逗号或配对的闭括号为止。
+    /// 依据：判定面是「命令名这一枚实参是不是字面量」，把第二个实参（载荷对象）里的字符串也算
+    ///   进来会立刻假红；不跟踪引号则 `f("a,b")` 会被切在串中间，不跟踪嵌套则 `f(g(x), "y")`
+    ///   会在内层闭括号处提前收口。
+    /// ⚠ 按字节扫：UTF-8 续字节都 ≥ 0x80，不可能等于下面任一 ASCII 分隔符，故切点必落在字符边界。
+    fn first_argument(src: &str) -> &str {
+        let mut depth = 0usize;
+        let mut in_str = false;
+        let mut escaped = false;
+        let mut end = src.len();
+        for (i, &b) in src.as_bytes().iter().enumerate() {
+            let c = b as char;
+            if in_str {
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == '"' {
+                    in_str = false;
+                }
+                continue;
+            }
+            match c {
+                '"' => in_str = true,
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => {
+                    if depth == 0 {
+                        end = i;
+                        break;
+                    }
+                    depth -= 1;
+                }
+                ',' if depth == 0 => {
+                    end = i;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        &src[..end]
+    }
+
+    /// 判据：取一段文本里所有双引号字符串的**内容**（本仓 JS 统一双引号）。
+    /// 依据：转义 `\"` 不得提前收尾，否则一枚串会被切成两个假名字；遇到未闭合的串就停止后扫，
+    ///   ✗ 不得把残余文本当成一枚字面量。
+    fn quoted_literals(src: &str) -> Vec<&str> {
+        let bytes = src.as_bytes();
+        let mut out: Vec<&str> = Vec::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] != b'"' {
+                i += 1;
+                continue;
+            }
+            let start = i + 1;
+            let mut j = start;
+            let mut escaped = false;
+            while j < bytes.len() {
+                let c = bytes[j] as char;
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == '"' {
+                    break;
+                }
+                j += 1;
+            }
+            if j >= bytes.len() {
+                break;
+            }
+            out.push(&src[start..j]);
+            i = j + 1;
+        }
+        out
+    }
+
+    /// 判据：局域网命令名对账的语料 = 路由表 `ASSETS` 每一行的正文位剥注释后的拼接，
+    ///   ✗ 不得在本文件另列一份 `.js` 路径清单当口径。
+    /// 依据：`ASSETS` 是「手机页读得到的路径」的唯一口径（`server` 的白名单判定与分发都从它派生），
+    ///   14 行正文就是随二进制发出去的那批字节 ⇒ 新增一门已登记的前端文件自动进语料；
+    ///   表外的 `dist` 文件（`settings.html` 与其脚本）走 webview 而非 HTTP，收进来会把
+    ///   本机命令面与局域网命令面混成一套。路由表与内嵌声明是否成对由
+    ///   `assets.rs::shipped_asset_rows_match_embedded_declarations` 钉，本函数只负责取正文。
+    /// ⚠ 两支页面今天对 38 枚白名单名的命中数是 0（命中全在 5 个脚本里），把页面收进语料是
+    ///   为「将来把命令名写进内联 `<script>`」留口径，不是今天有依赖它的成员。
+    fn shipped_lan_corpus() -> String {
+        let mut out = String::new();
+        for (path, _, body) in crate::lan_control::assets::ASSETS {
+            let code = crate::lan_control::events::strip_comments(body);
+            if path.ends_with(".html") {
+                out.push_str(&strip_html_comments(&code));
+            } else {
+                out.push_str(&code);
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    /// 判据：`ALLOWED_COMMANDS` 的每一枚名字都必须在发布语料里以 `"名字"` 字面量至少出现一次。
+    /// 依据：白名单与前端之间今天没有任何机械联系——任何一侧改名或打错一个字母，全套用例仍绿，
+    ///   真机表现是「按钮点了没反应」（服务端按未授权命令拒掉）或「手机页整片动作静默失效」。
+    ///   实测基线上 38/38 命中、且「只在注释里出现」为空集 ⇒ 这条反向往案是事实而不是巧合。
+    ///   语料为空 / 剥过头 / 口径失效三种退化都会让 38 条逐个转红，故本条无需另设非空守卫；
+    ///   白名单本身的条数由 `whitelist_equals_read_plus_write_lists` 钉成 38。
+    /// ✓ 位置：新增一门要发布的前端文件必须同批改 `assets.rs` 的内嵌声明与路由表（两侧成对由
+    ///   那一侧的数量钉兜底），✗ 不得在本用例里补文件名或补命令名。
+    /// 可证伪：把 `popup-audio.js` 里唯一一处 `"set_device_volume"` 的末位改一个字母 ⇒ 本用例
+    ///   点名那一条 allowed 名转红，其余 37 条不受影响。
+    #[test]
+    fn every_allowed_command_is_named_in_the_shipped_frontend() {
+        let corpus = shipped_lan_corpus();
+        for name in ALLOWED_COMMANDS {
+            let needle = format!("\"{name}\"");
+            assert!(
+                corpus.contains(&needle),
+                "白名单命令 {name} 在随二进制发布的前端正文里找不到字面量：一侧改了名，另一侧没有信号"
+            );
+        }
+    }
+
+    /// 判据：`LAN_SENDERS` 三枚发送位的**字面量实参**必须都在 `ALLOWED_COMMANDS` 里。
+    /// 依据：判定面按「调用位实参是字面量」收——今天共 6 处 / 6 枚，全部落在 `popup-music.js`；
+    ///   变量腿（`lanInvoke(cmd, args)` 一类转发）不在判定面内，追它等于在 Rust 里重做一遍
+    ///   JS 的数据流，且会把 `common.js` 的双通道包装也算成局域网调用位。
+    /// ✓ 每枚函数名都必须仍出现在语料里，且总命中数必须 > 0：两样都是防「扫描失效」冒充「干净」
+    ///   （前端改名后循环一轮不跑，本条对「发了什么」就完全不设防）。
+    /// 可证伪：在音乐底栏 `prevBtn` 的点击回调旁加一行 `sendMusicCommand("music_bogus")` ⇒
+    ///   本用例点名该串转红。
+    #[test]
+    fn shipped_literal_call_sites_name_allowed_commands_only() {
+        let corpus = shipped_lan_corpus();
+        let mut sites = 0usize;
+        for sender in LAN_SENDERS {
+            assert!(
+                corpus.contains(sender),
+                "发送位函数名 {sender} 在前端正文里已找不到 ⇒ 口径随改名失效，不得当成干净放行"
+            );
+            let head = format!("{sender}(");
+            let mut rest = corpus.as_str();
+            while let Some(at) = rest.find(&head) {
+                let tail = &rest[at + head.len()..];
+                for name in quoted_literals(first_argument(tail)) {
+                    assert!(
+                        ALLOWED_COMMANDS.contains(&name),
+                        "前端在 {sender} 调用位送出的字面量 {name} 不在白名单里：服务端会按未授权命令拒掉"
+                    );
+                    sites += 1;
+                }
+                rest = tail;
+            }
+        }
+        assert!(
+            sites > 0,
+            "三枚发送位一处字面量实参都没扫到 ⇒ 扫描失效，不得当成干净放行"
+        );
+    }
 }

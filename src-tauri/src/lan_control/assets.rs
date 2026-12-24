@@ -434,4 +434,36 @@ mod tests {
             }
         }
     }
+
+    /// 判据：路由表的行数必须与本文件里「`pub const` + `: &str =` + 指向 `dist/` 的内嵌声明」
+    ///   的条数成对——只补内嵌副本不补路由行（或反向删一行）都在这里转红。
+    /// 依据：`dispatch.rs` 的局域网命令名对账把 `ASSETS` 的正文位当作**唯一**语料口径，
+    ///   漏登记的那门前端文件永远进不了语料 ⇒ 它里面的命令名改名重新变成静默失效，
+    ///   对账面比发布面窄就等于没对。实测今天两侧都是 14（12 个脚本 / 样式 + 两支页面）。
+    /// ✓ 新增一门要随页面发布的前端文件 = 同批补一枚内嵌常量与一行路由表，两侧成对；
+    ///   ✗ 不得改成在测试里另手写一份路径清单再数一遍——那份清单正是本条要防的形态。
+    /// 可证伪：删掉 `("/scripts/popup.js", …)` 那一行 ⇒ 本条转红；只加内嵌常量不加路由行 ⇒
+    ///   同样转红（两侧计数不再成对），而其余四条按表自证的用例都看不出少了那一行。
+    #[test]
+    fn shipped_asset_rows_match_embedded_declarations() {
+        // needle 含转义引号，故本行源码文本自身不会被自己扫到。
+        const NEEDLE: &str = ": &str = include_str!(\"../../dist/";
+        let src = include_str!("assets.rs");
+        let mut declared = 0usize;
+        let mut rest = src;
+        while let Some(at) = rest.find(NEEDLE) {
+            declared += 1;
+            rest = &rest[at + NEEDLE.len()..];
+        }
+        assert!(
+            declared > 0,
+            "本文件一枚指向 dist 的内嵌声明都没扫到 ⇒ 计数口径失效，不得当成干净放行"
+        );
+        assert_eq!(
+            ASSETS.len(),
+            declared,
+            "内嵌副本声明数 {declared} 与路由表行数 {} 不成对：新增发布文件必须同批登记两侧",
+            ASSETS.len()
+        );
+    }
 }
