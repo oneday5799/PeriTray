@@ -65,7 +65,8 @@ pub(crate) const CONFIG_EVENT: &str = "config-changed";
 ///   两者之间发生的事件会排在 hello 之后，客户端按 hello 的序号基线判缺口即可。
 const HELLO_EVENT: &str = "hello";
 
-/// 控制事件名：命令客户端做一次完整的状态刷新（防抖由前端负责）。
+/// 事件名：命令客户端做一次完整的状态刷新（防抖由前端负责）；带外控制帧与唤醒封套两档共用它，
+///   形状只有这一份口径。
 /// ✓ 它不带新数据，`payload` 恒为 `null`；序号取当前分配点，
 /// ✗ 不得回绕成 0
 ///   （前端按「序号不回退」判缺口的逻辑要能对全部帧成立）。
@@ -98,7 +99,8 @@ struct Slot {
     rx: Mutex<Option<mpsc::Receiver<EventEnvelope>>>,
     /// 被同会话的新连接顶掉 / 会话撤销 / 总线关停——三种「本流该结束」的合一信号。
     closed: AtomicBool,
-    /// 「需要客户端重拉」的带外标志：队列满时通道里塞不进去，只能走这一路。
+    /// 「需要客户端重拉」的带外标志：队列满时通道里塞不进去，只能走这一路；丢弃腿与唤醒帧并行
+    ///   （两档各自服务「正在排水」与「正挂在 poll 上」，判据见 `discard_event`）。
     resync: AtomicBool,
 }
 
@@ -270,6 +272,14 @@ impl EventBus {
     /// 判据：一条事件「投不出去」时**必须留下序号空洞并向全体请求重同步**，✗ 不得静默跳过。
     /// 依据：协议 §9 把「序号跳跃」列为客户端触发完整刷新的第一档；只消耗号而不投递，缺口就在，
     ///   前端按 §9 自行重拉，本层无需知道是谁掉的。
+    /// ✓ 置位之外还必须投一帧唤醒读者：`resync` 是带外标志，不是唤醒源——空闲流正 `Pending` 在
+    ///   `rx.poll_recv` 上，只置位就得等下一条真事件或一个心跳（`Limits::SSE_KEEPALIVE_MS`）才
+    ///   有人去读它，那段时间远端对着的是已经作废的快照。
+    /// 依据：投的是既有 resync 帧形态（与 `SubscriberStream::control_frame` 同形：四键 +
+    ///   `payload` 恒 `null` + 序号取当前分配点），✗ 不得为唤醒再引入第二枚原语（`Notify` 与
+    ///   通道并存 = 两处各写一半）。置位与投递两条腿都在 ⇒ 已挂在 poll 上的流被叫醒、正在排水的
+    ///   流靠标志各取一路；同一次丢弃最多出两帧，前端的合帧窗口（`lan-transport.js` 的
+    ///   `RESYNC_MS`）折成一次重拉。
     /// 位置：本方法是「丢弃」的唯一落点（投影失败、载荷不可解析都归这里），
     ///   ✗ 调用点不得自己 `fetch_add` 一遍。
     pub fn discard_event(&self) {
@@ -280,6 +290,14 @@ impl EventBus {
         let table = lock_unpoisoned(&self.shared.table);
         for sub in table.values() {
             sub.slot.resync.store(true, Ordering::Release);
+            // 队满 ⇒ 该流正在排水，排水时要么看见队列里的这一帧、要么在下一轮 poll 读到刚置的
+            //   标志（`Slot::resync` 的判据），两档都不改变「客户端会重拉」这个结果 ⇒ 无状态后果。
+            let _ = sub.tx.try_send(EventEnvelope {
+                generation: self.generation,
+                sequence: self.shared.seq.load(Ordering::Acquire),
+                name: RESYNC_EVENT,
+                payload: serde_json::Value::Null,
+            });
         }
     }
 
@@ -616,7 +634,8 @@ pub fn install_listeners(app: &AppHandle, slot: Arc<EventBusSlot>) {
 mod tests {
     use super::*;
     use crate::lan_control::auth::{AuthLimits, AuthManager, Clock};
-    use std::task::Waker;
+    use std::sync::atomic::AtomicUsize;
+    use std::task::{Wake, Waker};
     // 生产侧刻意全限定写 `impl tokio_stream::Stream`（不把同名 trait 带进模块作用域），
     // 用例要调 `poll_next` 则必须把它 import 进来。
     use tokio_stream::Stream;
@@ -651,19 +670,38 @@ mod tests {
         (Arc::new(Mutex::new(auth)), session.token)
     }
 
-    /// 手工推进一轮 `poll_next`。
+    /// 手工推进一轮 `poll_next`（空转 waker 档）。
     /// ✓ 不引 `futures-util` 的 `StreamExt::next` / `futures` 的 `poll!`：本模块的判定只覆盖
     ///   「有货立刻 Ready」与「无货 Pending」两档，空转 waker 足以判这两档。
     /// 依据：`poll_recv` 在队列非空时不经唤醒即返回 Ready
     ///   （tokio-1.53.1 `src/sync/mpsc/bounded.rs:650`），`Waker::noop` 是 std 常量构造。
+    /// 位置：唤醒计数那一档走 `poll_with`，✗ 不得拿本函数判唤醒（noop 的 wake 是空操作）。
     fn poll_frame(stream: Pin<&mut SubscriberStream>) -> Poll<Option<SseEvent>> {
-        let mut cx = Context::from_waker(Waker::noop());
+        poll_with(stream, Waker::noop())
+    }
+
+    /// 用**调用方给的 waker** 推进一轮 `poll_next`——判「谁被叫回来」时必须把 waker 换成
+    ///   能记账的那一枚（`Waker::noop` 收到唤醒信号什么也不做，会把判据吃掉）。
+    fn poll_with(stream: Pin<&mut SubscriberStream>, waker: &Waker) -> Poll<Option<SseEvent>> {
+        let mut cx = Context::from_waker(waker);
         match stream.poll_next(&mut cx) {
             Poll::Ready(Some(Ok(event))) => Poll::Ready(Some(event)),
             // `Infallible` 无值可构 ⇒ 这一档写出来只为让「流不会失败」是编译期事实。
             Poll::Ready(Some(Err(e))) => match e {},
             Poll::Ready(None) => Poll::Ready(None),
             Poll::Pending => Poll::Pending,
+        }
+    }
+
+    /// 记账 waker：每被唤醒一次计数加一。
+    /// 依据：`std::task::Wake`（Rust 1.51 起稳定）把 `Arc<Self>` 直接变成 `Waker`，
+    ///   ✗ 不为此引 `futures` 的 `AtomicWaker` / `waker_fn` 一类第三方。
+    #[derive(Default)]
+    struct WakeCount(AtomicUsize);
+
+    impl Wake for WakeCount {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::AcqRel);
         }
     }
 
@@ -795,8 +833,11 @@ mod tests {
 
     /// 判据：`discard_event` 是「投不出去」的唯一落点——必须既消耗序号（留洞）又向全体请求
     ///   重同步，且重同步标志一次只出一帧。
-    /// 可证伪：把 `discard_event` 的 `fetch_add` 删掉 ⇒ 空洞断言红；删掉置标志那一步 ⇒
-    ///   第一条 resync 断言红。
+    /// 依据：丢弃之后队里排的是「业务事件 → 唤醒帧 → 业务事件」三枚，空洞按**业务事件之间**算
+    ///   （唤醒帧占掉的就是被丢弃那一条的号，`RESYNC_EVENT` 的「序号取当前分配点」）。
+    /// 可证伪：把 `discard_event` 的 `fetch_add` 删掉 ⇒ 空洞断言红（号没被消耗，前后只差 1）；
+    ///   删掉置标志那一步 ⇒ `take_resync_flag` 两条红；删掉投唤醒帧那一步 ⇒ 「中间那枚必须是
+    ///   重同步帧」红。
     #[test]
     fn discard_event_leaves_a_sequence_hole_and_asks_resync() {
         let bus = EventBus::new(1);
@@ -805,14 +846,65 @@ mod tests {
         bus.discard_event();
         bus.publish("devices-changed", serde_json::json!({"slot": 2}));
         let first = sub.try_next().expect("第一条必须入队");
-        let second = sub.try_next().expect("第二条必须入队");
+        let resync = sub.try_next().expect("丢弃必须投一枚唤醒帧");
+        assert_eq!(resync.name, RESYNC_EVENT, "丢弃投出的必须是重同步帧");
+        assert!(resync.payload.is_null(), "重同步帧不带新数据");
+        let last = sub.try_next().expect("第三条必须入队");
         assert_eq!(
-            second.sequence - first.sequence,
+            last.sequence - first.sequence,
             2,
             "被丢掉的那一条必须留下可见的序号空洞"
         );
         assert!(sub.take_resync_flag(), "丢弃必须请求客户端重拉");
         assert!(!sub.take_resync_flag(), "重同步标志读一次清一次");
+    }
+
+    /// 判据：`discard_event` 必须**叫醒**挂在空队列上的流，而不是只留一枚标志——空闲流正
+    ///   `Pending` 在 `poll_recv` 上，`resync` 标志不是唤醒源，只置位就要等下一条真事件或
+    ///   `Limits::SSE_KEEPALIVE_MS` 那个心跳（15 秒）才有人去读它，那段时间远端对着的是一份
+    ///   已经作废的快照。
+    /// 依据：判据取「丢弃 → 唤醒计数非零 → 同一轮 poll 出帧」这条链，不是「下一轮手工 poll
+    ///   看得见标志」——后者用 `Waker::noop` 在未修复的码上照样绿（标志一直在，只是没人被叫
+    ///   起来读），故唤醒信号必须由 `Wake` 记账 waker 接住。
+    /// 位置：唤醒源只许是 `discard_event` 里那枚 `try_send`（既有帧形态），✗ 不得为这条判据
+    ///   再引入第二枚原语（`Notify` / condvar 一类）。
+    /// 可证伪：撤掉 `try_send` 只留置标志 ⇒ 唤醒计数为 0 转红；把 `poll_next` 重同步分支投出的
+    ///   事件名换掉 ⇒ 最后一条断言转红（该分支投的是带外控制帧，队列里那枚的名字由
+    ///   `discard_event_leaves_a_sequence_hole_and_asks_resync` 钉）。
+    #[test]
+    fn discard_wakes_an_idle_stream() {
+        let clock = TickClock::at(1_000);
+        let (auth, token) = live_session(&clock);
+        let bus = EventBus::new(1);
+        let sub = bus.subscribe(&token).unwrap();
+        let mut stream = Box::pin(sub.into_stream(auth));
+        let wakes = Arc::new(WakeCount::default());
+        let waker = Waker::from(wakes.clone());
+        let hello = poll_with(stream.as_mut(), &waker);
+        assert!(
+            matches!(hello, Poll::Ready(Some(ref f)) if frame_carries(f, HELLO_EVENT)),
+            "首帧应是 hello"
+        );
+        assert!(
+            poll_with(stream.as_mut(), &waker).is_pending(),
+            "无事件的空闲流必须挂起——这正是本缺陷的前提"
+        );
+        assert_eq!(
+            wakes.0.load(Ordering::Acquire),
+            0,
+            "挂起阶段不该有唤醒，否则后面的计数不能归因于丢弃"
+        );
+        bus.discard_event();
+        assert_ne!(
+            wakes.0.load(Ordering::Acquire),
+            0,
+            "丢弃必须当场叫醒空闲流，✗ 不得让它等到下一条真事件或一个心跳"
+        );
+        let second = poll_with(stream.as_mut(), &waker);
+        assert!(
+            matches!(second, Poll::Ready(Some(ref f)) if frame_carries(f, RESYNC_EVENT)),
+            "叫醒之后出来的必须是「请重拉」那一帧"
+        );
     }
 
     /// 判据：`config-changed` 的转发必须过**正向字段清单**——这里刻意灌入「整份 Config 当 payload」
@@ -841,15 +933,19 @@ mod tests {
     /// 依据：`RemoteConfig` 忽略未知键但不忽略类型不符的已声明键 ⇒ 灌一个坏 `theme_mode`
     ///   就能把反序列化逼到 `Err` 支（真实来路是配置结构变更后的旧载荷）。
     /// 可证伪：把 `publish_config_filtered` 的 `Err` 支改成 `publish(CONFIG_EVENT, payload)`
-    ///   ⇒ 「不得发出任何事件」那条红。
+    ///   ⇒ 「队里只有重同步帧」那两条红（原始载荷的键会照样外泄）。
     #[test]
     fn unprojectable_config_payload_is_not_forwarded() {
         let bus = EventBus::new(1);
         let sub = bus.subscribe("t").unwrap();
         bus.publish_config_filtered(serde_json::json!({"theme_mode": 5, "mute_lock": "yes"}));
+        let only = sub
+            .try_next()
+            .expect("丢弃必须投一枚唤醒帧（判据见 `discard_wakes_an_idle_stream`）");
+        assert_eq!(only.name, RESYNC_EVENT, "投影失败只许发出重同步帧");
         assert!(
-            sub.try_next().is_none(),
-            "投影失败不得发出任何事件（未过滤载荷一个键都不许外泄）"
+            only.payload.is_null() && sub.try_next().is_none(),
+            "未过滤载荷一个键都不许外泄，唤醒帧之外不得再有事件"
         );
         assert!(
             sub.take_resync_flag(),
