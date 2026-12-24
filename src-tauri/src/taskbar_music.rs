@@ -1525,6 +1525,73 @@ mod tests {
         .is_none());
     }
 
+    /// 判据：订退配对的两条用例**只能**用本函数扫描，✗ 不得各自再写一份，也✗ 不得按接收者变量名
+    ///   （`session.` / `mgr.`）筛——变量一改名（`let s = x.clone()`、换持有者字段）一枚真订阅就
+    ///   被扫成不存在，防线静默失效。
+    /// 依据：WinRT 投影里增退订都以 `…Changed(` 结尾且方法名就是事件名 ⇒ 名字本身即判据；紧邻 `(`
+    ///   保证命中的是调用点（`SessionsChangedEventArgs` 一类类型名后面不跟 `(`，天然不命中）。
+    ///   本文件实测调用点：会话层 3+3、manager 层 2+2，判定面内无其他 `Changed(` 形态。
+    /// 位置：两条配对用例的唯一扫描点；记录的位置是**事件名起始偏移**，供「退订腿独立性」与
+    ///   「订阅腿窗口」两判定按出现序切窗口。
+    /// 可证伪：`renamed.TimelinePropertiesChanged(&h)` 多订一枚且从不退 ⇒ 按名字核数的用例必须红
+    ///   （改按接收者扫的旧版对这条实测绿）。
+    /// 判定面扫出的一对调用点（元素 = 「事件名 + 名字在剥注释文本里的起始字节偏移」，偏移供切窗口用）。
+    /// ✓ 用结构体而不是元组返回：两类调用点在两条用例里按同名顺序解构，写成 `(Vec<_>, Vec<_>)`
+    ///   在 clippy 眼里就是「复杂类型」，调用点也得靠 `.0` / `.1` 记哪个是订哪个是退。
+    struct Calls<'a> {
+        subs: Vec<(&'a str, usize)>,
+        rems: Vec<(&'a str, usize)>,
+    }
+
+    fn changed_calls(stripped: &str) -> Calls<'_> {
+        let mut subs: Vec<(&str, usize)> = Vec::new();
+        let mut rems: Vec<(&str, usize)> = Vec::new();
+        let mut from = 0usize;
+        while let Some(rel) = stripped[from..].find("Changed(") {
+            let open = from + rel;
+            let mut start = open;
+            while start > 0 {
+                match stripped[..start].chars().next_back() {
+                    Some(c) if c.is_alphanumeric() || c == '_' => start -= c.len_utf8(),
+                    _ => break,
+                }
+            }
+            let name = &stripped[start..open + "Changed".len()];
+            from = open + 1;
+            if let Some(event) = name.strip_prefix("Remove") {
+                rems.push((event, start));
+            } else {
+                subs.push((name, start));
+            }
+        }
+        Calls { subs, rems }
+    }
+
+    /// 判据：同名事件的订退**次数**也要相等。✗ 只按名字配对不够——「同一事件订两枚只退一枚」
+    ///   在名字集合上完全对称，而它正是换名之外剩下的那条泄漏形态。
+    /// 位置：两条配对用例的唯一核数点（名字配对与逐名核数两手都要过，同时骗过两条需要两处同改）。
+    fn assert_same_subscribe_count(
+        tag: &str,
+        subscribed: &[(&str, usize)],
+        removals: &[(&str, usize)],
+    ) {
+        let mut events: Vec<&str> = subscribed
+            .iter()
+            .map(|(name, _)| *name)
+            .chain(removals.iter().map(|(name, _)| *name))
+            .collect();
+        events.sort_unstable();
+        events.dedup();
+        for event in events {
+            let sub = subscribed.iter().filter(|(name, _)| *name == event).count();
+            let rem = removals.iter().filter(|(name, _)| *name == event).count();
+            assert_eq!(
+                sub, rem,
+                "{tag}：事件 {event} 订了 {sub} 次只退 {rem} 次：多出来的令牌无处可退"
+            );
+        }
+    }
+
     /// 判据：manager 层**每一枚**事件订阅都必须有同名的 `Remove*` 退订腿，缺哪一枚就点名哪一枚。
     /// 依据：WinRT 退订要真机 COM，单测构造不出管理器 ⇒ 只能钉调用点文本（同文件的会话级
     ///   `every_session_event_subscription_has_a_matching_remove` 与之并列）；不退订的后果是
@@ -1532,7 +1599,7 @@ mod tests {
     /// ✓ 判定面必须先剥注释：不剥等于把「写了这行注释」当成「做了这件事」——摘掉调用、留一句
     ///   提到它的注释照样绿。
     /// ✓ 配对按**事件名**判：缺哪一枚就要点名哪一枚。
-    /// ✗ 不得写成「命中数相等」一类计数式判定——换名的加减两手都能蒙过计数。
+    /// ✗ 不得**只**写成整体命中数相等（总数相等会同时放过换名与同名多订）——先按事件名配对，再逐名核次数。
     /// ✓ 每一枚退订调用前都必须有**它自己的** `if let Some` 取令牌守卫（相邻两枚之间也算）：
     ///   两枚共用一条守卫 = 一枚订阅失败就把另一枚的退订一起带走（AGENTS「失败路径不得留下
     ///   成功状态」在本处的形状）。
@@ -1542,13 +1609,13 @@ mod tests {
     ///   模块里），✗ 不得在此另写一份。
     /// 可证伪：删掉 `RemoveSessionsChanged` 那一行 ⇒ 红并点名 `SessionsChanged`；把那一行注释掉
     ///   ⇒ 同一条仍红；把两枚退订合成一条共用守卫 ⇒ 红并点名第一枚（守卫不是 `if let Some`）；
-    ///   给 `subscribe_manager` 补一枚没有退订腿的新事件 ⇒ 红并点名该枚。
+    ///   给 `subscribe_manager` 补一枚没有退订腿的新事件 ⇒ 红并点名该枚；在改名后的接收者上多订
+    ///   一枚且从不退（`mgrx.CurrentSessionChanged`）⇒ 仍红（扫描不认接收者，逐名核数兜住多订）。
     #[test]
     fn every_manager_event_subscription_has_a_matching_remove() {
         // ✓ 锚点串必须拆成两段拼出来：写成一条字面量会让首次命中落在本用例这一行上 ⇒ 切片起点
         //   退进测试模块（下面的 `#[test]` 守卫正是为此而设，注入实测即红）。
         const ANCHOR: &str = concat!("struct Manager", "Subscription");
-        const RECEIVER: &str = "mgr.";
         const OWN_GUARD: &str = "if let Some(";
         let src = include_str!("taskbar_music.rs");
         let at = src
@@ -1560,36 +1627,13 @@ mod tests {
             "manager 订阅的判定面里卷进了测试代码 ⇒ 锚点已落到测试模块之内"
         );
 
-        let mut subscribed: Vec<&str> = Vec::new();
-        // 退订腿记「事件名 + 调用点在剥注释文本里的字节偏移」，偏移供守卫独立性判定用
-        let mut removals: Vec<(&str, usize)> = Vec::new();
-        let mut base = 0usize;
-        let mut rest = stripped.as_str();
-        while let Some(head) = rest.find(RECEIVER) {
-            let call_at = base + head + RECEIVER.len();
-            let tail = &rest[head + RECEIVER.len()..];
-            let name_end = tail
-                .find(|c: char| !(c.is_alphanumeric() || c == '_'))
-                .unwrap_or(tail.len());
-            let name = &tail[..name_end];
-            base = call_at;
-            rest = tail;
-            // `mgr.` 后面不紧跟 `(` ⇒ 不是管理器上的调用（字段声明 / 路径中段），跳过
-            if !tail[name_end..].starts_with('(') {
-                continue;
-            }
-            if let Some(event) = name.strip_prefix("Remove") {
-                removals.push((event, call_at));
-            } else if name.ends_with("Changed") {
-                subscribed.push(name);
-            }
-        }
-        let removed: Vec<&str> = removals.iter().map(|(event, _)| *event).collect();
+        let Calls { subs, rems } = changed_calls(&stripped);
+        let removed: Vec<&str> = rems.iter().map(|(event, _)| *event).collect();
         assert!(
-            !subscribed.is_empty(),
+            !subs.is_empty(),
             "一枚 manager 事件订阅都没扫到 ⇒ 扫描失效，不得当成干净放行"
         );
-        for event in &subscribed {
+        for (event, _) in &subs {
             assert!(
                 removed.contains(event),
                 "manager 事件 {event} 只订不退：线程死后它的回调仍能唤醒并复活 worker"
@@ -1597,13 +1641,14 @@ mod tests {
         }
         for event in &removed {
             assert!(
-                subscribed.contains(event),
+                subs.iter().any(|(name, _)| name == event),
                 "退订腿 {event} 找不到对应订阅 ⇒ 守卫字段与订阅腿已不同源"
             );
         }
+        assert_same_subscribe_count("manager", &subs, &rems);
         // 上一枚退订之后、本枚退订之前必须再出现一次取令牌守卫，否则这两枚共用同一条守卫
         let mut window_start = 0usize;
-        for (event, call_at) in &removals {
+        for (event, call_at) in &rems {
             assert!(
                 stripped[window_start..*call_at].contains(OWN_GUARD),
                 "退订腿 {event} 没有自己的取令牌守卫：一枚订阅失败会连带另一枚不退"
@@ -1618,7 +1663,7 @@ mod tests {
     /// ✓ 判定面必须先剥注释：不剥等于把「写了这行注释」当成「做了这件事」——摘掉调用、留一句
     ///   提到它的注释照样绿。
     /// ✓ 配对按**事件名**判：缺哪一枚就要点名哪一枚。
-    /// ✗ 不得写成「命中数相等」一类计数式判定——换名的加减两手都能蒙过计数。
+    /// ✗ 不得**只**写成整体命中数相等（总数相等会同时放过换名与同名多订）——先按事件名配对，再逐名核次数。
     /// ✓ 每一枚退订调用前都必须有**它自己的** `if let Some` 取令牌守卫（相邻两枚之间也算）：
     ///   三枚共用一条守卫 = 一枚订阅失败就把其余两枚的退订一起带走。
     /// ✓ 每一枚订阅腿都必须「边订边记账」：腿内要有显式失败出口，✗ 不得退回 `.ok()?` 半途返回
@@ -1628,14 +1673,14 @@ mod tests {
     /// 剥注释的唯一实现点是 `lan_control::events::strip_comments`（跨模块门面），✗ 不得在此另写一份。
     /// 可证伪：注释掉 `RemovePlaybackInfoChanged` 那一整块 ⇒ 红并点名 `PlaybackInfoChanged`；
     ///   三枚退订合成一条共用守卫 ⇒ 红并点名第一枚；第 2 枚订阅腿退回 `.ok()?` ⇒ 红并点名它；
-    ///   给 `subscribe` 补一枚没有退订腿的事件 ⇒ 红并点名该枚。
+    ///   给 `subscribe` 补一枚没有退订腿的事件 ⇒ 红并点名该枚；同一枚事件换接收者名多订一次且从不退
+    ///   （`renamed.TimelinePropertiesChanged`）⇒ 仍红（扫描不认接收者，逐名核数兜住多订）。
     #[test]
     fn every_session_event_subscription_has_a_matching_remove() {
         // ✓ 两枚锚点串都必须拆成两段拼出来：写成一条字面量会让首次命中落在本用例这两行上
         //   ⇒ 切片起点或终点退进测试模块（下面的 `#[test]` 守卫正是为此而设，注入实测即红）。
         const ANCHOR: &str = concat!("struct ", "Subscription {");
         const ANCHOR_END: &str = concat!("fn dev_empty_", "artist_enabled");
-        const RECEIVER: &str = "session.";
         const OWN_GUARD: &str = "if let Some(";
         const FAILURE_EXIT: &str = "return None";
         const DISCARD: &str = ".ok()?";
@@ -1656,36 +1701,13 @@ mod tests {
             "会话订阅的判定面里卷进了测试代码 ⇒ 锚点已落到测试模块之内"
         );
 
-        let mut subscribed: Vec<(&str, usize)> = Vec::new();
-        // 退订腿记「事件名 + 调用点在剥注释文本里的字节偏移」，偏移供守卫独立性判定用
-        let mut removals: Vec<(&str, usize)> = Vec::new();
-        let mut base = 0usize;
-        let mut rest = stripped.as_str();
-        while let Some(head) = rest.find(RECEIVER) {
-            let call_at = base + head + RECEIVER.len();
-            let tail = &rest[head + RECEIVER.len()..];
-            let name_end = tail
-                .find(|c: char| !(c.is_alphanumeric() || c == '_'))
-                .unwrap_or(tail.len());
-            let name = &tail[..name_end];
-            base = call_at;
-            rest = tail;
-            // `session.` 后面不紧跟 `(` ⇒ 不是会话上的调用（字段声明 / 路径中段），跳过
-            if !tail[name_end..].starts_with('(') {
-                continue;
-            }
-            if let Some(event) = name.strip_prefix("Remove") {
-                removals.push((event, call_at));
-            } else if name.ends_with("Changed") {
-                subscribed.push((name, call_at));
-            }
-        }
-        let removed: Vec<&str> = removals.iter().map(|(event, _)| *event).collect();
+        let Calls { subs, rems } = changed_calls(&stripped);
+        let removed: Vec<&str> = rems.iter().map(|(event, _)| *event).collect();
         assert!(
-            !subscribed.is_empty(),
+            !subs.is_empty(),
             "一枚会话事件订阅都没扫到 ⇒ 扫描失效，不得当成干净放行"
         );
-        for (event, _) in &subscribed {
+        for (event, _) in &subs {
             assert!(
                 removed.contains(event),
                 "会话事件 {event} 只订不退：线程死后它的回调仍能唤醒并复活 worker"
@@ -1693,13 +1715,14 @@ mod tests {
         }
         for event in &removed {
             assert!(
-                subscribed.iter().any(|(name, _)| name == event),
+                subs.iter().any(|(name, _)| name == event),
                 "退订腿 {event} 找不到对应订阅 ⇒ 守卫字段与订阅腿已不同源"
             );
         }
+        assert_same_subscribe_count("会话", &subs, &rems);
         // 上一枚退订之后、本枚退订之前必须再出现一次取令牌守卫，否则这几枚共用同一条守卫
         let mut window_start = 0usize;
-        for (event, call_at) in &removals {
+        for (event, call_at) in &rems {
             assert!(
                 stripped[window_start..*call_at].contains(OWN_GUARD),
                 "退订腿 {event} 没有自己的取令牌守卫：一枚订阅失败会连带其余几枚不退"
@@ -1707,8 +1730,8 @@ mod tests {
             window_start = *call_at;
         }
         // 每一枚订阅腿的窗口 = 本枚调用点到下一枚调用点（最后一枚到判定面末尾）
-        for (idx, (event, call_at)) in subscribed.iter().enumerate() {
-            let next = match subscribed.get(idx + 1) {
+        for (idx, (event, call_at)) in subs.iter().enumerate() {
+            let next = match subs.get(idx + 1) {
                 Some((_, at)) => *at,
                 None => stripped.len(),
             };
