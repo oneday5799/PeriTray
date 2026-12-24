@@ -8259,8 +8259,9 @@ fn refresh_async_with(force: bool) {
 
 /// 维护循环的 tick 间隔（秒）。
 ///
-/// ✓ 取 **2**：与参考实现 的「约 2 秒维护重贴 Z 序」同量级。
-///   ✗ 但这个 tick **只做廉价动作**（`IsWindow` + `FindWindowW` + 一次 `GetWindow`），
+/// ✓ 取 **2**：量级取自外部参考实现的「约 2 秒维护重贴 Z 序」。
+/// ✗ 这个 tick **只做廉价动作**：`IsWindow` + `FindWindowW` + 一次 `GetWindow`、
+///   `LAST_TASKBAR_SIG` 一次内存比较、换向时一次 `clear_cached_probe`。
 ///   **绝不做 WMI 取数** —— 那由 `REFRESH_EVERY_TICKS` 单独控制（30s 一次）。
 #[cfg(target_os = "windows")]
 const MAINTENANCE_TICK_SECS: u64 = 2;
@@ -8284,8 +8285,9 @@ struct TickPlan {
     remount: bool,
     /// 补起音乐后台线程（只在调用方原子读到「没人在跑」时为真）。
     ///
-    /// ✓ 判据必须留在这一格里，✗ 不得写进循环体的 `if`：这一臂的失效方式是**零日志零报错**
+    /// ✓ 判据必须留在这一格里：这一臂的失效方式是**零日志零报错**
     ///   的「线程自灭后面板退化成无会话空态，直到用户下一次按键」，只有纯数据臂能被用例钉住。
+    /// ✗ 不得把这条判据挪进循环体的 `if`——挪过去就退化成用例钉不住的形态。
     /// ⚠ 线程**卡住**（`WORKER_GEN` 非 0、无超时等 WinRT）不是本臂的现场：`music_alive` 恒真
     ///   ⇒ 本臂恒假，且 `send_cmd` 的 `send` 会成功入队（队列没人取），两腿同时失明；
     ///   那一档要的是带超时的 worker 心跳（AGENTS 纪律 9 未收的正是这一档）。
