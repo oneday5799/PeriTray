@@ -1527,7 +1527,14 @@ fn send_cmd_reviving(cmd: Cmd, revive: impl FnOnce(Receiver<Cmd>) + Send + 'stat
     //   却还没换装通道，这里读到的仍是旧 `Sender` ⇒ 补投照样失败。
     //   ✗ 不加自旋、不做二次重试（为一个数指令宽的窗口轮询不值，代价是丢一次按键），
     //   只落标准级日志说明实况，真机排查据此能区分「线程没起」与「抢在窗口里撞上」。
-    match lock_unpoisoned(&CMD_TX).as_ref().cloned() {
+    // ✓ 补投腿同样只许取**语句级**守卫：edition 2021 里 `match` 扫面式的守卫临时量活到整条
+    //   `match` 结束，把 `lock_unpoisoned(&CMD_TX)` 写进扫面位就等于把 `send` 与两行日志全搬进
+    //   `CMD_TX` 临界区。
+    //   依据：`send` 取通道内部队列锁、日志降级腿（`process.rs` 的 `write_line_sync`）做文件 IO，
+    //   两条边都不在锁序白名单里（AGENTS 纪律 1 / 2）；本函数可在主线程上被调。
+    //   位置：与上面第一腿同一判据，两处各取各的守卫（合并成一枚会让 `spawn_worker` 自锁）。
+    let retry = lock_unpoisoned(&CMD_TX).as_ref().cloned();
+    match retry {
         Some(tx) if tx.send(cmd).is_ok() => {}
         Some(_) => crate::process::append_log("[music] 补投仍失败（本代刚被别处抢先复活）"),
         None => crate::process::append_log("[music] 补投仍失败（复活后通道仍未装上）"),

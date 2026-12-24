@@ -899,7 +899,7 @@ src-tauri/src/taskbar_music.rs	fn send_cmd_revives_a_dead_channel_and_redelivers
 src-tauri/src/taskbar_music.rs	fn send_cmd_revives_a_dead_channel_and_redelivers	✗	3
 src-tauri/src/taskbar_music.rs	fn send_cmd_revives_from_an_unset_channel	✓	1
 src-tauri/src/taskbar_music.rs	fn send_cmd_revives_from_an_unset_channel	✗	1
-src-tauri/src/taskbar_music.rs	fn send_cmd_reviving	✓	2
+src-tauri/src/taskbar_music.rs	fn send_cmd_reviving	✓	3
 src-tauri/src/taskbar_music.rs	fn send_cmd_reviving	✗	2
 src-tauri/src/taskbar_music.rs	fn spawn_worker	✓	4
 src-tauri/src/taskbar_music.rs	fn spawn_worker	✗	1
@@ -1548,4 +1548,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2928
+# FLOOR	✗+✓ 总数下界	2929
