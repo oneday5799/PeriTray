@@ -291,11 +291,20 @@ struct Inner {
     ///   `late_start_result_cannot_resurrect_a_stopped_generation`）。
     #[cfg(test)]
     start_delay: Option<Duration>,
-    /// ✓ 注入档 = 磁盘形态本身（`Stored` 的三档），外层 `None` = 不注入、走真读盘腿。
+    /// ✓ 注入档 = 磁盘形态本身（`Stored` 的两档），外层 `None` = 不注入、走真读盘腿。
     /// 依据：起服务时「记住的码有没有交给认证器」「无码档有没有摘掉门禁」只能在这里注入才能被
     ///   用例看见（判据见 `stored_code`）；档位口径是 `Stored`，注入别的形状就是开第二个口径。
+    /// ✓ 装进锁里而不是取常量：用例要在起服落账之前改写它，才演得出「命令层已落盘、随后的内存
+    ///   腿够不到认证器」这一时序（判据见
+    ///   `access_code_change_during_startup_lands_on_new_generation`）。
     #[cfg(test)]
-    stored_code: Option<Stored>,
+    stored_code: Mutex<Option<Stored>>,
+    /// ✓ 只为准钉「第一趟读盘之后、认证器句柄落账之前」这段窗口：置值即让消费任务停在落账前
+    ///   （停放点见 `Inner::start` 的注入支）。
+    /// ✗ 不得与 `start_delay` 合并成一枚：两枚各钉一次缺陷，共用会让
+    ///   `late_start_result_cannot_resurrect_a_stopped_generation` 的停放点漂移。
+    #[cfg(test)]
+    publish_delay: Mutex<Option<Duration>>,
 }
 
 impl Supervisor {
@@ -327,7 +336,7 @@ impl Supervisor {
         Self::build(sink, slot, desired, Some(loopback), start_delay, None)
     }
 
-    /// 测试构造点：在回环注入之上再注入「记住的访问码」三档（判据见 `Inner::stored_code`）。
+    /// 测试构造点：在回环注入之上再注入「记住的访问码」两档（判据见 `Inner::stored_code`）。
     #[cfg(test)]
     pub fn for_tests_with_code(
         sink: AppSink,
@@ -366,7 +375,9 @@ impl Supervisor {
             #[cfg(test)]
             start_delay,
             #[cfg(test)]
-            stored_code,
+            stored_code: Mutex::new(stored_code),
+            #[cfg(test)]
+            publish_delay: Mutex::new(None),
         });
         // ✓ 消费任务只持 `Arc<Inner>`，不持 `Sender`：最后一个 `Supervisor` 析构即通道关闭，
         //   任务随之收尾（判据见 `run` 的 `None` 臂）。
@@ -422,7 +433,7 @@ impl Supervisor {
     ///   空串必须按「无访问码」渲染，✗ 不得渲染成「码是空的」。
     /// 位置：`AuthManager::access_code` 在生产编译图的唯一消费点。
     pub fn access_code(&self) -> Option<String> {
-        let auth = self.auth_handle()?;
+        let auth = self.inner.auth_handle()?;
         let code = lock_unpoisoned(&auth).access_code();
         (!code.is_empty()).then_some(code)
     }
@@ -436,28 +447,33 @@ impl Supervisor {
     /// ✓ 入参是 `String` 而非 `Option<String>`：`None` 档 = 「内存自己发一枚不落盘的码」，会绕过
     ///   「文件先落、内存后改」的顺序（判据见 `commands.rs::reset_lan_control_access_code`）；
     ///   发码与落盘都在命令层完成，本层只负责把已经落盘的码装进认证器。
-    /// ✓ 未起服务（拿不到句柄）时本函数无事可做且**不算失败**：文件此刻就是生效态，
-    ///   下次起服务由 `read_stored_code` 装配（同 `set_open` 的未起服档取向）。
+    /// ✓ 拿不到认证器句柄（未起服 / 已停服 / **起服进行中**）时本函数无事可做且**不算失败**：
+    ///   文件此刻就是生效态，下次起服务由 `read_stored_code` 装配（同 `set_open` 的未起服档取向）。
+    /// 依据：进行中那一档的句柄要等 `Inner::start` 落账那一趟锁才对外可见，窗口里的写盘由落账后的
+    ///   `Inner::reconcile_stored_code` 补装——✗ 本腿不得自旋等句柄出现（同步命令腿里等 = 纪律 6
+    ///   禁的阻塞，且起服失败时它会一直等下去）。
     /// ✓ 锁序仍走「取一枚、出临界区、再取下一枚」：摸 `LAN_AUTH` 的守卫随赋值语句释放，
     ///   `close_all` 里取 `LAN_EVENT_TABLE` 时不再持有前两把锁（`state.rs` 白名单第二节）。
-    /// 位置：本文件唯一摸 `AuthManager::set_access_code` 的地方，`rotate_access_code` 是它的测试薄壳。
+    /// 位置：装码动作本身在 `Inner::install_stored`（与起服对账腿同一实现点），
+    ///   `rotate_access_code` 是本函数的测试薄壳。
     pub fn set_access_code(&self, next: String) {
-        let Some(auth) = self.auth_handle() else {
+        let Some(auth) = self.inner.auth_handle() else {
             return;
         };
-        lock_unpoisoned(&auth).set_access_code(next);
-        self.inner.slot.close_all();
+        self.inner.install_stored(&auth, Stored::Custom(next));
     }
 
     /// 判据：切入无码档 = 转交 `AuthManager::set_open`，本层只摸认证器，不碰会话与订阅行。
     /// ✓ 不摘订阅行：无码档是把门禁**放宽**，没有「秘密已变更」需要撤销；反方向（装回口令）走
     ///   `set_access_code`，那一腿必撤会话——两档不对称是刻意的，判据在 `AuthManager::set_open` 头上。
-    /// ✓ 无认证器句柄（未起服务 / 已停服）时本函数无事可做且**不算失败**：文件此刻就是生效态，
-    ///   下次起服务由 `read_stored_code` 把这档装配进认证器（同 `set_access_code` 的未起服档取向）。
-    /// 位置：本层唯一切无码档的出口；对外读数仍一律现算自文件（判据见 `code_store` 文件头）。
+    /// ✓ 拿不到认证器句柄（未起服务 / 已停服 / **起服进行中**）时本函数无事可做且**不算失败**：
+    ///   文件此刻就是生效态，下次起服务由 `read_stored_code` 把这档装配进认证器，窗口内的写盘
+    ///   则由落账后的 `Inner::reconcile_stored_code` 补装（取向同 `set_access_code`）。
+    /// 位置：本层唯一切无码档的出口；装配本身在 `Inner::install_stored`，
+    ///   对外读数仍一律现算自文件（判据见 `code_store` 文件头）。
     pub fn set_open(&self) {
-        if let Some(auth) = self.auth_handle() {
-            lock_unpoisoned(&auth).set_open();
+        if let Some(auth) = self.inner.auth_handle() {
+            self.inner.install_stored(&auth, Stored::Open);
         }
     }
 
@@ -470,16 +486,10 @@ impl Supervisor {
     ///   留一条无人调用的生产腿。
     #[cfg(test)]
     pub fn rotate_access_code(&self) -> Option<String> {
-        self.auth_handle()?;
+        self.inner.auth_handle()?;
         let fresh = crate::lan_control::auth::new_access_code()?;
         self.set_access_code(fresh.clone());
         Some(fresh)
-    }
-
-    /// 判据：访问码两条腿与测试面 `Supervisor::auth` 共用的认证器句柄克隆——唯一实现点
-    ///   （`LAN_RUNTIME` 锁内只克隆 `Arc`，摸 `LAN_AUTH` 一律在出锁之后）。
-    fn auth_handle(&self) -> Option<Arc<Mutex<AuthManager>>> {
-        lock_unpoisoned(&self.inner.runtime).auth.clone()
     }
 
     /// 判据：开机恢复 = 投一次 `apply` 并**不等回执**——装配腿跑在主线程的 `setup` 里，
@@ -529,7 +539,7 @@ impl Supervisor {
     ///   ✗ 不得把它当对外 API 用。
     #[cfg(test)]
     pub fn auth(&self) -> Option<Arc<Mutex<AuthManager>>> {
-        self.auth_handle()
+        self.inner.auth_handle()
     }
 
     /// 判据：投递 + 等回执的唯一实现点（三条动作腿共用同一档超时与失败归一）。
@@ -624,7 +634,8 @@ impl Inner {
         self.start(opts).await
     }
 
-    /// 判据：启动序列的次序 = 先算目标 → 绑定 → 成功之后才换代、装槽、起服务、落盘、广播。
+    /// 判据：启动序列的次序 = 先算目标 → 绑定 → 成功之后才换代、装槽、起服务、落盘、广播、
+    ///   盘上对账（对账只在广播之后，判据见 `Inner::reconcile_stored_code`）。
     /// ✗ 绑定失败不得提交意图位、不得装新总线、不得给出地址（AGENTS「失败路径不得留下成功
     ///   状态」+ 协议 §6）；✗ 不得自动换端口重绑，
     ///   ✗ 不得把服务迁到其他网卡——两者都是用户
@@ -652,10 +663,11 @@ impl Inner {
         // ✓ 总线与代际号同一枚数（`AppState::bus` 的同源判据），认证器同批新建：
         //   换代即换认证器，旧 Cookie 与旧 CSRF 在新代上不存在（不跨代复用会话）。
         let bus = Arc::new(EventBus::new(generation));
+        let stored = self.read_stored_code().await;
         let auth = Arc::new(Mutex::new(AuthManager::from_stored(
             AuthLimits::production(),
             Arc::new(MonotonicClock),
-            self.read_stored_code().await,
+            stored.clone(),
         )));
         // ✓ 新总线先入槽再建 `AppState`：监听只装一次、按当前槽路由，入槽在前的那一趟
         //   `commit_intent` 触发的 `config-changed` 才会投进本代际而不是落空。
@@ -690,10 +702,20 @@ impl Inner {
                 append_log(&format!("[lan] 监听任务结束: {err}"));
             }
         });
+        // ✓ 落账前的一次让出（只在测试编译图里存在）：判据见 `Inner::publish_delay`。
+        //   守卫先取后放再 await——`if let` 的临时量会活到块尾（AGENTS 纪律 13），
+        //   直接在 `if let` 头里解引用锁守卫就是把 `LAN_RUNTIME` 挂在一个 await 上。
+        #[cfg(test)]
+        {
+            let delay = *lock_unpoisoned(&self.publish_delay);
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
+        }
         // 成功落账：地址、代际、总线与认证器句柄、意图位——同一趟锁内写完，✗ 不得分两趟
         // （分两趟会让中间窗口里的 `status()` 读到「Running 却没有地址」）。
         self.sink.commit_intent(&opts);
-        self.publish(|rt| {
+        let status = self.publish(|rt| {
             rt.desired = opts.clone();
             rt.phase = LanPhase::Running;
             rt.error = None;
@@ -704,7 +726,11 @@ impl Inner {
             rt.auth = Some(auth);
             rt.stop = Some(stop);
             rt.serve = Some(serve);
-        })
+        });
+        // ✓ 认证器句柄到上一行才对外可见，落账前那段窗口里命令层的内存腿够不到它 ⇒ 立刻补一次
+        //   盘上对账（判据见 `Inner::reconcile_stored_code`）。
+        self.reconcile_stored_code(stored).await;
+        status
     }
 
     /// 判据：关停固定五步，次序不可重排——
@@ -876,6 +902,18 @@ impl Inner {
         panic!("消费任务未被弄死 ⇒ 注入无效");
     }
 
+    /// 测试注入面：改写「磁盘形态」注入档（判据见 `Inner::stored_code`）。
+    #[cfg(test)]
+    fn inject_disk_form(&self, stored: Stored) {
+        *lock_unpoisoned(&self.stored_code) = Some(stored);
+    }
+
+    /// 测试注入面：让消费任务停在落账之前（判据见 `Inner::publish_delay`）。
+    #[cfg(test)]
+    fn park_before_publish(&self, delay: Duration) {
+        *lock_unpoisoned(&self.publish_delay) = Some(delay);
+    }
+
     /// 判据：一次完整复核 = 先在锁内看有没有在跑的服务（纯内存），有才去取表（运行时外的
     ///   阻塞调用），再把绑定行与表一起交 `judge_recheck` 判。
     /// 依据：停服状态下每 5 秒跑一次 `GetAdaptersAddresses` 是纯开销（一天 1.7 万次阻塞调用），
@@ -960,7 +998,8 @@ impl Inner {
         Ok((bound, SocketAddr::new(ip, opts.port)))
     }
 
-    /// 判据：起服务这一趟读一次磁盘形态，读盘必须包在 `spawn_blocking` 里。
+    /// 判据：起服一趟最多读两趟盘——装配前读一次、落账后对账再读一次（判据见
+    ///   `reconcile_stored_code`），两趟都必须包在 `spawn_blocking` 里。
     /// 依据：同一启动序列的网卡枚举走同一接缝（见 `bind_target`）——`start` 跑在异步运行时的
     ///   任务上，同步文件 IO 会占住 worker 线程（AGENTS 纪律 6 / 14）；文件只在启动与界面命令
     ///   时读写，量级是一次 `read_to_string`，但它仍是磁盘腿，✗ 不得就地直调。
@@ -971,8 +1010,9 @@ impl Inner {
     async fn read_stored_code(&self) -> Stored {
         #[cfg(test)]
         {
-            if let Some(injected) = self.stored_code.clone() {
-                return injected;
+            let injected = lock_unpoisoned(&self.stored_code).clone();
+            if let Some(stored) = injected {
+                return stored;
             }
         }
         match tokio::task::spawn_blocking(|| code_store::load_at(&code_store::path())).await {
@@ -982,6 +1022,55 @@ impl Inner {
                 Stored::Open
             }
         }
+    }
+
+    /// 判据：认证器句柄克隆的唯一实现点（`LAN_RUNTIME` 锁内只克隆 `Arc`，摸 `LAN_AUTH` 一律在
+    ///   出锁之后）。
+    /// 位置：本机命令腿（`Supervisor::{access_code, set_access_code, set_open}`）、测试面
+    ///   `Supervisor::auth` 与落账后的对账腿都从这里取，✗ 不得有第二处直接读 `rt.auth`。
+    fn auth_handle(&self) -> Option<Arc<Mutex<AuthManager>>> {
+        lock_unpoisoned(&self.runtime).auth.clone()
+    }
+
+    /// 判据：把一档磁盘形态装进**指定**认证器的唯一实现点——本机命令腿与落账后的对账腿共用。
+    /// ✓ 要码档必摘本代际订阅行、无码档不摘（不对称的判据在 `AuthManager::set_open` 头上），
+    ///   ✗ 本层不得再写第二份 `revoke_all`。
+    /// 依据：入参合法性只有既有两处口径（命令层入参闸、`load_at` 的读盘折档），✗ 不在本函数补
+    ///   第三份校验（口径同 `AuthManager::set_access_code` 头）。
+    /// 位置：`Supervisor::{set_access_code, set_open}` 与 `Inner::reconcile_stored_code` 的出口。
+    fn install_stored(&self, auth: &Arc<Mutex<AuthManager>>, stored: Stored) {
+        match stored {
+            Stored::Open => lock_unpoisoned(auth).set_open(),
+            Stored::Custom(code) => {
+                lock_unpoisoned(auth).set_access_code(code);
+                self.slot.close_all();
+            }
+        }
+    }
+
+    /// 判据：落账后把刚起的这一代对齐到盘上形态——第一趟读盘与落账之间命令层改过档就必须补装，
+    ///   两趟读盘同档时**整腿跳过**。
+    /// 依据：命令腿靠 `auth_handle` 摸认证器，而句柄要到 `start` 落账那一趟锁内才对外可见
+    ///   ⇒ 窗口里 `Supervisor::{set_access_code, set_open}` 都按「未起服」档静默返回，命令层却
+    ///   已经落盘并回 `Ok`；命令层是「文件先落、内存后改」（判据见
+    ///   `commands.rs::set_lan_control_access_code`）⇒ 窗口里的写盘一定早于落账、晚于第一趟读盘，
+    ///   再读一次盘必然看得见它。
+    /// ✓ 比的是「装配时那份磁盘形态」而不是内存现值：本层不为对账另开一条从内存反推档位的读数
+    ///   （对外读数只算自文件那枚串，见 `code_store` 文件头）；两档的可观测差别就是「有没有一枚
+    ///   输得出来的码」，故比 `Stored::code` 即比档位，✗ 不得再引入第二枚状态位。
+    /// ✓ 跳过档不可省：不判等就等于每一次正常起服都走一遍「换码」腿，白摘一遍本代际订阅行
+    ///   （纪律 4 的反面：没有事实变化时不得留下后果）。
+    /// 位置：唯一调用点是 `Inner::start` 的成功落账之后；失败与关停路径没有代际可对齐。
+    async fn reconcile_stored_code(&self, installed: Stored) {
+        let disk = self.read_stored_code().await;
+        if disk.code() == installed.code() {
+            return;
+        }
+        // 刚落账 ⇒ 句柄必在；取不到就是本代已被别的路径摘走（停服 / 换代），无代际可补。
+        let Some(auth) = self.auth_handle() else {
+            return;
+        };
+        self.install_stored(&auth, disk);
     }
 
     /// 判据：代际号只在**成功起线**时自增一次，且 `LanStatus.generation` 与封套里的
@@ -1711,7 +1800,7 @@ mod tests {
     ///   完全失明，必须与 `sup.auth()` 的读值配对才钉住委托目标。
     /// ✓ 两档口径同 `Supervisor::access_code` 文档：未起服 ⇒ 两腿都 `None`（① 无句柄与
     ///   ② 有句柄无码合并档）；起服后读腿轮换前回记住的码、轮换后回新码。
-    /// 可证伪（注入实测）：把 `Supervisor::auth_handle` 体改成恒回 `None` ⇒ 本条起服档转红。
+    /// 可证伪（注入实测）：把 `Inner::auth_handle` 体改成恒回 `None` ⇒ 本条起服档转红。
     #[tokio::test(flavor = "current_thread")]
     async fn access_code_legs_delegate_to_the_live_auth() {
         let h = harness_with_code(None, Some(Stored::Custom("Ab3_-9".to_string())));
@@ -1772,6 +1861,128 @@ mod tests {
             o.sup.access_code().is_none(),
             "无码档不得有任何码经读码腿流向上屏"
         );
+    }
+
+    /// 判据：起服全程（第一趟读盘之后、句柄落账之前）改访问码 ⇒ 刚落账的这一代必须装着新码起线，
+    ///   并按「换码」的同一档处置摘掉本代际订阅行。
+    /// ✓ 用例必须先证明「命令腿确实落空」（窗口里读码腿回 `None`）——少了这一档就分不清
+    ///   「对账腿补上了」与「命令腿本来就命中了在跑的代际」，判据对被测机制失明。
+    /// 可证伪（注入实测）：摘掉 `Inner::start` 落账后的 `reconcile_stored_code` 一腿 ⇒
+    ///   「新码已在认证器」与「订阅行已摘」两档转红（认证器还是旧码、旧流还活着）。
+    #[tokio::test(flavor = "current_thread")]
+    async fn access_code_change_during_startup_lands_on_new_generation() {
+        let port = free_port();
+        let h = harness_with_code(None, Some(Stored::Custom("old-123456".to_string())));
+        h.sup.inner.park_before_publish(Duration::from_millis(300));
+        let start = Arc::clone(&h.sup);
+        let pending = tokio::spawn(async move { start.apply(enable_opts(port)).await.unwrap() });
+        // 让消费任务停在注入的落账前窗口里（与 `start_delay` 那支用例同一协调手法）
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(
+            h.sup.status().phase,
+            LanPhase::Starting,
+            "注入无效 ⇒ 消费任务没停在落账之前"
+        );
+        let bus = {
+            let mut grabbed = None;
+            h.slot.with(|installed| grabbed = Some(installed.clone()));
+            grabbed.expect("落账前总线必须已入槽 ⇒ 注入无效")
+        };
+        let first = bus.subscribe("dev-a").expect("落账前订阅必须拿到名额");
+        assert!(
+            h.sup.access_code().is_none(),
+            "落账前句柄不可见 ⇒ 读码腿必须回 None（不在场就是没演出缺陷）"
+        );
+        // 命令层的真实次序：文件先落（改写注入的磁盘形态），内存腿随后——此刻必然落空
+        h.sup
+            .inner
+            .inject_disk_form(Stored::Custom("new-654321".to_string()));
+        h.sup.set_access_code("new-654321".to_string());
+        let st = pending.await.expect("启动任务必须返回");
+        assert_eq!(st.phase, LanPhase::Running);
+        assert!(
+            h.sup.access_code().as_deref() == Some("new-654321"),
+            "落账后的对账腿必须把窗口里改的码补装进新代际"
+        );
+        assert_eq!(
+            bus.subscriber_count(),
+            0,
+            "补装即换码 ⇒ 本代际订阅行要一起摘掉"
+        );
+        assert!(first.is_closed(), "旧流必须立即结束，✗ 不得等心跳");
+    }
+
+    /// 判据：起服全程切无码档 ⇒ 刚落账的这一代必须松开门禁，且**不摘**订阅行
+    ///   （两档不对称的判据在 `AuthManager::set_open` 头上）。
+    /// ✓ 无码档的 `access_code()` 与「有码却拿不到句柄」同形（都是 `None`）⇒ 断言必须读认证器的
+    ///   `code_required`，✗ 不得只读码腿了事。
+    /// 可证伪（注入实测）：摘掉落账后的 `reconcile_stored_code` 一腿 ⇒ `code_required` 那条转红
+    ///   （新代际还在要旧码）。
+    #[tokio::test(flavor = "current_thread")]
+    async fn open_mode_change_during_startup_lands_on_new_generation() {
+        let port = free_port();
+        let h = harness_with_code(None, Some(Stored::Custom("old-123456".to_string())));
+        h.sup.inner.park_before_publish(Duration::from_millis(300));
+        let start = Arc::clone(&h.sup);
+        let pending = tokio::spawn(async move { start.apply(enable_opts(port)).await.unwrap() });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let bus = {
+            let mut grabbed = None;
+            h.slot.with(|installed| grabbed = Some(installed.clone()));
+            grabbed.expect("落账前总线必须已入槽 ⇒ 注入无效")
+        };
+        let first = bus.subscribe("dev-a").expect("落账前订阅必须拿到名额");
+        assert!(
+            h.sup.access_code().is_none(),
+            "落账前句柄不可见 ⇒ 读码腿必须回 None（不在场就是没演出缺陷）"
+        );
+        h.sup.inner.inject_disk_form(Stored::Open);
+        h.sup.set_open();
+        let st = pending.await.expect("启动任务必须返回");
+        assert_eq!(st.phase, LanPhase::Running);
+        let auth = h.sup.auth().expect("运行中的服务必须有认证器");
+        assert!(
+            !lock_unpoisoned(&auth).code_required(),
+            "落账后的对账腿必须把无码档补装进新代际"
+        );
+        assert!(
+            lock_unpoisoned(&auth).access_code().is_empty(),
+            "无码档不得留一枚还能上屏的码"
+        );
+        assert_eq!(
+            bus.subscriber_count(),
+            1,
+            "放宽门禁不是换码 ⇒ ✗ 不得把在跑的订阅行一并摘掉"
+        );
+        assert!(!first.is_closed(), "无码档补装后旧流必须还活着");
+    }
+
+    /// 判据：起服窗口内没改过档 ⇒ 对账腿整腿跳过，正在推流的订阅行不得被白摘一遍。
+    /// 依据：跳过判据比的是两趟读盘的磁盘形态（判据见 `Inner::reconcile_stored_code`），本用例
+    ///   在窗口里订上一格、期间不动盘 ⇒ 名额与旧流就是「对账腿没动手」的可观察事实。
+    /// 可证伪（注入实测）：删掉 `reconcile_stored_code` 的同档早退 ⇒ 名额与旧流两条断言转红。
+    #[tokio::test(flavor = "current_thread")]
+    async fn startup_without_code_change_keeps_live_subscribers() {
+        let port = free_port();
+        let h = harness_with_code(None, Some(Stored::Custom("old-123456".to_string())));
+        h.sup.inner.park_before_publish(Duration::from_millis(300));
+        let start = Arc::clone(&h.sup);
+        let pending = tokio::spawn(async move { start.apply(enable_opts(port)).await.unwrap() });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let bus = {
+            let mut grabbed = None;
+            h.slot.with(|installed| grabbed = Some(installed.clone()));
+            grabbed.expect("落账前总线必须已入槽 ⇒ 注入无效")
+        };
+        let first = bus.subscribe("dev-a").expect("落账前订阅必须拿到名额");
+        let st = pending.await.expect("启动任务必须返回");
+        assert_eq!(st.phase, LanPhase::Running);
+        assert!(
+            h.sup.access_code().as_deref() == Some("old-123456"),
+            "盘上没改档 ⇒ 装配时装进去的码照旧生效"
+        );
+        assert_eq!(bus.subscriber_count(), 1, "没有发生的换码不得摘掉订阅行");
+        assert!(!first.is_closed(), "旧流必须继续存活到下一次真正的收尾");
     }
 
     /// 判据：`Supervisor::set_access_code` 要当场摘掉本代际订阅行，且未起服时**无事可做也不报错**
