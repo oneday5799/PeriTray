@@ -11,6 +11,8 @@
 //! ✗ 访问码 / 会话 token / CSRF 一律不落日志：本文件的日志只写端口、代际、错误码与事由。
 
 use std::net::{IpAddr, SocketAddr};
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -275,6 +277,20 @@ pub struct Supervisor {
     tx: mpsc::Sender<Action>,
 }
 
+/// 落账前窗口的「到站 / 放行」闸门（只在测试编译图里存在）。
+/// ✓ 一枚闸门只服务一次起服：`parked` 单向置真、不回落到 false。要在同一枚上二次起服，
+///   第二轮的等待腿会在消费任务还没走到停放点时就读到上一轮的到站位（假到站），
+///   窗口根本没演成 ⇒ 要演第二次窗口就再装一枚（换枚即重置到站位与放行许可）。
+/// 位置：装闸门在 `Inner::park_before_publish`，停放点在 `Inner::start` 的注入支，
+///   等待与放行在 `Harness::{wait_parked, release_parked}`。
+#[cfg(test)]
+struct ParkGate {
+    /// 消费任务已到停放点（写方只有停放点一处，读方是用例的等待腿）
+    parked: AtomicBool,
+    /// 用例的放行信号：`notify_one` 存许可 ⇒ 「先放行后等待」也不会把通知整个丢掉
+    release: Notify,
+}
+
 /// actor 的共享本体（消费任务与各 `Supervisor` 克隆共持）。
 struct Inner {
     sink: AppSink,
@@ -299,12 +315,16 @@ struct Inner {
     ///   `access_code_change_during_startup_lands_on_new_generation`）。
     #[cfg(test)]
     stored_code: Mutex<Option<Stored>>,
-    /// ✓ 只为准钉「第一趟读盘之后、认证器句柄落账之前」这段窗口：置值即让消费任务停在落账前
-    ///   （停放点见 `Inner::start` 的注入支）。
+    /// ✓ 只为准钉「第一趟读盘之后、认证器句柄落账之前」这段窗口：装一枚闸门即让消费任务停在
+    ///   落账前（停放点见 `Inner::start` 的注入支），用例等到「到站」才动手、动完再放行。
     /// ✗ 不得与 `start_delay` 合并成一枚：两枚各钉一次缺陷，共用会让
     ///   `late_start_result_cannot_resurrect_a_stopped_generation` 的停放点漂移。
+    /// ✗ 不得退回「置一段时长、用例睡满再断言」：固定睡眠在满载机器上判的是注入没生效，
+    ///   而不是产品行为（到站实测轮数见 `PARK_WAIT_MS`）。
+    /// 位置：等待与放行的唯一入口在 `Harness::{wait_parked, release_parked}`，
+    ///   一枚闸门只服务一次起服（见 `ParkGate`）。
     #[cfg(test)]
-    publish_delay: Mutex<Option<Duration>>,
+    publish_park: Mutex<Option<Arc<ParkGate>>>,
     /// ✓ 注入档 = 复核腿要比对的整张网卡表；外层 `None` = 不注入、走真枚举腿。
     /// 依据：`network::enumerate` 的返回值取决于跑测试的机器有几块网卡，按真表断言就成了
     ///   环境依赖（取向同 `recheck_stops_the_service_when_the_bound_row_disappears` 喂现成表）；
@@ -384,7 +404,7 @@ impl Supervisor {
             #[cfg(test)]
             stored_code: Mutex::new(stored_code),
             #[cfg(test)]
-            publish_delay: Mutex::new(None),
+            publish_park: Mutex::new(None),
             #[cfg(test)]
             recheck_rows: Mutex::new(None),
         });
@@ -708,14 +728,17 @@ impl Inner {
                 append_log(&format!("[lan] 监听任务结束: {err}"));
             }
         });
-        // ✓ 落账前的一次让出（只在测试编译图里存在）：判据见 `Inner::publish_delay`。
-        //   守卫先取后放再 await——`if let` 的临时量会活到块尾（AGENTS 纪律 13），
-        //   直接在 `if let` 头里解引用锁守卫就是把 `LAN_RUNTIME` 挂在一个 await 上。
+        // ✓ 落账前的「到站 → 放行」握手（只在测试编译图里存在）：判据见 `Inner::publish_park`。
+        //   闸门句柄先取后放再 await——`if let` 的临时量会活到块尾（AGENTS 纪律 13），在
+        //   `if let` 头里解引用锁守卫就是让守卫悬在 await 上：用例的放行腿取不到锁，
+        //   整块 future 也不再 `Send`。
+        // ✓ 到站位必须写在 await 之前：等待腿读的就是这一位，先 await 后写即两边互等。
         #[cfg(test)]
         {
-            let delay = *lock_unpoisoned(&self.publish_delay);
-            if let Some(delay) = delay {
-                tokio::time::sleep(delay).await;
+            let gate = lock_unpoisoned(&self.publish_park).clone();
+            if let Some(gate) = gate {
+                gate.parked.store(true, Ordering::SeqCst);
+                gate.release.notified().await;
             }
         }
         // 成功落账：地址、代际、总线与认证器句柄、意图位——同一趟锁内写完，✗ 不得分两趟
@@ -928,10 +951,18 @@ impl Inner {
         *lock_unpoisoned(&self.recheck_rows) = Some(rows);
     }
 
-    /// 测试注入面：让消费任务停在落账之前（判据见 `Inner::publish_delay`）。
+    /// 测试注入面：装一枚新闸门，让消费任务停在落账之前（判据见 `Inner::publish_park`）。
+    /// ✓ 每次调用都换一枚全新的闸门：换枚即重置到站位与放行许可——`parked` 单向置真，
+    ///   复用上一轮那枚会让第二次起服的等待腿读到假到站（判据见 `ParkGate`）。
+    /// ✓ 装完必须走配对腿（`Harness::{wait_parked, release_parked}`）：只装不放行 ⇒ 消费任务
+    ///   挂在 `notified()` 上、用例挂在回执 await 上，而挂死比红更难定位。
+    /// 位置：落账前闸门的唯一装填点，三支 park 用例都从这里起步。
     #[cfg(test)]
-    fn park_before_publish(&self, delay: Duration) {
-        *lock_unpoisoned(&self.publish_delay) = Some(delay);
+    fn park_before_publish(&self) {
+        *lock_unpoisoned(&self.publish_park) = Some(Arc::new(ParkGate {
+            parked: AtomicBool::new(false),
+            release: Notify::new(),
+        }));
     }
 
     /// 判据：一次完整复核 = 先在锁内看有没有在跑的服务（纯内存），有才去取表（运行时外的
@@ -1265,6 +1296,87 @@ mod tests {
         Harness { sup, slot, calls }
     }
 
+    /// ✓ 落账前窗口的等待预算与轮询间隔：等待必须有界，预算用尽即 panic，
+    ///   ✗ 不得改成无界循环（闸门没装 / 停放支被摘 ⇒ 用例要红，不能挂住整个测试进程）。
+    /// 依据：满载实测到站（24 个 `yes` 占 12 逻辑核、`cargo test` 12 线程并行，在等待腿加
+    ///   轮数与耗时打印后复跑过滤器）——最少 2 轮 / 6ms、最多 3 轮 / 41ms ⇒ 2000ms 是观测
+    ///   上界的 49×，正常到站撞不到它，只有注入失效才走到 panic；5ms 的间隔已让最快到站落在
+    ///   第 2 轮，再密只多烧轮数、不缩短到站。
+    /// 位置：`PARK_WAIT_MS` 与 `PARK_POLL_MS` 只在 `Harness::{wait_parked, wait_starting}` 消费。
+    const PARK_WAIT_MS: u64 = 2_000;
+    const PARK_POLL_MS: u64 = 5;
+
+    impl Harness {
+        /// 判据：等到「消费任务已进站」**且**「界面已读到 Starting」两个条件同时成立才交还总线。
+        /// 依据：只看槽位对「窗口已错过、代际已落账」失明（落账后槽位照样是满的），只看相位对
+        ///   「总线还没装」失明——两档各挡住一半假绿，缺一档就分不清「窗口演成了」与「注入没生效」。
+        /// ✓ 超时 panic 必须区分成因（没装闸门 / 未进站 / 相位不对 / 总线没入槽），
+        ///   ✗ 不得合并成一句「等待失败」。
+        /// 位置：落账前窗口的唯一等待面，三支 park 用例共用；预算见 `PARK_WAIT_MS`。
+        async fn wait_parked(&self) -> Arc<EventBus> {
+            let gate = lock_unpoisoned(&self.sup.inner.publish_park)
+                .clone()
+                .expect("用例没装落账前闸门 ⇒ park_before_publish 没调，注入无效");
+            let began = tokio::time::Instant::now();
+            let mut polls = 0u32;
+            let (parked, phase) = loop {
+                polls += 1;
+                let parked = gate.parked.load(Ordering::SeqCst);
+                let phase = self.sup.status().phase;
+                if parked && phase == LanPhase::Starting {
+                    break (parked, phase);
+                }
+                if began.elapsed() >= Duration::from_millis(PARK_WAIT_MS) {
+                    break (parked, phase);
+                }
+                tokio::time::sleep(Duration::from_millis(PARK_POLL_MS)).await;
+            };
+            if !parked {
+                panic!("落账前窗口 {polls} 轮内消费任务未进站 ⇒ 注入无效（停放点没走到）");
+            }
+            if phase != LanPhase::Starting {
+                panic!("消费任务已进站但相位是 {phase:?} 而不是 Starting ⇒ 注入无效");
+            }
+            let mut grabbed = None;
+            self.slot
+                .with(|installed| grabbed = Some(installed.clone()));
+            grabbed.expect("到站时总线必须已入槽 ⇒ 注入无效")
+        }
+
+        /// 判据：放行 = 给闸门发一次许可，且必须在窗口内的改动做完之后才调。
+        /// 依据：`Notify::notify_one` 存许可 ⇒ 先放行后等待也不会丢通知，次序本身没有机械防线，
+        ///   靠的就是「改动 → 放行 → 等回执」这一条读法；调乱了窗口里改的盘就追不上落账。
+        /// 位置：与 `wait_parked` 成对，三支 park 用例共用。
+        fn release_parked(&self) {
+            let gate = lock_unpoisoned(&self.sup.inner.publish_park)
+                .clone()
+                .expect("放行前闸门必须在场 ⇒ wait_parked 没走过，注入无效");
+            gate.release.notify_one();
+        }
+
+        /// 判据：等到界面读到 Starting——`start_delay` 那支用例的进站判据，
+        ///   ✗ 不得用固定睡眠赌它（满载机器上睡完 20ms 消费任务可能连命令都没领到）。
+        /// 依据：预算与 `wait_parked` 同一口径（见 `PARK_WAIT_MS`）。
+        /// 位置：唯一调用点是 `late_start_result_cannot_resurrect_a_stopped_generation`。
+        async fn wait_starting(&self) {
+            let began = tokio::time::Instant::now();
+            let mut polls = 0u32;
+            let mut phase = self.sup.status().phase;
+            while phase != LanPhase::Starting
+                && began.elapsed() < Duration::from_millis(PARK_WAIT_MS)
+            {
+                polls += 1;
+                tokio::time::sleep(Duration::from_millis(PARK_POLL_MS)).await;
+                phase = self.sup.status().phase;
+            }
+            assert_eq!(
+                phase,
+                LanPhase::Starting,
+                "延迟期内界面要读到 Starting，而不是上一代的 Running（{polls} 轮后仍未等到）"
+            );
+        }
+    }
+
     fn enable_opts(port: u16) -> LanControlOptions {
         LanControlOptions {
             enabled: true,
@@ -1466,13 +1578,9 @@ mod tests {
         let h = harness(Some(Duration::from_millis(300)));
         let start = Arc::clone(&h.sup);
         let pending = tokio::spawn(async move { start.apply(enable_opts(port)).await.unwrap() });
-        // 让消费任务先把启动取走并停在注入的延迟里
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        assert_eq!(
-            h.sup.status().phase,
-            LanPhase::Starting,
-            "延迟期内界面要读到 Starting，而不是上一代的 Running"
-        );
+        // 等界面读到 Starting = 消费任务已把启动取走、正停在注入的延迟里
+        // （判据与预算见 `Harness::wait_starting`）
+        h.wait_starting().await;
         let off = h.sup.apply(disable_opts()).await.unwrap();
         let on = pending.await.expect("启动任务必须返回");
         assert_eq!(
@@ -2091,26 +2199,18 @@ mod tests {
     /// ✓ 用例必须先证明「命令腿确实落空」（窗口里读码腿回 `None`）——少了这一档就分不清
     ///   「对账腿补上了」与「命令腿本来就命中了在跑的代际」，判据对被测机制失明。
     /// 可证伪（注入实测）：摘掉 `Inner::start` 落账后的 `reconcile_stored_code` 一腿 ⇒
-    ///   「新码已在认证器」与「订阅行已摘」两档转红（认证器还是旧码、旧流还活着）。
+    ///   「新码已在认证器」与「订阅行已摘」两档转红（认证器还是旧码、旧流还活着）；
+    ///   把 `Inner::start` 的停放支整块摘掉（闸门永不进站）⇒ 等待腿在预算内转红而不是挂死
+    ///   （判据见 `Harness::wait_parked`）。
     #[tokio::test(flavor = "current_thread")]
     async fn access_code_change_during_startup_lands_on_new_generation() {
         let port = free_port();
         let h = harness_with_code(None, Some(Stored::Custom("old-123456".to_string())));
-        h.sup.inner.park_before_publish(Duration::from_millis(300));
+        h.sup.inner.park_before_publish();
         let start = Arc::clone(&h.sup);
         let pending = tokio::spawn(async move { start.apply(enable_opts(port)).await.unwrap() });
-        // 让消费任务停在注入的落账前窗口里（与 `start_delay` 那支用例同一协调手法）
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        assert_eq!(
-            h.sup.status().phase,
-            LanPhase::Starting,
-            "注入无效 ⇒ 消费任务没停在落账之前"
-        );
-        let bus = {
-            let mut grabbed = None;
-            h.slot.with(|installed| grabbed = Some(installed.clone()));
-            grabbed.expect("落账前总线必须已入槽 ⇒ 注入无效")
-        };
+        // 到站 = 「消费任务停在落账前」+「界面已读到 Starting」+「总线已入槽」三档同时成立
+        let bus = h.wait_parked().await;
         let first = bus.subscribe("dev-a").expect("落账前订阅必须拿到名额");
         assert!(
             h.sup.access_code().is_none(),
@@ -2121,6 +2221,7 @@ mod tests {
             .inner
             .inject_disk_form(Stored::Custom("new-654321".to_string()));
         h.sup.set_access_code("new-654321".to_string());
+        h.release_parked();
         let st = pending.await.expect("启动任务必须返回");
         assert_eq!(st.phase, LanPhase::Running);
         assert!(
@@ -2145,15 +2246,10 @@ mod tests {
     async fn open_mode_change_during_startup_lands_on_new_generation() {
         let port = free_port();
         let h = harness_with_code(None, Some(Stored::Custom("old-123456".to_string())));
-        h.sup.inner.park_before_publish(Duration::from_millis(300));
+        h.sup.inner.park_before_publish();
         let start = Arc::clone(&h.sup);
         let pending = tokio::spawn(async move { start.apply(enable_opts(port)).await.unwrap() });
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        let bus = {
-            let mut grabbed = None;
-            h.slot.with(|installed| grabbed = Some(installed.clone()));
-            grabbed.expect("落账前总线必须已入槽 ⇒ 注入无效")
-        };
+        let bus = h.wait_parked().await;
         let first = bus.subscribe("dev-a").expect("落账前订阅必须拿到名额");
         assert!(
             h.sup.access_code().is_none(),
@@ -2161,6 +2257,7 @@ mod tests {
         );
         h.sup.inner.inject_disk_form(Stored::Open);
         h.sup.set_open();
+        h.release_parked();
         let st = pending.await.expect("启动任务必须返回");
         assert_eq!(st.phase, LanPhase::Running);
         let auth = h.sup.auth().expect("运行中的服务必须有认证器");
@@ -2188,16 +2285,13 @@ mod tests {
     async fn startup_without_code_change_keeps_live_subscribers() {
         let port = free_port();
         let h = harness_with_code(None, Some(Stored::Custom("old-123456".to_string())));
-        h.sup.inner.park_before_publish(Duration::from_millis(300));
+        h.sup.inner.park_before_publish();
         let start = Arc::clone(&h.sup);
         let pending = tokio::spawn(async move { start.apply(enable_opts(port)).await.unwrap() });
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        let bus = {
-            let mut grabbed = None;
-            h.slot.with(|installed| grabbed = Some(installed.clone()));
-            grabbed.expect("落账前总线必须已入槽 ⇒ 注入无效")
-        };
+        let bus = h.wait_parked().await;
         let first = bus.subscribe("dev-a").expect("落账前订阅必须拿到名额");
+        // 窗口内不动盘 ⇒ 直接放行：本用例要判的是「两趟读盘同档 ⇒ 对账腿整腿跳过」
+        h.release_parked();
         let st = pending.await.expect("启动任务必须返回");
         assert_eq!(st.phase, LanPhase::Running);
         assert!(

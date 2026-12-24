@@ -530,6 +530,8 @@ src-tauri/src/lan_control/network.rs	mod tests	✗	1
 src-tauri/src/lan_control/runtime.rs	<file>	✓	2
 src-tauri/src/lan_control/runtime.rs	<file>	✗	2
 src-tauri/src/lan_control/runtime.rs	const LOOPBACK	✓	1
+src-tauri/src/lan_control/runtime.rs	const PARK_POLL_MS impl	✓	1
+src-tauri/src/lan_control/runtime.rs	const PARK_POLL_MS impl	✗	1
 src-tauri/src/lan_control/runtime.rs	const STATUS_EVENT	✓	1
 src-tauri/src/lan_control/runtime.rs	const STATUS_EVENT	✗	2
 src-tauri/src/lan_control/runtime.rs	fn access_code	✓	3
@@ -537,8 +539,8 @@ src-tauri/src/lan_control/runtime.rs	fn access_code	✗	2
 src-tauri/src/lan_control/runtime.rs	fn access_code_change_during_startup_lands_on_new_generation	✓	1
 src-tauri/src/lan_control/runtime.rs	fn access_code_change_during_startup_lands_on_new_generation	✗	1
 src-tauri/src/lan_control/runtime.rs	fn access_code_legs_delegate_to_the_live_auth	✓	2
-src-tauri/src/lan_control/runtime.rs	fn actor_needs_flagging	✓	7
-src-tauri/src/lan_control/runtime.rs	fn actor_needs_flagging	✗	4
+src-tauri/src/lan_control/runtime.rs	fn actor_needs_flagging	✓	8
+src-tauri/src/lan_control/runtime.rs	fn actor_needs_flagging	✗	5
 src-tauri/src/lan_control/runtime.rs	fn actor_needs_flagging impl	✓	1
 src-tauri/src/lan_control/runtime.rs	fn actor_needs_flagging impl	✗	1
 src-tauri/src/lan_control/runtime.rs	fn apply	✓	1
@@ -566,9 +568,12 @@ src-tauri/src/lan_control/runtime.rs	fn executor	✗	5
 src-tauri/src/lan_control/runtime.rs	fn executor impl	✗	1
 src-tauri/src/lan_control/runtime.rs	fn fail	✓	1
 src-tauri/src/lan_control/runtime.rs	fn for_tests_with_code	✗	1
+src-tauri/src/lan_control/runtime.rs	fn harness_with_code	✓	1
+src-tauri/src/lan_control/runtime.rs	fn harness_with_code	✗	1
 src-tauri/src/lan_control/runtime.rs	fn initial	✗	1
 src-tauri/src/lan_control/runtime.rs	fn inject_finished_serve	✓	1
 src-tauri/src/lan_control/runtime.rs	fn inject_finished_serve	✗	1
+src-tauri/src/lan_control/runtime.rs	fn inject_recheck_rows	✓	2
 src-tauri/src/lan_control/runtime.rs	fn install_stored	✓	2
 src-tauri/src/lan_control/runtime.rs	fn install_stored	✗	1
 src-tauri/src/lan_control/runtime.rs	fn judge_recheck	✗	1
@@ -587,6 +592,7 @@ src-tauri/src/lan_control/runtime.rs	fn recheck_compares_the_same_adapter_not_ju
 src-tauri/src/lan_control/runtime.rs	fn recheck_stops_the_service_when_the_bound_row_disappears	✗	2
 src-tauri/src/lan_control/runtime.rs	fn reconcile_stored_code	✗	1
 src-tauri/src/lan_control/runtime.rs	fn recording impl	✓	1
+src-tauri/src/lan_control/runtime.rs	fn release_parked	✗	1
 src-tauri/src/lan_control/runtime.rs	fn request	✓	1
 src-tauri/src/lan_control/runtime.rs	fn request	✗	2
 src-tauri/src/lan_control/runtime.rs	fn rotate_access_code	✓	1
@@ -605,7 +611,7 @@ src-tauri/src/lan_control/runtime.rs	fn shutdown	✗	1
 src-tauri/src/lan_control/runtime.rs	fn shutdown_now	✗	1
 src-tauri/src/lan_control/runtime.rs	fn shutdown_revokes_sessions_and_closes_streams	✓	4
 src-tauri/src/lan_control/runtime.rs	fn shutdown_revokes_sessions_and_closes_streams	✗	5
-src-tauri/src/lan_control/runtime.rs	fn start	✓	6
+src-tauri/src/lan_control/runtime.rs	fn start	✓	7
 src-tauri/src/lan_control/runtime.rs	fn start	✗	4
 src-tauri/src/lan_control/runtime.rs	fn status	✓	2
 src-tauri/src/lan_control/runtime.rs	fn status	✗	3
@@ -1526,4 +1532,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2875
+# FLOOR	✗+✓ 总数下界	2885
