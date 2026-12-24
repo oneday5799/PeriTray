@@ -1,9 +1,11 @@
-/* common.js — 共享基础层（popup/settings 两页最先加载）：Tauri invoke/主题与材质应用/
+/* common.js — 共享基础层（popup 页第 3 支、settings 页第 2 支加载，两页都只在 i18n.js 之后）：
+ *            Tauri invoke/主题与材质应用/
  *            右键菜单族（默认菜单屏蔽/注册/钳位/关闭/子菜单外壳 createSubmenuShell/勾选图标 createCheckIcon）/
  *            设备显示名解析（simplifyDeviceName/lookupDeviceAlias/formatDeviceName/getDisplayName）/
  *            对话框与 toast/快捷键录制器（码表为本文件内部实现细节，不对外）/
  *            共享数据（CATEGORIES 设备分类/A2DP_ACTIVE_STATES Sink 占用态/enumLabel 枚举显示名）
- * 加载序 3/N（i18n.js → lan-transport.js 之后）· 提供：window 全局 API —— CATEGORIES/A2DP_ACTIVE_STATES/enumLabel/enumOptions/initTheme/applyThemeMode/applyMaterialMode/
+ * 加载序 popup 3/8（i18n.js → lan-transport.js → 本文件）· settings 2/10（i18n.js → 本文件）
+ *             · 提供：window 全局 API —— CATEGORIES/A2DP_ACTIVE_STATES/enumLabel/enumOptions/initTheme/applyThemeMode/applyMaterialMode/
  *             getInvoke/getDisplayName/simplifyDeviceName/lookupDeviceAlias/formatDeviceName/
  *             attachTooltip/
  *             attachSessionTooltip/showSessionTip/hideSessionTip/reconcileCards/registerContextMenu/
@@ -184,8 +186,11 @@ onTauriEvent("config-changed", (event) => {
   if (cfg && typeof cfg.taskbar_widget_enabled === "boolean") {
     window.applyTaskbarWidgetEnabled(cfg);
   }
-  // ✓ 已钉名单：必须另发一次 invoke —— payload 里的 `pinned_taskbar_devices`
-  //   只有**身份键**（`DeviceKey`），**没有解析后的显示名**，构不出「钉到/移出」的文案。
+  // ✓ 已钉名单：必须另发一次 invoke —— 两档载荷都构不出它，但缺的原因不同：webview 档的
+  //   payload 是整份 `Config`，`pinned_taskbar_devices` 只有**身份键**（`PinnedDevice` 的
+  //   `key` / `fallback` 与用户自取的 `alias`），**没有解析后的显示名**；远程档的载荷被
+  //   `model.rs::RemoteConfig` 的字段清单筛过，**这一键根本不在里面**。
+  //   显示名要拿当下的设备快照去解析，两档都只有 invoke 那一条路。
   //
   //   触发形态：在**设置页**移除已钉设备 ⇒ popup 的名单
   //   陈旧 ⇒ 右键文案与真实状态相反；而 popup **重新打开并不会刷新**

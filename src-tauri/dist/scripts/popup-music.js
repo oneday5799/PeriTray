@@ -47,7 +47,7 @@
 
   // ── 轮询与封面防竞态状态 ─────────────────────────────────
   // 依据：后端 SMTC worker 的兜底取数节奏就是 1.5s（`taskbar_music::music_worker_loop`），
-  //   这里取同档；按完键后追加 3×300ms 快轮询，✗ 不做乐观翻转播放态，以主机回读的真实状态为准。
+  //   这里取同档；按完键后追加 3×120ms 快轮询，✗ 不做乐观翻转播放态，以主机回读的真实状态为准。
   const POLL_MS = 1500;
   const BURST_MS = 120;
   const BURST_ROUNDS = 3;
@@ -75,9 +75,11 @@
   const SWAP_CLASSES = ["lan-swap--from-right", "lan-swap--from-left"];
   const NUDGE_CLASSES = ["lan-nudge--left", "lan-nudge--right"];
 
-  // ✓ 判据：动画一律用「换类名」表达，✗ 不得写 `el.style.*`——远程页 CSP 是
-  //   `style-src 'self'`，内联样式属性会被整条拦掉（同 popup.css 里 `.tab-content`
-  //   隐藏态必须由样式表给出的那条判据，见 Wiki 04）。
+  // ✓ 判据：动画一律用「换类名」表达，✗ 不得改回逐条内联样式。
+  // 依据：远程页 CSP 是 `style-src 'self'`，它拦的是标记里的 style 属性文本与
+  //   `setAttribute("style")`（连 `<style>` 块一起），CSSOM 的单属性赋值并不拦——同目录
+  //   `popup-audio.js` 的滑轨配色、`popup.js` 的 `applyTabContentDisplay()` 就靠它生效；
+  //   本文件仍走类名是为了动画可复用，且能被 lan.css 的 `prefers-reduced-motion` 段一处收口。
   // 依据：重放同一动画要先摘类、强制重排、再挂类，否则浏览器视为"动画没变化"不再跑。
   function replay(el, cls, all) {
     if (!el) return;

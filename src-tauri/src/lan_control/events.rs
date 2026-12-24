@@ -40,6 +40,8 @@ use crate::state::lock_unpoisoned;
 /// ✗ `switch-tab` 不转发：每个客户端的导航各自独立，推过去等于让主机替远端切页。
 /// ✗ `shortcut-recorded` 不转发：快捷键是主机键盘的属性，远端页面根本不构造录制器。
 /// ✗ `update-available` 一类状态事件不转发：载荷含本机路径与更新入口信息。
+/// ✗ `material-changed` 不转发：载荷是主机窗口的材质档位，远端页面既没有 DWM 背景板可切，
+///   「默认材质」那一档在浏览器里也没有对应观感——和 `switch-tab` 同属「主机自己的窗口属性」。
 /// 位置：清单只在此处；`install_listeners` 与用例都从本表取，✗ 不得各写一份事件名。
 pub const FORWARDED_EVENTS: &[&str] = &[
     "24g-battery-updated",
@@ -54,7 +56,7 @@ pub const FORWARDED_EVENTS: &[&str] = &[
 
 /// 需要投影的那一枚事件名：载荷是整份 `Config` 的序列化结果，✗ 不得原样转发。
 /// ✓ 它必须同时是 `FORWARDED_EVENTS` 的成员（该不变量由
-///   `forwarded_list_is_the_protocol_nine_set` 钉住）。
+///   `forwarded_list_is_the_protocol_set` 钉住）。
 /// 位置：字面量只在此处；运行期层提交意图时也从本常量取，✗ 不得再抄一份字符串。
 pub(crate) const CONFIG_EVENT: &str = "config-changed";
 
@@ -389,8 +391,10 @@ impl Subscriber {
     pub fn into_stream(self, auth: Arc<Mutex<AuthManager>>) -> SubscriberStream {
         let taken = lock_unpoisoned(&self.slot.rx).take();
         // ✓ 取不到只可能是「同一订阅被转换两次」，而本函数按值消费 `Subscriber` ⇒ 类型上
-        //   不可能；落空时给一个已关闭的通道，本流按「无数据」正常结束，✗ 不 panic
-        //   （panic 会断掉整条 HTTP 连接，比空流更糟）。
+        //   不可能；落空时给一个已关闭的通道，本流按「无数据」正常结束，✗ 不 panic。
+        // 依据：发布档是 `Cargo.toml` 的 `[profile.release] panic = "abort"` ⇒ panic 不展开，
+        //   tower 那层「单请求 panic 只断这一条连接」的兜底在发布构建里根本不存在，现场是
+        //   整个进程当场终止（任务栏组件、托盘、局域网服务一起没），比空流严重一整个进程。
         let (idle_tx, idle_rx) = mpsc::channel::<EventEnvelope>(1);
         drop(idle_tx);
         SubscriberStream {
@@ -673,10 +677,10 @@ mod tests {
 
     /// 判据：转发白名单 = 协议 §9 的八枚，集合与顺序都定死；`config-changed` 必须在清单内
     ///   （投影分支挂在这枚事件上）。
-    /// 可证伪：从清单里删任一枚、加 `switch-tab` / `shortcut-recorded` / `update-available`
-    ///   或改成重复项 ⇒ 转红。
+    /// 可证伪：从清单里删任一枚、加 `switch-tab` / `shortcut-recorded` / `update-available` /
+    ///   `material-changed` 或改成重复项 ⇒ 转红。
     #[test]
-    fn forwarded_list_is_the_protocol_nine_set() {
+    fn forwarded_list_is_the_protocol_set() {
         let expected: &[&str] = &[
             "24g-battery-updated",
             "bt-battery-updated",
@@ -688,7 +692,12 @@ mod tests {
             "locale-changed",
         ];
         assert_eq!(FORWARDED_EVENTS, expected, "白名单必须与 §9 同项同序");
-        for denied in ["switch-tab", "shortcut-recorded", "update-available"] {
+        for denied in [
+            "switch-tab",
+            "shortcut-recorded",
+            "update-available",
+            "material-changed",
+        ] {
             assert!(
                 !FORWARDED_EVENTS.contains(&denied),
                 "{denied} 属「最容易被顺手加进来」的一类，必须不转发"

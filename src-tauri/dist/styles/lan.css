@@ -340,9 +340,11 @@ body[data-runtime="lan"] .lan-music-btn.is-playing .icon-pause {
 }
 
 /* ✓ 判据：滑动反馈一律走「挂类名 → animationend 摘类」，方向由类名本身给出，
- *   ✗ 不得用内联 style 写 transform 或自定义属性——远程页 CSP 是 `style-src 'self'`，
- *   内联样式属性会被整条拦掉（同 popup.css 里「隐藏态必须由样式表给出」那条判据）。
- * 依据：进场 150ms 与 popup.css 的导航过渡同档；回弹 220ms 刻意更长——「弹回来了」要看得清，
+ *   ✗ 不得改回用内联 style 写 transform 或自定义属性。
+ * 依据：远程页 CSP 是 `style-src 'self'`，被拦的是标记里的 style 属性文本与 `setAttribute("style")`
+ *   （连 `<style>` 块一起），CSSOM 的单属性赋值不拦——同目录 `popup-audio.js` 的滑轨配色就靠它；
+ *   走类名是为了动画可复用、并让下面的 `prefers-reduced-motion` 段一处收口。
+ *   时长同档：进场 150ms 取 popup.css 的导航过渡，回弹 220ms 刻意更长——「弹回来了」要看得清，
  *   太快与「按了没反应」同形，而这条动画存在的全部理由就是区分「没得切」与「没响应」。 */
 @keyframes LanMusicSwapFromRight {
   from { opacity: 0; transform: translateX(14px); }

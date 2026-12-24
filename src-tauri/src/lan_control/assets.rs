@@ -61,6 +61,11 @@ pub const LOGIN_PATH: &str = "/login.html";
 ///   （rustc 1.98.1 实测 E0015），而表中 MIME 是浏览器实际收到的值，必须是数据本身。
 ///   两者的一致性由 `asset_table_mimes_agree_with_mime_of` 逐行钉住。
 pub const ASSETS: &[(&str, &str, &str)] = &[
+    // ⚠ 这一行的三格在生产路径上都不被读取：`/popup.html` 由 `server.rs` 的显式路由应答
+    //   （内容取 `render_popup_html()`、MIME 由 `mime_of` 现算），`known_path` 也先命中
+    //   `SESSION_PAGES`。
+    // ✗ 不得因「内容位没人读」删行：这张表是「能被读到的路径」的唯一口径，页面路径的登记
+    //   由 `page_paths_are_registered` 单独钉住。
     (POPUP_PATH, "text/html; charset=utf-8", POPUP_HTML),
     (LOGIN_PATH, "text/html; charset=utf-8", LOGIN_HTML),
     ("/styles/base.css", "text/css; charset=utf-8", BASE_CSS),

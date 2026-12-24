@@ -92,11 +92,12 @@
   // ✓ 判据：引导载荷的形状摘要只出「类型 + 成员存在性」，
   // ✗ 不得带任何成员值——载荷含
   //   `csrf_token`（`server.rs` 的 `bootstrap_payload`），整包进 devtools 控制台等于把凭据落盘。
-  // 依据：本文件其余 `console.*` 不外泄凭据靠的是两处结构口径，不是清单枚举——命令失败腿
-  //   打的 `json` 是 `server.rs` 里 `CommandResponse::failed` 的三键体（`request_id` /
-  //   `ok` / `error`），SSE 帧原文 `event.data` 的载荷由 `model.rs` 的 `RemoteConfig`
-  //   字段白名单投影；两处白名单一旦加字段，这里的日志面就随之变宽，须同批复核。
-  // 位置：引导失败的日志口径只在本函数，✗ 调用点不得再打印 `info` 本身。
+  // 依据：命令失败腿与坏帧腿是同族「整份载荷」日志，口径一并收敛——
+  //   命令体是 `server.rs` 里 `CommandResponse::failed` 的三键（`request_id` /
+  //   `ok` / `error`），帧原文是 `EventEnvelope` 的字节，两处今天恰好不含凭据，
+  //   ✗ 不得拿「当前字段白名单里没有」当口径——白名单是会长大的。
+  // 位置：引导失败的日志口径只在本函数，✗ 调用点不得再打印 `info` 本身；
+  //   命令失败腿与坏帧腿的摘要口径见 `payloadDigest`。
   function bootstrapShape(info) {
     const usable = !!info && typeof info === "object";
     const o = usable ? info : {};
@@ -108,6 +109,17 @@
       locale: typeof o.locale === "string",
       strings: usable && typeof o.strings === "object",
     };
+  }
+
+  // ✓ 判据：命令失败与坏帧的日志只出「键名 + 字符数」，✗ 不得把整份载荷或帧原文交给控制台。
+  // 依据：两处的体都是后端按字段白名单投影过一次的结果（`CommandResponse::failed` 三键 /
+  //   `EventEnvelope.payload`），白名单加字段不会通知这里，只有摘要形态不受加字段影响。
+  // 位置：摘要口径只在本函数，✗ 两个调用点不得各自再拼一份键名。
+  function payloadDigest(value) {
+    if (typeof value === "string") return "string len:" + value.length;
+    if (!value || typeof value !== "object") return typeof value;
+    const keys = Array.isArray(value) ? "array" : Object.keys(value).sort().join("+");
+    return keys + " len:" + JSON.stringify(value).length;
   }
 
   // ── 引导 ────────────────────────────────────────────────
@@ -194,8 +206,10 @@
   //   （流还活着）时，只 reject 当次调用、保留 ready，✗ 不得 setState("offline") 连坐整页只读。
   //   流不在（未开 / CONNECTING / CLOSED）才按既有口径进退避。
   // 依据：命令 fetch 抛错可能只是一次往返抖动，此时 `onFrame` 还在分发业务帧，连坐就把
-  //   「报离线 + 只读 + 数据仍在刷新」叠成三态；且退避位只在流 `open` 归零，退避窗口
-  //   （1→2→4…15 s）里 `ensureAttempt` 把所有 `lanInvoke` 就地拒绝，写腿跟着整页被拒。
+  //   「报离线 + 只读 + 数据仍在刷新」叠成三态。而流掉线那一档根本挡不住命令腿——
+  //   `scheduleRetry` 不碰 `attempt`（置空点只有引导失败的 catch、重连定时器回调与
+  //   `lanReconnect`），`ensureAttempt` 首行照返回上一拍已 resolve 的 Promise，真 HTTP 仍发；
+  //   就地拒绝只发生在「引导本身失败」那一档，那时页面确实在退避。
   // 位置：命令腿的连坐判定只在本函数，✗ 两个调用点不再各判一遍 `readyState`。
   // ⚠ 挂账：单次抖动让整页闪一次只读态的观感仍需真机判，本判据只消掉「写腿被整页拒」这一档。
   function commandLegFault() {
@@ -243,7 +257,7 @@
       //   包一层 Error 会让界面只剩「未知」，与 webview 侧 `invoke` 对 `Err(String)` 的形态也不一致。
       throw json.error.message;
     }
-    console.error("[lan] command rejected:", command, resp.status, json);
+    console.error("[lan] command rejected:", command, resp.status, payloadDigest(json));
     if (resp.status === 401) {
       // 会话掉了：先跳登录页，再让这条调用失败——顺序反了用户会先看到一句错误再被换页。
       gotoLogin();
@@ -288,7 +302,7 @@
     try {
       env = JSON.parse(event.data);
     } catch (e) {
-      console.error("[lan] unparsable SSE frame:", event.data);
+      console.error("[lan] unparsable SSE frame:", payloadDigest(event.data));
       return;
     }
     if (!env || typeof env.name !== "string") return;
@@ -358,8 +372,10 @@
   }
 
   // ✓ 判据：事件流被服务端拒绝时先用一次廉价引导复查会话，再决定去登录页还是退避重连。
-  // 依据：三种拒绝码在界面上必须分开处置（会话没了只能回登录页，额度满了等一下还能连），
-  //   而 `GET /api/v1/bootstrap` 是公开档、未认证也回 200，载荷的 `authenticated` 就是那一判。
+  // 依据：界面只有两档处置——会话没了（`authenticated === false`）只能回登录页，429 满额与
+  //   503 总线关停都等下一拍退避（命令通道不依赖事件流，重连本身就是有效动作），给额度满
+  //   单独播报得另立文案。而 `GET /api/v1/bootstrap` 是公开档、未认证也回 200，载荷的
+  //   `authenticated` 就是那一判。
   //   ✗ 取不到引导时不得跳登录页——主机整台不在的时候，登录页同样是死路。
   async function recheckSession() {
     try {
@@ -431,7 +447,7 @@
   // 依据：留在原地就是「用户点了退出、页面却还能操作」的假状态；无体请求靠
   //   `write_ok` 的 DELETE 豁免过 Content-Type 一判，另两枚指纹头照发。
   // ⚠ 当前无界面消费者（与 lanReady 同档，服务端 DELETE /session 协议仍保留）；
-  //   撤销远端会话由主机侧重置访问密码或关闭局域网控制完成。
+  //   撤销远端会话由主机侧重置访问码或关闭局域网控制完成。
   window.lanLogout = function () {
     return fetch(SESSION_URL, {
       method: "DELETE",

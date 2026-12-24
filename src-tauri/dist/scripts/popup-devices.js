@@ -831,7 +831,6 @@ function showContextMenu(x, y, dev) {
     hideAllContextMenus();
   });
   menu.appendChild(trayItem);
-  menu.appendChild(trayItem);
 
   // ✓ 「钉到任务栏」——与上面「添加到托盘」同一范式。
   //    语义是**切换**（已钉则显示「移出任务栏」）；后端 `toggle_taskbar_device_pin`

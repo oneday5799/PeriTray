@@ -38,7 +38,8 @@ use crate::state::lock_unpoisoned;
 
 // ── 白名单与读写分类 ────────────────────────────────────
 
-/// 读命令清单（13 条）的唯一口径。
+/// 读命令清单（15 条）：对账数据，生产无消费点（`#[allow(dead_code)]` 就是它的形态）——
+///   命令名的唯一口径只有 `ALLOWED_COMMANDS` 一处。
 #[allow(dead_code)]
 const READ_COMMANDS: [&str; 15] = [
     "get_devices",
@@ -955,17 +956,41 @@ fn cmd_name(cmd: &RemoteCommand) -> &'static str {
 }
 
 /// 后端执行期失败：原始串只进 `[lan]` 详细日志，远端拿到的一律契约码。
-/// 判据：✗ 原始系统错误（含路径 / HRESULT 且未翻译）不得上屏。
+/// 判据：✗ 原始系统错误（含路径 / HRESULT 且未翻译）不得上屏，
+/// ✗ 也不得整条落盘——落盘的只有钳过长度的头一段（判据见 `clip_detail`）。
 /// 依据：`commands::*` 的失败串**只有 `String`** 一种形态，本层无从按原因细分；
 ///   能在内存里判出来的拒绝（托盘名额已满、钉位表已满、隐藏表已达上界、覆盖表已达
 ///   上界、目标不在快照与配置里、覆盖键不在册）已由 `precheck_targets` 先发专码——
 ///   其中钉位与覆盖键两腿只在内存侧**可排除**的那一档生效（缓存恒空的机器上仍落到
 ///   本函数），剩下的失败形态（拔出、进程退出、预检与写入之间的竞态）统称
 ///   「目标已不在」让远端刷新。
-/// 位置：契约码的取值域只在 `model::ERROR_CODES`，✗ 本函数不得再造码名。
+/// 位置：契约码的取值域只在 `model::ERROR_CODES`，✗ 本函数不得再造码名；
+///   落盘的原文只经 `clip_detail` 一道钳位，✗ 不得把 `detail` 直接交给 `format!`。
 fn backend_error(detail: impl Into<String>) -> LanError {
-    append_verbose_log(&format!("[lan] 执行失败: {}", detail.into()));
+    append_verbose_log(&format!("[lan] 执行失败: {}", clip_detail(&detail.into())));
     LanError::new("target-gone")
+}
+
+/// 详细档一行的原文上界（字符数），数值依据见 `clip_detail` 头。
+const DETAIL_LOG_CHARS: usize = 640;
+
+/// 判据：按**字符**截断到 `DETAIL_LOG_CHARS`，尾部补一枚省略号且省略号计入上界；
+///   ✗ 不得按字节切（把 CJK 劈成非法序列），✗ 不得原样返回长串。
+/// 依据：一条失败串能带进来的最大原料是一枚身份键（`Limits::MAX_ID_BYTES` = 512 字节）
+///   或一枚设备名（`Limits::MAX_NAME_CHARS` = 256 字符 ≈ 768 字节的 CJK 上界），系统消息
+///   本身在数百字节内；640 字符已覆盖「最大原料 + 一条消息」，再长只可能是同一段原因被
+///   反复嵌套拼接——截掉的部分对定位没有增量，却把设备名 / GUID / 路径片段成倍留在盘上。
+/// 位置：本模块落日志的后端原文只过这一道钳位。
+fn clip_detail(detail: &str) -> String {
+    match detail.char_indices().nth(DETAIL_LOG_CHARS - 1) {
+        Some((cut, _)) => {
+            let mut out = String::with_capacity(cut + '…'.len_utf8());
+            out.push_str(&detail[..cut]);
+            out.push('…');
+            out
+        }
+        None => detail.to_string(),
+    }
 }
 
 /// 成功载荷 → JSON：序列化失败视为契约不符 ⇒ `unsupported` 并落日志，
@@ -1930,6 +1955,53 @@ mod tests {
         bad.insert(vec![1u8], 1u8);
         let err = ok(bad).expect_err("非字符串键的映射必须序列化失败");
         assert_eq!(err.code, "unsupported", "序列化失败必须归 unsupported");
+    }
+
+    /// 判据：含路径的长错误串落详细档前必须被钳到上界——上界之外的原文要消失，头部线索要留下。
+    /// 依据：哨兵刻意放在上界之后，只有「真的钳过」才会让它不见。
+    /// 可证伪：把 `clip_detail` 换成 `detail.to_string()`（不钳）⇒ 长度与哨兵两条同批红；
+    ///   去掉省略号 ⇒ 「必须留可见标记」红。
+    #[test]
+    fn long_backend_details_are_clipped_before_the_log() {
+        let raw = format!(
+            "C:\\Users\\dev\\AppData\\Roaming\\PeriTray\\{}越界哨兵",
+            "藏".repeat(DETAIL_LOG_CHARS)
+        );
+        let clipped = clip_detail(&raw);
+        assert!(
+            clipped.chars().count() <= DETAIL_LOG_CHARS,
+            "落盘一行的宽度必须由上界界定，不得随原文膨胀"
+        );
+        assert!(clipped.ends_with('…'), "截断必须留下可见标记");
+        assert!(!clipped.contains("越界哨兵"), "上界之外的原文不得落盘");
+        assert!(
+            clipped.contains("C:\\Users\\"),
+            "头部线索要留住，否则详细档失去定位价值"
+        );
+        assert_eq!(
+            clip_detail("短到不必动"),
+            "短到不必动",
+            "上界之内的原文不得被改动"
+        );
+    }
+
+    /// 判据：钳位必须真的接在执行期失败那条腿上——只在 `clip_detail` 里截而调用点绕开它，
+    ///   等于没有钳位。
+    /// 可证伪：把 `backend_error` 里的 `clip_detail(&detail.into())` 换成裸 `detail.into()` ⇒ 转红。
+    #[test]
+    fn backend_error_detail_passes_the_clip() {
+        let src = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/lan_control/dispatch.rs"
+        ))
+        .expect("dispatch.rs 必须随仓库可读");
+        let head = "fn backend_error(detail: impl Into<String>) -> LanError {";
+        let start = src.find(head).expect("backend_error 定义必须存在");
+        let body = &src[start..start + src[start..].find("\n}").expect("函数体必须闭合")];
+        assert!(
+            body.contains("clip_detail("),
+            "执行期失败的原文必须过唯一那道钳位"
+        );
     }
 
     /// 构造预检输入夹具：在册槽位核心名与托盘名单按用例给，其余键集合留空。

@@ -122,9 +122,11 @@ window.showLanHostOnlyToast = function () {
   }
 
   // ✓ 判据：只读态只加在 `<body>` 上（`.lan-readonly` 是整页类），作用面由 lan.css 限定为
-  //   `.connect-btn` / `.mute-btn` 两类按钮。
+  //   `.connect-btn` / `.mute-btn` / `.lan-music-btn` 三类按钮。
   // 依据：音量滑块在 LAN 下继续可用（`set_device_volume` / `set_session_volume` 都在远程白名单），
   //   ✗ 不得扩成整页 `pointer-events: none`——那是「断线后连能用的功能一起锁死」。
+  //   ⚠ 底栏的滑动手势不在这一作用面内（`pointer-events` 只掐控件命中，触摸仍落在 `bar` 上）
+  //   ⇒ 断线档的手势由 `popup-music.js` 的 `touchend` 自己守卫，✗ 不得指望样式把它挡住。
   function setReadonly(on) {
     document.body.classList.toggle("lan-readonly", on);
   }

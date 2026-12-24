@@ -342,6 +342,10 @@ async function lanCommitAccessCode(input) {
     lanAccessCode = typeof applied === "string" ? applied : value;
     // ✗ 成功腿不得顺手把 `lanAccessShown` 翻成真：失焦即保存 ⇒ 提交常常只是「点了一下别处」，
     //   替用户把码摊成明文会跟着截图与旁人一起可见。要看码只有眼睛那一条腿。
+    //   本判据只管「失焦即保存」这一条腿。
+    // ✓ 唯一例外是重置腿 `lanResetAccessCode`：随机换码交回用户手上的东西就是那 16 字符明文，
+    //   那一腿把它摊开是动作的目的而非疏漏。
+    // ✗ 不得拿上一条去把重置腿也折成密文态。
     // ✓ 异步返回后的每一次写框都要先核草稿（成功腿 / 清除腿 / 失败回滚三条同一条式子）：
     //   命令在途时用户可能已经点回框里续敲，无脑写框就是「点相邻按钮吞掉刚敲的字符」的失焦版。
     if (!lanCodeDraft) lanWriteCodeField(lanAccessCode);
