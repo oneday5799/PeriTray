@@ -138,47 +138,6 @@
   background: var(--control-bg-hover);
 }
 
-/* ── 远程会话退出入口 ─────────────────────────────────── */
-/* ✓ 判据：默认不显示，显隐由 popup-lan.js 切 `.show`。
- * ✗ 不得改走 `body[data-runtime="lan"]` 的属性选择器点亮——同一文档里的状态条已经用
- *   「JS 切类名」这一套，两处两套口径必漂。
- * ✓ 判据：触摸靶与 `.lan-menu-btn` 同档取 44px 高，反馈只做 `:hover` / `:active` 两层。
- * 依据：本文件头的 44px 下限是静态判据；按钮是 flex 列里 `align-self` 独占一行的兄弟节点，
- *   加高只压缩 `.tab-viewport`、不与其它控件共行，窄屏（300 DIP 档）文案加内边距也不出界。
- * 依据：显隐条件是「处于局域网运行时」，与状态条的连接态同属脚本掌握的运行时状态；
- *   纯样式选择器拿不到它，且磁盘上的 popup.html 永不含 `data-runtime`（由服务端注入）。
- * 位置：宿主节点在 popup.html，点亮与点击腿在 popup-lan.js 的宿主节点段。 */
-.lan-logout {
-  display: none;
-  align-self: flex-end;
-  box-sizing: border-box;
-  min-width: 44px;
-  height: 44px;
-  margin: 6px 12px 0 0;
-  padding: 0 14px;
-  border: 1px solid var(--field-border);
-  border-radius: 6px;
-  background: var(--control-bg);
-  color: var(--text-primary);
-  font-family: inherit;
-  font-size: 12px;
-  cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
-}
-
-.lan-logout.show {
-  display: inline-block;
-}
-
-.lan-logout:hover {
-  background: var(--control-bg-hover);
-}
-
-.lan-logout:active {
-  background: var(--control-bg-pressed);
-  color: var(--pressed-text);
-}
-
 /* ── 断线只读态 ─────────────────────────────────────── */
 /* ✓ 判据：断线期间只让这两类按钮不可点。
  * ✗ 不得扩成整页 `pointer-events: none`——音量滑块在局域网下仍然可用。
@@ -237,16 +196,12 @@
  * ✗ 不得改 display / opacity——靠悬停才现身的入口在手机上永远点不到。
  * ✓ 判据：复位选择器必须写成 `:hover:not(:active)`。
  * 依据：`:hover` 与 `:active` 特异度同为 (0,2,0)，按下瞬间两者同时命中 ⇒ 裸 `:hover`
- *   按源码序盖掉写在它之前的 `:active`，两枚按钮的按压反馈在触屏上归零；`:not(:active)`
+ *   按源码序盖掉写在它之前的 `:active`，按压反馈在触屏上归零；`:not(:active)`
  *   让两条规则互斥，不依赖书写顺序。 */
 @media (hover: none) {
   .lan-menu-btn:hover:not(:active) {
     background: transparent;
     color: var(--icon-color);
-  }
-
-  .lan-logout:hover:not(:active) {
-    background: var(--control-bg);
   }
 }
 

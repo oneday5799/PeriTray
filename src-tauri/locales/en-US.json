@@ -310,7 +310,6 @@
   "popup.lan.menu-label": "More actions",
   "popup.lan.host-only": "Do this on the computer",
   "popup.lan.reconnect": "Reconnect",
-  "popup.lan.logout": "Log out",
   "lan.title": "LAN control",
   "lan.heading": "Enter the access password to continue",
   "lan.heading.open": "This computer asks for no access password; just connect",

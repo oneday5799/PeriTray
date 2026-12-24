@@ -2,7 +2,7 @@
  * 加载序 4/7（common.js → 本文件 → popup-audio.js → popup-devices.js → popup.js）
  * 提供：window.appendLanMenuButton(card, openFn)（卡片右侧菜单按钮的唯一挂载点）
  *       window.showLanHostOnlyToast()（主机专属入口提示的唯一包装点）
- * 依赖：lan-transport.js 的 window.isLanRuntime / lanSetStateListener / lanReconnect / lanLogout，
+ * 依赖：lan-transport.js 的 window.isLanRuntime / lanSetStateListener / lanReconnect，
  *       common.js 的 hideAllContextMenus / showToast，i18n.js 的 t()（换文案要过语言包，✗ 不得内联中文）*/
 
 // ── 卡片菜单按钮（唯一实现点）─────────────────────────────
@@ -101,24 +101,23 @@ window.showLanHostOnlyToast = function () {
   if (!window.isLanRuntime || !window.isLanRuntime()) return;
 
   // ── 宿主节点 ────────────────────────────────────────────
-  // ✓ 判据：状态条与退出入口的宿主节点由 popup.html 静态给出，本文件只取不建。
+  // ✓ 判据：状态条的宿主节点由 popup.html 静态给出，本文件只取不建。
   // 依据：lan.css 的 `.lan-status-bar` / `.show` / `--offline` / `.lan-status-bar button` 四族规则
-  //   与 `.lan-logout` 一族都已在 lan.css 备好，宿主就是这些节点；结构挪进脚本会让样式与结构分两处。
+  //   都已在 lan.css 备好，宿主就是这些节点；结构挪进脚本会让样式与结构分两处。
   // ⚠ id 不复用登录页的 lan-form / lan-code / lan-submit / lan-error——两页不共用文档，
   //   但同名会让按 id 定位的验收脚本串页。
   const bar = document.getElementById("lan-status-bar");
   const label = document.getElementById("lan-status-text");
   const retry = document.getElementById("lan-reconnect");
-  const logout = document.getElementById("lan-logout");
-  if (!bar || !label || !retry || !logout) {
-    // ✓ 判据：早退日志必须点名本处取的四枚节点 id——缺哪一枚才能区分「HTML 结构被改」
+  if (!bar || !label || !retry) {
+    // ✓ 判据：早退日志必须点名本处取的三枚节点 id——缺哪一枚才能区分「HTML 结构被改」
     //   与「脚本取错了 id」；这是运行时日志文本、不是界面文案，不进语言包。
     // ✗ 不得只写「状态条节点缺失」一类的概括口径。
-    // 依据：四枚 id 的登记点只有 `popup.html` 与本函数两处，而 `check.mjs` 第 1 类只管
+    // 依据：三枚 id 的登记点只有 `popup.html` 与本函数两处，而 `check.mjs` 第 1 类只管
     //   页面引用到的**文件**在不在、不管 id 存在性 ⇒ 取错 id 只能靠这条日志在现场定位。
     console.error("[lan] popup.html nodes missing:",
       "lan-status-bar=" + !!bar, "lan-status-text=" + !!label,
-      "lan-reconnect=" + !!retry, "lan-logout=" + !!logout);
+      "lan-reconnect=" + !!retry);
     return;
   }
 
@@ -165,15 +164,6 @@ window.showLanHostOnlyToast = function () {
   // ✗ 不得 `location.reload()`——文档本身由主机下发，主机没起来时刷新会把页面换成
   //   浏览器的错误页，连状态条都不剩。
   retry.addEventListener("click", () => window.lanReconnect());
-
-  // ✓ 判据：退出入口与状态条**平级**、进入局域网态即点亮。
-  // ✗ 不得塞进状态条里。
-  // 依据：状态条只在版本不符 / 掉线两态 `.show`，健康会话中它是隐藏的 ⇒ 挂在里面等于
-  //   「连着的时候退不出去」；撤销会话是会话级动作，放进逐张卡片的菜单要逐处重判只读态。
-  // ⚠ 单击即退、不加确认框：`lanLogout()` 只做 DELETE 会话 + 回登录页，代价是重输一次访问码，
-  //   而本仓没有可复用的确认原语，为它新造一套对话框不划算。
-  logout.classList.add("show");
-  logout.addEventListener("click", () => window.lanLogout());
 
   // 登记即回灌当前状态（判据见 lan-transport.js 的 lanSetStateListener）。
   window.lanSetStateListener(render);

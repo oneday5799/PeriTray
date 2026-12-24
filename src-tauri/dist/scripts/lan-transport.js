@@ -428,7 +428,8 @@
   // ✓ 判据：退出登录 = 撤销服务端会话 + 立刻离页，撤销请求本身失败也要离开控制面。
   // 依据：留在原地就是「用户点了退出、页面却还能操作」的假状态；无体请求靠
   //   `write_ok` 的 DELETE 豁免过 Content-Type 一判，另两枚指纹头照发。
-  // ⚠ 宿主入口待后续批次的卡片菜单接入；无入口期间用户靠回到登录页撤销会话。
+  // ⚠ 当前无界面消费者（与 lanReady 同档，服务端 DELETE /session 协议仍保留）；
+  //   撤销远端会话由主机侧重置访问密码或关闭局域网控制完成。
   window.lanLogout = function () {
     return fetch(SESSION_URL, {
       method: "DELETE",

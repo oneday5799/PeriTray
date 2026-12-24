@@ -310,7 +310,6 @@
   "popup.lan.menu-label": "更多操作",
   "popup.lan.host-only": "该操作需在电脑上完成",
   "popup.lan.reconnect": "重连",
-  "popup.lan.logout": "退出远程会话",
   "lan.title": "局域网控制",
   "lan.heading": "请输入访问密码以继续",
   "lan.heading.open": "本机未设置访问密码，直接连接即可",
