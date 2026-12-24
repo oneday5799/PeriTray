@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """验收：局域网页面（LAN 档 popup）在真浏览器里的四项可判定断言。
 
-职责：把「三类卡片有菜单按钮 / 触摸靶 ≥44px / 运行时标记 / 断线只读态」四项落到真
-      Edge 渲染的页面上核对，而不是只读磁盘 CSS。
+职责：把「三类卡片有菜单按钮 / 桌面视口下的按钮计算高 ≥44px / 运行时标记 / 断线只读态」四项
+      落到真 Edge 渲染的页面上核对，而不是只读磁盘 CSS。
 前置条件：已开启的局域网控制服务（地址从本机的 dev 实例 `get_lan_control_status` 取，
       或由调用方显式给 `--url`）+ 本机装了 Edge 或 Chrome；脚本自己起浏览器进程。
 用法：python tools/local/verify-lan-page.py [--url http://<ip>:<port>]
@@ -94,7 +94,12 @@ CHECKS = [
     },
     {
         "id": "P2",
-        "title": "菜单按钮的计算高度 ≥ 44px（触摸靶）",
+        "title": "菜单按钮的计算高度 ≥ 44px（桌面视口档）",
+        # ✓ 判据：本段只声称**桌面视口**下的计算高——起窗走 `--window-size=1000,800`（见
+        #   `launch()`）且全程不发 `Emulation.setDeviceMetricsOverride`，窄屏媒体查询把靶高
+        #   压下去时本段恒绿 ⇒ ✗ 标题不得写成「触摸靶达标」的证明。
+        # 依据：44px 是 `lan.css` 头部那条触控下限的口径；手机视口的真实靶高另由 CDP 手机仿真档
+        #   （窄屏 + 手机 UA）实测覆盖，不在本脚本的观测面内。
         # 判据：数量也必须在册——`min()` 对空集回 None 时若不看数量就会「绿」。
         "assert": lambda o: (
             o["count"] > 0 and o["min_height"] is not None and o["min_height"] >= 44,
@@ -391,6 +396,8 @@ def launch(exe, port, url):
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-extensions",
+        # ⚠ 桌面视口档：本脚本不做手机仿真（全程不发 `Emulation.setDeviceMetricsOverride`），
+        #   计算高判定的口径边界见 `CHECKS` 里那条断言的注释。
         "--window-size=1000,800",
         url,
     ]

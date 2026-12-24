@@ -20,9 +20,11 @@
  * 9. 已安装钩子与 `tools/pre-commit` 模板逐字一致（`.git/hooks/` 不随仓库走，
  *    装的是旧钩子 ⇒ 模板里新增的闸门一次都不会跑，且全绿收场）；
  *    并钉模板里承重注释闸门的触发路径三档齐全（含 `src-tauri/dist`）
- * 10. 验收脚本不得按**用户可见文案**定位窗口（`tools/local/*.py` 的 `FindWindow` 家族
- *     标题位若是字面量，必须在 Win32 类名白名单里；跨行调用、关键字形参、`f`/`r` 前缀、
- *     尾部链式调用四种形态都抓，空串与注释里的示例不报）
+ * 10. 验收脚本不得按**用户可见文案**定位窗口 / 取元素（`tools/local` 的 `.py` + `.mjs`）：
+ *     `FindWindow` 家族标题位若是字面量，必须在 Win32 类名白名单里；跨行调用、关键字形参、
+ *     `f`/`r` 前缀、尾部链式调用四种形态都抓，空串与注释里的示例不报。
+ *     `.mjs` 另加页面级两族：文本引擎选择器（`text=` / `:has-text()` / `getByText()`）与
+ *     「读 DOM 可见文案再与字面量判等」
  *
  * ── 已知无法覆盖的类别（务必知情）──────────────────────────
  * 本脚本只做**静态结构**检查。下面这些它一律看不见，改动后**必须人工回归**：
@@ -712,20 +714,37 @@ for (const f of fs.readdirSync(path.join(DIST, "scripts"))) {
   }
 }
 
-// ── 第 10 类：验收脚本不得按用户可见文案定位窗口 ──────────────────────
-// ✓ 判据：`tools/local/*.py` 里 `FindWindow` 家族（`FindWindow` / `FindWindowW` /
+// ── 第 10 类：验收脚本不得按用户可见文案定位窗口 / 取元素 ──────────────
+// ✓ 判据（窗口级，`.py` 与 `.mjs` 同扫）：`FindWindow` 家族（`FindWindow` / `FindWindowW` /
 //   `FindWindowA` / `FindWindowEx` / `FindWindowExW`）的**标题位**（普通版第 2 参数、
 //   Ex 版第 4 参数）若是字符串字面量，必须落在 Win32 类名白名单里。首参数写类名字面量
 //   一律合法；空串与仅空白串不是用户可见文案，一律放过。
+// ✓ 窗口级判据**不看语言**：任何标题字面量都不是稳定键，白名单是唯一出口。
 // ✓ 判据必须**跨行、跨写法**都成立：参数换行、写成关键字形参（`lpWindowName=`）、
 //   带 `f` / `r` / `b` 前缀、尾部链式调用（`.strip()`）四种形态都要抓到——
 //   放过任何一种，下一次踩坑就从「红」退化成「静默跳过」。
-// 依据：这条缺陷在本仓真发生过——三个脚本用 `FindWindowW(None, "外设信息")` 取弹窗
-//   句柄，界面切到英文后拿到 0 句柄，判据不是「红」而是**静默跳过**。
+// ✓ 判据（页面级，仅 `.mjs`）：文案被当成选择器或判定键的两族形态同样转红——
+//   ① 文本引擎：串里的 `text=` 前缀（只认「前一个字符是引号」与 `>> ` 链后两种位置——不收边界
+//   就会把属性名、查询串里的 `text=` 子串一起收进来）、
+//   `:text()` / `:text-is()` / `:text-matches()` / `:has-text()`、`.getByText()` 一族的首参、
+//   `.getByRole()` 的 `name:`；载荷剥掉 `${…}` 插值后仍非空即违规（引擎能匹配的只有可见文案）。
+//   ② 读 DOM 可见文案再与字面量判等：读取位（`.textContent` / `.innerText` / `.placeholder` /
+//   `.title` / `.getAttribute("aria-label"|"title"|"placeholder")`，字面量在左右两侧同形）后跟
+//   `==` 系比较符（允许中间夹 `.trim()`）或 `includes` / `startsWith` / `endsWith` 的字面量实参，
+//   且该字面量**含非 ASCII** 才算违规。
+//   依据：纯 ASCII 在同一位置上是脚本自产的机器标记（`"B14-RED"` 一类写进 `document.title` 的
+//   哨兵、协议键、控件 id），非 ASCII 才一定是界面文案。
+//   ✗ 不得把 ② 放宽成「行内出现中文即红」——i18n 验证脚本里的中文是**被检对象与夹具**，
+//   一刀切会把它们整批判红。
+//   ✗ 页面级判据只接 `.mjs`：两族的键都在浏览器侧 JS 里；`.py` 侧同形要先穿过外层串，而 Python
+//   的 `{x}` 插值与本判据只剥的 `${x}` 不同形 ⇒ 照搬会把取值插值判成写死的文案。
+// 依据：窗口级这条缺陷在本仓真发生过——三个脚本用同一句标题取弹窗句柄，界面切到英文后拿到
+//   0 句柄，判据不是「红」而是**静默跳过**。页面级是同一件事换了 API：`FindWindow` 换成
+//   `locator("text=…")` 改不掉「键随界面语言变」，故现状为零也要落这道防线。
 //   ✗ 光靠脚本注释拦不住下一次，故进闸门。
 // 位置：取值的唯一口径是 locales 包的 `popup.title`，判据全文写在
 //   `tools/local/` 里 `find_popup_window` 的 docstring（三处同口径）。
-//   注释/字符串的屏蔽与括号配对复用第 7 类的 `maskComments` / `matchArgs`，
+//   注释/字符串的屏蔽与括号配对复用第 7 类的 `maskComments` / `matchArgs` / `splitArgs`，
 //   ✗ 不得在本类另写一套剥离逻辑。
 {
   // 本仓真实用到的窗口类名：资源管理器的主/副屏任务栏 + 本应用自绘的两个窗类。
@@ -738,6 +757,8 @@ for (const f of fs.readdirSync(path.join(DIST, "scripts"))) {
   // `(?:W|A)?` 而非 `W`：本仓当前只用 W 版，放过无后缀版就是留一处盲区。
   const CALL_RE = /\bFindWindow(?:Ex)?(?:W|A)?\s*\(/g;
   const LOCAL_DIR = path.join(ROOT, "tools", "local");
+  // ✓ 词法表按后缀选：两族共用同一套剥离与配对，只是行注释的分界不同；新增可扫后缀 = 加一行。
+  const SCAN_LEX = { ".py": PY_LEX, ".mjs": JS_LEX };
 
   /**
    * 把标题位归一化成「字面量内容」，不是字面量返回 `null`。
@@ -766,26 +787,90 @@ for (const f of fs.readdirSync(path.join(DIST, "scripts"))) {
     const pm = a.match(/^([rRbBuUfF]{1,3})(?=["'])/);
     if (pm) a = a.slice(pm[1].length);
     const q = a[0];
-    if (a.length < 2 || (q !== '"' && q !== "'") || a[a.length - 1] !== q) return null;
+    // 反引号是 `.mjs` 侧拼标题的常见写法；Python 无反引号串，两族共用一支不会互相放行。
+    if (a.length < 2 || (q !== '"' && q !== "'" && q !== "`") || a[a.length - 1] !== q) return null;
     let inner = a.slice(1, -1);
-    // f-string 的 `{expr}` 是取值占位、不是用户可见文案 ⇒ 剥掉后为空就放过
+    // f-string 的 `{expr}` 与 JS 模板的 `${expr}` 都是取值占位 ⇒ 剥后为空就放过
     if (pm && /[fF]/.test(pm[1])) inner = inner.replace(/\{[^{}]*\}/g, "");
+    if (q === "`") inner = inner.replace(/\$\{[^{}]*\}/g, "");
     return inner;
+  }
+
+  // ── 页面级两族（仅 `.mjs`）──────────────────────────────────────────
+  // 非 ASCII 才判红：本仓界面源语言是中文，纯 ASCII 在读取位上是脚本自产的机器标记。
+  const COPY_RE = /[^\x20-\x7e]/;
+  const ENGINE_RES = [
+    // `text=` 只认串首（前一个字符是引号）与 `>> ` 链后两种位置。
+    /(?:["'`]|>>\s*)text=([^"'`\n]+)/g,
+    /:(?:has-)?text(?:-is|-matches)?\(\s*\\?["'`]?([^"'`\n)]+)/g,
+    /\.getBy(?:Text|Label|Placeholder|Title|AltText)\s*\(\s*(?:new\s+RegExp\(\s*)?\\?["'`]([^"'`\n]+)/g,
+    /\.getByRole\s*\([^)]*\bname\s*:\s*(?:new\s+RegExp\(\s*)?\\?["'`]([^"'`\n]+)/g,
+  ];
+  const READ_RE =
+    /\.\s*(?:textContent|innerText|placeholder|title)\b|\.getAttribute\s*\(\s*\\?["'](?:aria-?label|title|placeholder)\\?["']\s*\)/g;
+  // 读取位之后的判定形态；`trim()` 中缀让 `el.textContent.trim() === "…"` 同判。
+  const JUDGE_TAIL_RE =
+    /^(?:\s*\.\s*trim\s*\(\s*\))?\s*(?:[=!]==?)\s*\\?["'`]([^"'`\n]*)|^(?:\s*\.\s*trim\s*\(\s*\))?\s*\.\s*(?:includes|startsWith|endsWith)\s*\(\s*\\?["'`]([^"'`\n]*)/;
+  const JUDGE_HEAD_RE = /\\?["'`]([^"'`\n]*)\\?["'`]\s*[=!]==?\s*[\w$. ]*$/;
+
+  /** 载荷剥掉模板插值与首尾空白；返回空串表示「键来自变量」，按判据放过。 */
+  function payloadOf(raw) {
+    return (raw ?? "").replace(/\$\{[^{}]*\}/g, "").trim();
+  }
+
+  /**
+   * `.mjs` 的页面级扫描：`masked` 只填白注释，CDP 求值体那种「串里再嵌串」的写法照样命中；
+   * 转义引号 `\"` 由各正则的 `\\?` 负责。同一行只报一次（引擎标记与读取位可能叠在一句里）。
+   */
+  function scanPageTextKeys(rel, src, masked) {
+    const seen = new Set();
+    const pushHit = (idx) => {
+      const line = src.slice(0, idx).split("\n").length;
+      if (seen.has(line)) return;
+      seen.add(line);
+      const from = src.lastIndexOf("\n", idx - 1) + 1;
+      const to = src.indexOf("\n", idx);
+      errors.push(
+        `tools/local/${rel}:${line} 按用户可见文案定位元素 / 判定：\n` +
+          `    ${src.slice(from, to < 0 ? src.length : to).trim()}\n` +
+          `    界面语言一切换就取不到东西，判据被**静默跳过**（脚本全绿 ≠ 真测过）。\n` +
+          `    定位改类名 / 控件 id / data-i18n 键，连接状态取传输层的公开口——现成口径见\n` +
+          `    tools/local/verify-lan-page.py 的 FIND_JS 段。`,
+      );
+    };
+    for (const re of ENGINE_RES) {
+      re.lastIndex = 0;
+      let m;
+      while ((m = re.exec(masked)) !== null) {
+        if (payloadOf(m[1])) pushHit(m.index);
+      }
+    }
+    READ_RE.lastIndex = 0;
+    let r;
+    while ((r = READ_RE.exec(masked)) !== null) {
+      const tail = masked.slice(r.index + r[0].length, r.index + r[0].length + 60);
+      const after = JUDGE_TAIL_RE.exec(tail);
+      const before = JUDGE_HEAD_RE.exec(masked.slice(Math.max(0, r.index - 60), r.index));
+      const lit = after ? (after[1] ?? after[2]) : before ? before[1] : null;
+      if (lit !== null && COPY_RE.test(payloadOf(lit))) pushHit(r.index);
+    }
   }
 
   if (fs.existsSync(LOCAL_DIR)) {
     // ✗ 不得写死脚本清单：`tools/local` 的脚本随提交增删，只按后缀扫全目录。
-    for (const rel of fs.readdirSync(LOCAL_DIR).filter((f) => f.endsWith(".py")).sort()) {
+    for (const rel of fs.readdirSync(LOCAL_DIR).sort()) {
+      const lex = SCAN_LEX[path.extname(rel)];
+      if (!lex) continue;
       const src = read(path.join(LOCAL_DIR, rel));
-      // 屏蔽 `#` 注释与 docstring：里面的示例文本不是调用（判据正文本身就要能引用这个坑）。
-      const masked = maskComments(src, PY_LEX);
+      // 屏蔽注释与 docstring / 块注释：里面的示例文本不是调用（判据正文本身就要能引用这个坑）。
+      const masked = maskComments(src, lex);
       let m;
       CALL_RE.lastIndex = 0;
       while ((m = CALL_RE.exec(masked)) !== null) {
         const start = m.index + m[0].length;
-        const [argText, end] = matchArgs(src, start, PY_LEX);
+        const [argText, end] = matchArgs(src, start, lex);
         CALL_RE.lastIndex = end; // 已扫描区间不再重入，避免同一调用重复计数
-        const parts = splitArgs(argText, PY_LEX);
+        const parts = splitArgs(argText, lex);
         const lit = titleLiteral(m[0].includes("Ex") ? parts[3] : parts[1]);
         if (lit === null || !lit.trim() || CLASS_OK.has(lit)) continue;
         // 报错报到**调用起始行**：跨行调用若按右括号所在行报，指不到真正要改的那一行。
@@ -797,6 +882,7 @@ for (const f of fs.readdirSync(path.join(DIST, "scripts"))) {
             `    改按语言包取值，清单见 tools/local 里 find_popup_window 的判据。`,
         );
       }
+      if (lex === JS_LEX) scanPageTextKeys(rel, src, masked);
     }
   }
 }

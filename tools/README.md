@@ -8,7 +8,7 @@
 
 | 文件 | 干什么 | 谁调用它 |
 |---|---|---|
-| `check.mjs` | 前端完整性**十类校验**（HTML 引用双向一致 / 跨文件调用审计 / 同名全局函数遮蔽 / `node --check` / BOM / 五处版本号一致 / Toast 契约 / GDI 空串闸 / 钩子不落后 / 验收脚本不得按用户可见文案定位窗口） | pre-commit、CI、`verify-final.mjs` |
+| `check.mjs` | 前端完整性**十类校验**（HTML 引用双向一致 / 跨文件调用审计 / 同名全局函数遮蔽 / `node --check` / BOM / 五处版本号一致 / Toast 契约 / GDI 空串闸 / 钩子不落后 / 验收脚本不得按用户可见文案定位（窗口与页面元素）） | pre-commit、CI、`verify-final.mjs` |
 | `check-i18n.mjs` | 语言包闸门（九条：1–6 致命、7–9 提示）+ 三个开关 `--selftest` / `--budget-write` / `--dup-allow-write`（口径：只数**本脚本**的开关，`--write` / `--lex-selftest` 属 `check-comment-invariants.mjs`，✗ 不合成跨脚本总数）。判据细节见 Wiki 17 §8 / §10 | pre-commit（`src-tauri/locales` / `dist` / `src` / `i18n-debt.txt` / 本文件有暂存改动时）、CI（含 `--selftest`） |
 | `i18n-debt.txt` | 判据 6 的**裸中文预算账本**（棘轮：超出红、悄悄变少也红）。只由 `--budget-write` 重写，✗ 不手改 | `check-i18n.mjs` |
 | `i18n-dup-allow.txt` | 同值/漂移提示的**豁免名单**（六列 TAB：键A / 键B / zh 快照 / A 的 en 值 / B 的 en 值 / 理由）。每条必须带理由，✗ 不得为凑「提示 0 条」合并文案 | `check-i18n.mjs`（只由 `--dup-allow-write` 重写快照列） |
@@ -70,6 +70,7 @@
   ⇒ 换机器必须重跑并复核期望值。见 `local/README.md`。
 - `local/verify-lan-routes.mjs` —— 局域网控制的十一类路由断言（`node:http` 真请求打真服务）。
   **需要** `PM_DEV_CDP_PORT=1` 起的 dev 实例（现取地址与访问码）；`--selftest` 一支不需要实例。
+  ⚠ 非零码的分档口径只写在脚本头（红 ≠ 脚本炸），且退出码不述恢复 ⇒ 跑完人工核对设置页。
 - `local/verify-lan-page.py` —— LAN 页面在真浏览器里的四项 DOM 断言（自己起 Edge 调试端口，
   按类名 + PID 认领窗口）。**需要**已开启的局域网控制服务；`--selftest` 喂假 CDP 响应，不需要服务。
   ⚠ 上面两支脚本的 **live 腿在本特性批次内未对真服务 / 真浏览器执行过** ⇒ **首次执行即验收

@@ -5,8 +5,11 @@
 //           + 已构建的前端资产（服务侧 `include_str!` 打进二进制，脚本不读磁盘）。
 // 用法：node tools/local/verify-lan-routes.mjs            # 真服务
 //       node tools/local/verify-lan-routes.mjs --selftest # 无需实例：注入假 transport 跑同一批断言
-// 退出码：0 全绿 / 1 有断言红 / 2 前置条件缺席 / 3 脚本自身出错
+// 退出码：0 全绿 / 1 有断言红 / 2 前置条件缺席 / 3 脚本自身出错（runLive 的内层 try 捕获）
+//         4 未预期 reject（绕过 report() 与 finally 恢复腿抛出的）——它必须与 1 分档，
+//           否则「脚本自己炸了」会被读成「某条腿判红」；堆栈打在这一档的输出里
 //         130 收到 SIGINT / SIGTERM：尽力恢复原配置后退出；恢复腿挂死时第二次信号 131 强退
+// ⚠ 退出码只述判定、不述恢复：任何一档（含 0）都不保证本机配置已还原 ⇒ 跑完一律人工核对设置页。
 // ⚠ 恢复腿只在 JS 还活着时生效：被强杀、控制台被关闭、断电都不进 JS ⇒ 仍可能把本机留在
 //   「服务开启」的态，需人工核对设置页。
 // 位置：本脚本**不是闸门**（不进 pre-commit / CI），判据全文与真机风险清单见 Wiki。
@@ -808,4 +811,13 @@ if (flag && flag !== undefined) {
   console.error(`未知参数 ${flag}；可用：--selftest`);
   process.exit(3);
 }
-runLive().then((code) => process.exit(code));
+// ✓ 判据：`runLive()` 的 Promise 必须同时接 `.then` 与 `.catch`——漏 `.catch` 时 Node 对未处理
+//   reject 按默认码 1 退出，与「有断言红」撞码，读报告的人会把它当成某条腿判红。
+// 依据：`return 3` 只兜内层 try 块，`report()` 汇总与 then 腿都在它之外，那两处抛的错直接 reject。
+// 位置：退出码档的唯一口径在本文件头那张表，✗ 不得在别处再抄一份分档清单。
+runLive()
+  .then((code) => process.exit(code))
+  .catch((e) => {
+    console.error(`未预期 reject（没走 report()，判定条数不可信）：${String(e && e.stack ? e.stack : e)}`);
+    process.exit(4);
+  });
