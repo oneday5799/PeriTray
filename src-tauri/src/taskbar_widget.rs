@@ -344,7 +344,7 @@ fn music_worker_needed(c: &crate::config::Config) -> bool {
     c.taskbar_music_enabled || c.lan_control_enabled
 }
 
-/// 音乐后台线程**按需启动**（幂等：`taskbar_music::start` 自带 `WORKER_STARTED`）。
+/// 音乐后台线程**按需启动**（幂等：`taskbar_music::start` 自带 `WORKER_GEN` 单飞）。
 ///
 /// ✓ 为什么按需：实测两个组件都关时，进程驻留与开关开着**没有区别**
 ///   （Private 16.0 vs 15.9 MB，落在噪声内）—— 但那条 SMTC 线程 + 全部 WinRT

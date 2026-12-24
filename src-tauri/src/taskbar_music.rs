@@ -44,7 +44,7 @@
 #![cfg(target_os = "windows")]
 
 use crate::state::lock_unpoisoned;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -216,16 +216,25 @@ static SNAPSHOT: Mutex<MusicSnapshot> = Mutex::new(MusicSnapshot {
     session_pid: None,
 });
 
-/// 后台线程是否已起来（避免重复起线程）。
-static WORKER_STARTED: AtomicBool = AtomicBool::new(false);
+/// 在跑的后台线程**代际号**（`0` = 没人在跑，非 `0` = 该代线程还活着）。
+///
+/// ✓ 判据：「有没有起」与「是哪一代」必须落在**同一枚原子量**里。
+/// 依据：分两枚存就要「先读代际、再写开关」，旧线程退出与新线程认领能挤进同一个窗口
+///   ⇒ 活着的线程被误判成没起、再起一条 ⇒ 两个线程同时写 `SNAPSHOT` 与重复订阅。
+///   单字段让一次 `compare_exchange` 同时完成「判代 + 认领」，窗口不存在。
+static WORKER_GEN: AtomicU64 = AtomicU64::new(0);
+/// 代际号发号器（只增，与 `WORKER_GEN` 无需原子配对：号只用来辨认「退出的是不是自己」）。
+static WORKER_SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// 后台线程是否**已经起来过**（只读观察口，供按需启动的验收脚本与判据使用）。
+/// 后台线程当前**是否在跑**（只读观察口，供按需启动的验收脚本与判据使用）。
 ///
 /// ✓ 为什么需要这个观察口：按需启动的判据是「该起的时候起了、没有的时候确实没起」，
 /// 而「没起」这件事**从外部看不出来**——快照为空既可能是「没起」，也可能是
 /// 「起了但机器上一个会话都没有」。⚠ 所以验收必须能直接问这一句。
+/// ✓ 线程退出时由 [`spawn_worker`] 的出口腿复位，故它读的是「此刻有没有人」——
+///   一次性布尔会让线程自灭后恒真 ⇒ 按需启动永不再触发（自愈腿缺失的根因）。
 pub fn worker_started() -> bool {
-    WORKER_STARTED.load(Ordering::Acquire)
+    WORKER_GEN.load(Ordering::Acquire) != 0
 }
 /// 会话集合的版本号：每读到一次新的会话集合就 +1（去重判据之一）。
 static SESSION_EPOCH: AtomicUsize = AtomicUsize::new(0);
@@ -413,23 +422,54 @@ pub fn select_session(idx: usize) {
 
 /// 启动后台线程（幂等）。在**主线程**调用，但立刻返回——不在其上等任何东西。
 pub fn start(app: tauri::AppHandle) {
-    if WORKER_STARTED.swap(true, Ordering::AcqRel) {
-        return;
-    }
     let _ = APP.set(app);
+    // ✓ 只有真起了新线程才记日志：`spawn_worker` 返回假含「已有一代在跑」这条幂等腿，
+    //   每次都记会把按需启动的日志刷成噪音。
+    if spawn_worker(music_worker_loop) {
+        crate::process::append_log("[music] SMTC 后台线程已启动");
+    }
+}
+
+/// 起后台线程的内核：**单飞认领代际 → 换装命令通道 → 起线程 → 出口统一复位**。
+///
+/// ✓ 线程体由参数给出：生产传 [`music_worker_loop`]，用例传「立刻返回的一次性桩」——
+///   自愈腿的正确性与 SMTC 取数无关，把两段焊死就没有任何用例能钉住它。
+/// 位置：`WORKER_GEN` 的置位与复位只在本函数（含建线程失败腿），✗ 不得在别处写它。
+/// 返回 `true` = 本次真起了新线程；`false` = 已有一代在跑，或系统拒绝建线程。
+fn spawn_worker(body: impl FnOnce(Receiver<Cmd>) + Send + 'static) -> bool {
+    let gen = WORKER_SEQ.fetch_add(1, Ordering::AcqRel) + 1;
+    // ✓ 单飞 = CAS(0 → gen)：「没人跑我才认领」，失败即已有一代在跑，直接返回（幂等）。
+    if WORKER_GEN
+        .compare_exchange(0, gen, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return false;
+    }
     let (tx, rx) = channel::<Cmd>();
-    let _ = CMD_TX.set(tx);
     // ✓ 命令通道**兼作唤醒源**（`recv_timeout` 本身就是「有活干或超时」的唯一信号），
     //   故不再单开一条唤醒通道 —— 多一条通道就多一处「发了但没人收」的失联可能。
+    // ✓ 每一代都要换装新通道：旧 `Sender` 的接收端随旧线程一起析构，留着它 ⇒ 重起的线程
+    //   收不到任何命令，自愈只恢复兜底轮询的显示、恢复不了播放控制键。
+    *lock_unpoisoned(&CMD_TX) = Some(tx);
     let spawned = std::thread::Builder::new()
         .name("pm-music-smtc".to_string())
-        .spawn(move || music_worker_loop(rx));
+        .spawn(move || {
+            body(rx);
+            // ✓ 线程体的**所有**自然返回都落到这里复位（`Err` 早退与 `break` 后清场都是
+            //   return）；本仓 release 是 `panic = "abort"` ⇒ 不存在展开路径，
+            //   ✗ 不得为 panic 补 `catch_unwind`。
+            //   CAS(gen → 0) 只在「槽里仍是自己」时清 ⇒ 旧代迟到的复位不会把新代判成没起；
+            //   忽略返回值属无状态后果：失败只可能是槽已换人，那本就不该由本代清。
+            let _ = WORKER_GEN.compare_exchange(gen, 0, Ordering::AcqRel, Ordering::Acquire);
+            crate::process::append_log("[music] SMTC 后台线程已退出（代际复位，可被重新拉起）");
+        });
     match spawned {
-        Ok(_) => crate::process::append_log("[music] SMTC 后台线程已启动"),
+        Ok(_) => true,
         Err(e) => {
             // ⚠ 启动失败必须复位，否则 `request_refresh` 会静默无动作
-            WORKER_STARTED.store(false, Ordering::Release);
+            let _ = WORKER_GEN.compare_exchange(gen, 0, Ordering::AcqRel, Ordering::Acquire);
             crate::process::append_log(&format!("[music] SMTC 后台线程启动失败: {e}"));
+            false
         }
     }
 }
@@ -448,7 +488,7 @@ fn music_worker_loop(rx: Receiver<Cmd>) {
         Ok(m) => m,
         Err(e) => {
             crate::process::append_log(&format!("[music] 取 SMTC 会话管理器失败: {e}"));
-            return; // 线程退出：音乐面板永远不可用，但设备面板不受影响
+            return; // 线程退出：本轮音乐面板不可用（代际已复位，下次按需启动会重起），设备面板不受影响
         }
     };
 
@@ -1099,6 +1139,85 @@ mod tests {
         );
     }
 
+    /// 有界轮询等条件成立（桩线程的退出与代际复位是**异步**的，断言前必须等落定）。
+    /// 依据：10ms 步进 × 预算毫秒 = 最多 `budget_ms/10` 次；超时返回 `false`，
+    ///   由调用处的断言自己转红，✗ 不得静默放行。
+    fn wait_until<F: Fn() -> bool>(budget_ms: u64, f: F) -> bool {
+        for _ in 0..(budget_ms / 10).max(1) {
+            if f() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    /// ✓ **后台线程自灭后必须能被重新拉起，且命令通道跟着换代**。
+    ///
+    /// 根因：单飞标志是一次性布尔，线程在「取 SMTC 会话管理器失败」那条腿上直接 return，
+    ///   标志却留为真 ⇒ `taskbar_widget::ensure_music_worker` 读到的 `worker_started()`
+    ///   永远成立 ⇒ 再起腿永不触发，任务栏音乐组件与手机底栏**永久空**，只能重启应用。
+    /// 可证伪：删掉 `spawn_worker` 出口那句 CAS 复位 ⇒ 第②段转红；
+    ///   把 `CMD_TX` 换回只在首次写入的 `OnceLock` ⇒ 第③段转红。
+    /// ✓ 桩线程体只走「单飞 / 复位 / 换装」三段，✗ 不得改成真调 `music_worker_loop`
+    ///   （那会 `CoInitializeEx` 并无超时等 WinRT）。
+    #[test]
+    fn dead_worker_releases_single_flight_and_rearms_channel() {
+        // ① 第一代：桩线程取一条命令就返回
+        let first = std::sync::Arc::new(Mutex::new(Vec::<Cmd>::new()));
+        let sink = first.clone();
+        assert!(
+            spawn_worker(move |rx| {
+                if let Ok(cmd) = rx.recv_timeout(Duration::from_millis(2000)) {
+                    lock_unpoisoned(&sink).push(cmd);
+                }
+            }),
+            "没有线程在跑时必须认领成功"
+        );
+        assert!(worker_started(), "线程活着时必须报「已起」");
+        assert!(
+            !spawn_worker(|_| {}),
+            "已有一代在跑时必须拒绝再起（单飞幂等）"
+        );
+        send_cmd(Cmd::Refresh);
+        // ② 桩线程退出 ⇒ 出口复位腿把代际清 0（旧码在这里恒真）
+        assert!(
+            wait_until(2000, || !worker_started()),
+            "线程退出后必须报「没起」，否则再起腿永远走不到"
+        );
+        assert_eq!(
+            lock_unpoisoned(&first).clone(),
+            vec![Cmd::Refresh],
+            "命令必须落进第一代通道"
+        );
+        // ③ 重新拉起：通道若不随代际换装，这里就永远收不到命令
+        let second = std::sync::Arc::new(Mutex::new(Vec::<Cmd>::new()));
+        let sink2 = second.clone();
+        assert!(
+            spawn_worker(move |rx| {
+                if let Ok(cmd) = rx.recv_timeout(Duration::from_millis(2000)) {
+                    lock_unpoisoned(&sink2).push(cmd);
+                }
+            }),
+            "复位后必须能被重新拉起"
+        );
+        send_cmd(Cmd::Next);
+        assert!(
+            wait_until(2000, || !lock_unpoisoned(&second).is_empty()),
+            "重起的线程必须收到命令——命令通道不随代际换装时这里收不到"
+        );
+        assert_eq!(
+            lock_unpoisoned(&second).clone(),
+            vec![Cmd::Next],
+            "第二代线程只能收到换装后通道里的命令"
+        );
+        // 收尾：等第二代桩线程退出并复位，✗ 不得把全局状态留给其他用例
+        assert!(
+            wait_until(2000, || !worker_started()),
+            "桩线程退出后代际必须回到 0"
+        );
+    }
+
     /// ✓ **封面缓存画布必须大于任何目标尺寸**。
     ///
     /// 根因与设备图标当初同源：`COVER_PX` 曾是 **32**，而绘制时目标边长是
@@ -1245,11 +1364,18 @@ pub enum Cmd {
 }
 
 /// 命令通道：`UI 线程 → 后台线程`。✗ **只入队不阻塞**（UI 线程绝不能等 SMTC）。
-static CMD_TX: OnceLock<Sender<Cmd>> = OnceLock::new();
+///
+/// ✓ 必须是**可换装**的槽而不是 `OnceLock`：worker 自灭后重起的是另一条通道，
+///   旧 `Sender` 的接收端已随旧线程析构 ⇒ 发进去只会被丢弃，自愈只剩显示、
+///   控制键（播放 / 上下曲）全哑。写入点只有 [`spawn_worker`] 一处。
+static CMD_TX: Mutex<Option<Sender<Cmd>>> = Mutex::new(None);
 
 /// 投递一条控制命令（**fire-and-forget**，UI 线程零等待）。
 pub fn send_cmd(cmd: Cmd) {
-    if let Some(tx) = CMD_TX.get() {
+    // ✓ 锁内只取 `Sender` 的克隆（纯内存），`send` 在锁外——持锁发送等于把通道内部锁
+    //   叠在 `CMD_TX` 上，而这条边不在锁序白名单里。
+    let tx = lock_unpoisoned(&CMD_TX).as_ref().cloned();
+    if let Some(tx) = tx {
         if tx.send(cmd).is_err() {
             crate::process::append_log("[music] 命令通道已断开（后台线程已退出？）");
         }
