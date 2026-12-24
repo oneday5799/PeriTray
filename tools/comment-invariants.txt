@@ -75,6 +75,7 @@ src-tauri/src/bluetooth.rs	fn find_paired_bluetooth_devices	✗	1
 src-tauri/src/bluetooth.rs	fn read_btc_battery_from_device_id	✗	1
 src-tauri/src/commands.rs	const TRAY_DEVICE_LIMIT	✗	1
 src-tauri/src/commands.rs	fn access_code_commands_land_file_before_memory	✓	2
+src-tauri/src/commands.rs	fn access_code_commands_land_file_before_memory	✗	1
 src-tauri/src/commands.rs	fn check_material_support	✓	1
 src-tauri/src/commands.rs	fn check_material_support	✗	1
 src-tauri/src/commands.rs	fn devices_for_taskbar	✗	1
@@ -97,6 +98,8 @@ src-tauri/src/commands.rs	fn get_pinned_taskbar_list	✗	1
 src-tauri/src/commands.rs	fn get_taskbar_devices	✓	1
 src-tauri/src/commands.rs	fn get_taskbar_devices	✗	2
 src-tauri/src/commands.rs	fn lan_access_code_boundary_table	✗	3
+src-tauri/src/commands.rs	fn lan_admin_blocking_legs_stay_wrapped_and_async	✓	2
+src-tauri/src/commands.rs	fn lan_admin_blocking_legs_stay_wrapped_and_async	✗	1
 src-tauri/src/commands.rs	fn lan_admin_section_has_no_command_layer_config_write	✓	1
 src-tauri/src/commands.rs	fn lan_admin_section_has_no_command_layer_config_write	✗	1
 src-tauri/src/commands.rs	fn music_switch_session	✓	2
@@ -112,6 +115,8 @@ src-tauri/src/commands.rs	fn pinned_toggle_adds_then_removes	✓	1
 src-tauri/src/commands.rs	fn pinned_toggle_is_the_inverse_of_the_display_predicate	✓	1
 src-tauri/src/commands.rs	fn read_stored_code	✓	6
 src-tauri/src/commands.rs	fn read_stored_code	✗	4
+src-tauri/src/commands.rs	fn remote_music_state_wire_is_six_keys_with_hex_string_cover	✓	2
+src-tauri/src/commands.rs	fn remote_music_state_wire_is_six_keys_with_hex_string_cover	✗	2
 src-tauri/src/commands.rs	fn resolve_pin_key_by_name	✓	1
 src-tauri/src/commands.rs	fn resolve_pin_key_by_name	✗	1
 src-tauri/src/commands.rs	fn set_device_info	✓	1
@@ -1512,4 +1517,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2852
+# FLOOR	✗+✓ 总数下界	2860

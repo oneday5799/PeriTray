@@ -2763,12 +2763,18 @@ mod tests {
     ///   ④ 两支写命令都走 `save_at`，✗ 不得出现 `code_store::delete_at` /
     ///     `update_if_present_at`——两档口径下「撤掉记住」= 写空串，原位覆写会造出
     ///     「内存有码、盘上没码」的分裂态。
+    ///   ⑤ 每档「落盘 needle → 交内存 needle」的片段内必须有 ≥1 枚失败出口（三档合计 ≥2）。
+    ///     依据：顺序断言只比两处 needle 的先后，把 `if !matches!(saved, Ok(Ok(())))` 整段守卫
+    ///     删光后先后关系依然成立 ⇒ 只有顺序锁的批次对「盘没落成也照改内存」完全失明；
+    ///     计数按**片段**而不是按函数体总数——记住档之前还有 `bad-argument` 那枚早退，
+    ///     按整体数会让「删掉落盘守卫」被无关早退补平。
     /// 依据：命令需要真 `AppHandle` 而本仓没有 `tauri::test` 缝 ⇒ 只能钉调用点文本
     ///   （同手法见本文件 `lan_admin_section_has_no_command_layer_config_write`）；
     ///   判据全文在各函数头注释（唯一实现点），本用例是把那些判据接进机械防线。
     /// ✗ 不得用行号常量——插一行就静默失焦，故按符号名定位再比先后。
     /// 可证伪（注入实测）：把任一腿的落盘挪到内存动作之后 ⇒ 对应那一格转红；把运行态判定
-    ///   挪到落盘之后 ⇒ ③ 的第一格转红；给无码腿写回 `delete_at` ⇒ ④ 转红。
+    ///   挪到落盘之后 ⇒ ③ 的第一格转红；给无码腿写回 `delete_at` ⇒ ④ 转红；删掉任一档失败支
+    ///   的 `return Err` ⇒ ⑤ 以该档计数为 0 转红（三档一起删也红，消息逐档报计数）。
     #[test]
     fn access_code_commands_land_file_before_memory() {
         let src = include_str!("commands.rs");
@@ -2809,6 +2815,20 @@ mod tests {
             running < mint && mint < reset_save && reset_save < apply_reset,
             "重置档必须先判运行态、再发码、落盘成功才交内存（失败路径不留成功状态）"
         );
+        // ⑤ 顺序成立不等于失败路径存在：数「落盘 needle → 交内存 needle」片段里的上抛形态，
+        //   `return Err` 与 `?;` 两种写法同一档语义。
+        let exits = |body: &str, from: usize, to: usize| -> usize {
+            let span = &body[from..to];
+            span.matches("return Err").count() + span.matches("?;").count()
+        };
+        let open_leg = exits(set, open_write, set_open);
+        let remember_leg = exits(set, custom_save, apply_set);
+        let reset_leg = exits(reset, reset_save, apply_reset);
+        assert!(
+            open_leg >= 1 && remember_leg >= 1 && reset_leg >= 1,
+            "落盘与交内存之间缺失败出口（无码档 {open_leg} / 记住档 {remember_leg} / 重置档 {reset_leg}，每档须 ≥1）：\
+             守卫被删光时磁盘失败也照样改内存，而先后关系仍然成立"
+        );
         // ✓ 禁令按「本机管理面整段」命中而不是按单支函数体：写腿挪到段内另一处同样转红
         //   （切片手法同 `lan_admin_section_has_no_command_layer_config_write`）。
         let seg_start = at(src, "// ── 局域网控制（本机管理面）");
@@ -2821,5 +2841,221 @@ mod tests {
             !section.contains("code_store::delete_at") && !section.contains("update_if_present_at"),
             "两档口径下没有第三种磁盘形态：撤掉记住只许写空串，✗ 不得删文件 / 原位覆写"
         );
+    }
+
+    /// 判据：`RemoteMusicState` 的外发键集合必须恰为六键，✗ 不得带 `MusicSnapshot` 的任何原字段
+    ///   （`session_pid` / 会话 id 即 AUMID / 裸 u64 哈希 / 会话下标一类），且 64 位封面哈希的
+    ///   外发形态必须是 16 位小写十六进制**串**，无封面 = 空串。
+    /// 依据：JS `Number` 只有 53 位精度，数值形会把高位截掉，前端回传 `get_music_cover` 时
+    ///   永远匹配不到缓存；FNV-1a 满值域里 >2^53 是常态而非边角，故取一枚真实满宽度值
+    ///   `0xFFFF_FFFF_FFFF_FFF1` 而不是随手的小数。
+    /// 位置：键清单在 `RemoteMusicState` 定义处，十六进制形态在 `project_remote_music_state`
+    ///   的 `{:016x}` 一处——两侧此前只有函数头散文，本用例是这两处唯一的机械防线
+    ///   （同手法先例见 `lan_control::model` 的 `remote_config_exposes_only_popup_needed_fields`）。
+    /// 可证伪（注入实测）：给 `RemoteMusicState` 多带一枚字段 ⇒ 键集合等值转红；把 `{:016x}`
+    ///   写成 `{:x}` ⇒ 补零那格转红；把 `cover_hash` 改成数值字段 ⇒ 取不到字符串转红。
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn remote_music_state_wire_is_six_keys_with_hex_string_cover() {
+        use crate::taskbar_music::{MusicSnapshot, SessionInfo};
+        let snap_with = |cover_hash: u64| MusicSnapshot {
+            sessions: vec![
+                SessionInfo {
+                    id: "aumid-a".into(),
+                    title: "甲".into(),
+                    artist: "歌手甲".into(),
+                    ..Default::default()
+                },
+                SessionInfo {
+                    id: "aumid-b".into(),
+                    title: "乙".into(),
+                    artist: "歌手乙".into(),
+                    playing: true,
+                    ..Default::default()
+                },
+            ],
+            current: 1,
+            cover_hash,
+            cover_size: 4096,
+            session_pid: Some(4321),
+            ..Default::default()
+        };
+        let cover_of = |hash: u64| {
+            serde_json::to_value(super::project_remote_music_state(&snap_with(hash)))
+                .expect("投影必须可序列化")["cover_hash"]
+                .as_str()
+                .expect("cover_hash 必须是字符串：数值形经 JS Number 丢高位")
+                .to_string()
+        };
+        let json = serde_json::to_value(super::project_remote_music_state(&snap_with(
+            0xFFFF_FFFF_FFFF_FFF1,
+        )))
+        .expect("投影必须可序列化");
+        let map = json.as_object().expect("投影是对象");
+        // ✓ 集合等值而不是裸基数：「删一个 + 加一个」的基数不变，只有整表比对挡得住。
+        let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "artist",
+                "available",
+                "cover_hash",
+                "playing",
+                "session_count",
+                "title"
+            ],
+            "外发键集合必须恰为 RemoteMusicState 的六键清单"
+        );
+        // ⚠ 上面的等值已覆盖本名单；这一环单独钉「泄漏代价最高的几枚」，等值断言若被放宽成
+        //   「包含」判形，禁含名单仍单独挡住外泄。
+        for forbidden in [
+            "session_pid",
+            "id",
+            "aumid",
+            "sessions",
+            "current",
+            "cover_size",
+            "session_volume",
+            "pinned_session_id",
+            "session_index",
+            "can_next",
+            "can_prev",
+            "can_play_pause",
+        ] {
+            assert!(
+                !map.contains_key(forbidden),
+                "本机字段不得出现在远程投影: {forbidden}"
+            );
+        }
+        // ✓ 字段值必须真从入参搬过来：投影取的是 `current_session()`，写成 `sessions[0]` 在此转红
+        assert_eq!(json["title"], "乙");
+        assert_eq!(json["artist"], "歌手乙");
+        assert_eq!(json["playing"], true);
+        assert_eq!(json["available"], true);
+        assert_eq!(json["session_count"], 2);
+        // 满宽度值：16 位小写十六进制，低位一位不少
+        assert_eq!(cover_of(0xFFFF_FFFF_FFFF_FFF1), "fffffffffffffff1");
+        assert_eq!(cover_of(0x1f), "000000000000001f");
+        assert_eq!(cover_of(0), "");
+    }
+
+    /// 判据：「局域网控制（本机管理面）」段内 ✗ 不得出现裸 `std::fs::`；出现
+    ///   `code_store::save_at` / `code_store::load_at` / `network::enumerate` 的调用点必须紧贴
+    ///   `run_blocking(` 前缀；含上述任一腿、或含段内磁盘读腿 `read_stored_code(` 的**命令**，
+    ///   属性必须是 `#[tauri::command(async)]`。
+    /// 依据：架构纪律 6（同步命令不得做 COM / Shell / 文件 IO）在本段此前只有函数头散文
+    ///   （`get_lan_control_status` 与 `get_lan_control_access_code` 各一条），下一支 LAN 命令
+    ///   被写成同步属性 + 直接摸盘时闸门全绿。封装名 `read_stored_code(` 只进「必须 async」
+    ///   那一档：它是本段对 `code_store::load_at` 的调用面，只钉裸调用会漏掉「命令里 await
+    ///   一枚磁盘 helper」的变形，而它自身已经是 `run_blocking` 的调用者。
+    ///   ⚠ 段内 `get_lan_control_status` 是**刻意的同步**命令（只从锁里搬 `LanStatus`，无 IO），
+    ///   故判据挂在「含阻塞腿」上，✗ 不能写成「段内每支都必须 async」。
+    /// 位置：切片与切块手法沿用本文件 `lan_admin_section_has_no_command_layer_config_write`
+    ///   （分区线 → 首个 `#[cfg(test)]`；函数体 = 函数头 → 首个顶格 `}`）；属性只认顶格整行，
+    ///   散文里引用的那串字样不算命令声明。
+    /// 可证伪（注入实测）：三处注入合并一趟跑，末条断言逐条列出违规——把
+    ///   `get_lan_control_access_code` 的属性改成顶格 `#[tauri::command]` ⇒ 红；把重置档的
+    ///   `run_blocking(move || code_store::save_at(..))` 拆成裸调用 ⇒ 红；段内塞一句
+    ///   `std::fs::read_to_string` ⇒ 红。
+    #[test]
+    fn lan_admin_blocking_legs_stay_wrapped_and_async() {
+        let src = include_str!("commands.rs");
+        let seg_start = src
+            .find("// ── 局域网控制（本机管理面）")
+            .expect("找不到本机管理面分区线：形状断言的切片起点失效");
+        let seg_end = seg_start
+            + src[seg_start..]
+                .find("#[cfg(test)]")
+                .expect("分区之后找不到 #[cfg(test)]：形状断言的切片终点失效");
+        let seg = &src[seg_start..seg_end];
+        let name_of = |head_text: &str| -> String {
+            let after = head_text.find("fn ").map(|p| p + 3).unwrap_or(0);
+            head_text[after..]
+                .split(['(', '<', ' ', '\n'])
+                .next()
+                .unwrap_or("?")
+                .to_string()
+        };
+        // ✓ 违规逐条收集、末尾一次断言：三档注入在同一趟里各自可见，✗ 不得首条即 panic
+        let mut bad: Vec<String> = Vec::new();
+        if seg.contains("std::fs::") {
+            bad.push("段内出现裸 std::fs::：磁盘读写只许经 code_store 收 &Path 的面".to_string());
+        }
+        let mut heads: Vec<usize> = Vec::new();
+        for marker in ["\npub async fn ", "\npub fn ", "\nasync fn ", "\nfn "] {
+            let mut base = 0usize;
+            while let Some(p) = seg[base..].find(marker) {
+                heads.push(base + p + 1);
+                base = base + p + marker.len();
+            }
+        }
+        heads.sort_unstable();
+        assert!(
+            !heads.is_empty(),
+            "段内一支函数都没扫到：函数头标记清单或分区线已失效"
+        );
+        let io_calls = [
+            "code_store::save_at",
+            "code_store::load_at",
+            "network::enumerate",
+        ];
+        let blocking_leg = "read_stored_code(";
+        let wrappers = ["run_blocking(move || ", "run_blocking("];
+        let mut paired = 0usize;
+        for h in &heads {
+            let tail = &seg[*h..];
+            let close = tail
+                .find("\n}")
+                .unwrap_or_else(|| panic!("函数 {} 找不到顶格收尾：形状断言失焦", name_of(tail)));
+            let body = &tail[..close];
+            let prelude_start = seg[..*h].rfind("\n}").map(|p| p + 2).unwrap_or(0);
+            let last_line = seg[prelude_start..*h]
+                .trim_end()
+                .lines()
+                .last()
+                .unwrap_or("")
+                .trim();
+            let attr = if last_line.starts_with("#[tauri::command") {
+                last_line
+            } else {
+                ""
+            };
+            if !attr.is_empty() {
+                paired += 1;
+            }
+            for call in io_calls.iter() {
+                let mut base = 0usize;
+                while let Some(p) = body[base..].find(call) {
+                    let at = base + p;
+                    if !wrappers.iter().any(|w| body[..at].ends_with(w)) {
+                        bad.push(format!(
+                            "函数 {} 里的 {call} 未裹在 run_blocking( 内",
+                            name_of(body)
+                        ));
+                    }
+                    base = at + call.len();
+                }
+            }
+            let has_blocking_leg =
+                body.contains(blocking_leg) || io_calls.iter().any(|c| body.contains(c));
+            if !attr.is_empty() && !attr.contains("(async)") && has_blocking_leg {
+                bad.push(format!(
+                    "含阻塞腿的命令 {} 的属性必须是 #[tauri::command(async)]",
+                    name_of(body)
+                ));
+            }
+        }
+        // ✓ 自钉扫描面：配对到的命令数必须等于段内顶格属性行数——函数头改了形态（如
+        //   `pub(crate) fn`）会让上面整循环静默漏扫，那时本条先红。
+        let attr_lines = seg
+            .lines()
+            .filter(|l| l.trim_start().starts_with("#[tauri::command"))
+            .count();
+        assert_eq!(
+            paired, attr_lines,
+            "扫到的命令数与段内属性行数不等：函数头标记清单漏了一种形态，断言已失焦"
+        );
+        assert!(bad.is_empty(), "本机管理面存在同步阻塞腿: {bad:?}");
     }
 }
