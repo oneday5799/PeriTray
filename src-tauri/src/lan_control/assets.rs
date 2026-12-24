@@ -162,7 +162,9 @@ pub fn render_popup_html() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{mime_of, ASSETS, LOGIN_HTML, LOGIN_PATH, POPUP_HTML, POPUP_PATH};
+    use super::{
+        mime_of, ASSETS, LAN_CSS, LOGIN_HTML, LOGIN_PATH, POPUP_HTML, POPUP_MUSIC_JS, POPUP_PATH,
+    };
 
     /// 判据：`ASSETS` 每行的 MIME 字面量必须与 `mime_of(路径)` 同值，且路径唯一、
     ///   以 `/` 开头、不含 `..`。
@@ -315,6 +317,121 @@ mod tests {
                 refs.iter().any(|r| r == path),
                 "登记了页面未引用的资产: {path}"
             );
+        }
+    }
+
+    /// 从 CSS 抓 `.前缀…` 形态的**完整类名**（读到非类名字符为止），去重后排序返回。
+    /// 依据：类名字符集 = ASCII 字母数字 + `-` + `_`；`lan.css` 里每枚动画类名各出现两档
+    ///   （正常档与 `prefers-reduced-motion` 档），去重是「集合相等」成立的前提。
+    fn css_class_names(css: &str, prefix: &str) -> Vec<String> {
+        let marker = format!(".{prefix}");
+        let mut out: Vec<String> = Vec::new();
+        let mut rest = css;
+        while let Some(at) = rest.find(&marker) {
+            let tail = &rest[at + marker.len()..];
+            let end = tail
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+                .unwrap_or(tail.len());
+            let name = format!("{prefix}{}", &tail[..end]);
+            if !out.contains(&name) {
+                out.push(name);
+            }
+            rest = &tail[end..];
+        }
+        out.sort();
+        out
+    }
+
+    /// 从脚本抓 `"前缀…"` 形态的双引号字符串字面量（本仓 JS 统一双引号），去重后排序返回。
+    fn js_string_names(js: &str, prefix: &str) -> Vec<String> {
+        let marker = format!("\"{prefix}");
+        let mut out: Vec<String> = Vec::new();
+        let mut rest = js;
+        while let Some(at) = rest.find(&marker) {
+            let tail = &rest[at + marker.len()..];
+            let Some(end) = tail.find('"') else { break };
+            let name = format!("{prefix}{}", &tail[..end]);
+            if !out.contains(&name) {
+                out.push(name);
+            }
+            rest = &tail[end + 1..];
+        }
+        out.sort();
+        out
+    }
+
+    /// 取脚本里 `const <name> = [ … ]` 方括号之间的片段——两组常量数组的字面量口径。
+    /// 依据：切片以 `const` 声明为锚，✗ 不按行号定位（行号随任何编辑漂移）。
+    fn const_array_body<'a>(js: &'a str, name: &str) -> &'a str {
+        let head = format!("const {name} = [");
+        let at = js
+            .find(&head)
+            .unwrap_or_else(|| panic!("脚本里找不到常量数组声明: {name}"));
+        let body = &js[at + head.len()..];
+        let end = body.find(']').expect("常量数组必须有闭括号");
+        &body[..end]
+    }
+
+    /// 判据：LAN 音乐底栏的动画类名，CSS 定义集与脚本常量数组**逐项相等**（双向：CSS 有脚本无、
+    ///   脚本有 CSS 无都算红），且脚本里**每一处**该族字面量（含内联 `replay` 调用点）都必须
+    ///   落在 CSS 定义集里。
+    /// 依据：两侧今天全靠人工对齐——`popup-music.js` 顶部的 `SWAP_CLASSES` / `NUDGE_CLASSES`
+    ///   与 `lan.css` 的选择器各写一份，改一边不会有任何机械信号：脚本改名 = 动画静默不跑，
+    ///   CSS 改名 = 留下永不命中的死样式。
+    ///   抓取必须去重（`lan.css` 的正常档与 `prefers-reduced-motion` 档各写一遍同一类名），
+    ///   ✗ 不得按 `lan-swap--` 前缀切一刀就当作拿到了名字——那样比对的是前缀而不是成员。
+    /// 可证伪（注入实测）：把 `lan.css` 里 `lan-nudge--left` 的**两处**各改同一个字母 ⇒ 第二组
+    ///   相等断言红（CSS 集与数组集成员不同）；只改其中一处 ⇒ 同一条相等断言照样红，左列多出
+    ///   一枚近名——去重只并同名、不并近名，「正常档改了而 `prefers-reduced-motion` 档没跟上」
+    ///   正是本锁要抓的半改形态；只改 `popup-music.js` 内联 `replay` 调用点的一枚字面量 ⇒
+    ///   两组相等断言仍绿，只有第三条覆盖断言红。
+    #[test]
+    fn lan_music_animation_classes_agree_between_css_and_script() {
+        let swap_defined = css_class_names(LAN_CSS, "lan-swap--");
+        let nudge_defined = css_class_names(LAN_CSS, "lan-nudge--");
+        assert!(
+            !swap_defined.is_empty() && !nudge_defined.is_empty(),
+            "lan.css 里一枚动画类都没抓到 ⇒ 提取失效，不得当成干净放行"
+        );
+        assert!(
+            swap_defined.len() >= 2 && nudge_defined.len() >= 2,
+            "去重后的定义集只剩一枚：左右两档方向类名必须各有一枚，否则本条在对上只写一档的漂移下恒绿"
+        );
+        let swap_in_array = js_string_names(
+            const_array_body(POPUP_MUSIC_JS, "SWAP_CLASSES"),
+            "lan-swap--",
+        );
+        let nudge_in_array = js_string_names(
+            const_array_body(POPUP_MUSIC_JS, "NUDGE_CLASSES"),
+            "lan-nudge--",
+        );
+        assert!(
+            !swap_in_array.is_empty() && !nudge_in_array.is_empty(),
+            "脚本侧两组常量数组里没抓到类名字面量 ⇒ 提取失效，不得当成干净放行"
+        );
+        assert_eq!(
+            swap_defined, swap_in_array,
+            "lan-swap-- 族：CSS 定义集与 SWAP_CLASSES 数组不一致"
+        );
+        assert_eq!(
+            nudge_defined, nudge_in_array,
+            "lan-nudge-- 族：CSS 定义集与 NUDGE_CLASSES 数组不一致"
+        );
+        for (prefix, defined) in [
+            ("lan-swap--", &swap_defined),
+            ("lan-nudge--", &nudge_defined),
+        ] {
+            let used = js_string_names(POPUP_MUSIC_JS, prefix);
+            assert!(
+                !used.is_empty(),
+                "脚本里没抓到 {prefix} 族的任何字面量 ⇒ 提取失效，不得当成干净放行"
+            );
+            for name in &used {
+                assert!(
+                    defined.contains(name),
+                    "脚本引用的动画类 {name} 在 lan.css 里没有定义：改名只改了一边"
+                );
+            }
         }
     }
 }

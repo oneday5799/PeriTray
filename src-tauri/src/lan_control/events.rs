@@ -772,16 +772,14 @@ mod tests {
     /// 依据：`Sender::drop` 要摸通道自己的内部锁，把它收进表锁里只是白加一段持锁时长；该嵌套
     ///   本身登记在 `state.rs` 白名单第 4 条，取向与 `close_all_sessions` 同一条口径。
     /// 位置：文本断言而非运行期断言——锁序没有可观察面，等价重构只能钉写法（同 `dispatch.rs`
-    ///   的 `backend_error_detail_passes_the_clip` 一档）。
+    ///   的 `backend_error_detail_passes_the_clip` 一档）；取源与同文件其余文本断言同一手法
+    ///   （编译期 `include_str!`），✗ 不得改回运行期读盘——同一份源码两种取法，改提取口径时
+    ///   必然只改一半。
     /// 可证伪：把收尾整块挪回 `drop(table)` 之前（旧码形态）⇒ 要么「先把旧行取出表」那条
     ///   `expect` 红，要么 `released < closed` 红。
     #[test]
     fn replaced_teardown_happens_after_the_table_lock_is_released() {
-        let src = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/src/lan_control/events.rs"
-        ))
-        .expect("events.rs 必须随仓库可读");
+        let src = include_str!("events.rs");
         let start = src
             .find("pub fn subscribe(&self, session_token: &str)")
             .expect("subscribe 定义必须存在");
@@ -1194,6 +1192,61 @@ mod tests {
         assert!(fresh_sub.try_next().is_none(), "摘槽之后不得再有任何投递");
     }
 
+    /// 剥掉注释（`//` 行注释与 `/* */` 块注释），给调用点钉死断言一个「只剩代码本体」的判定面。
+    /// 依据：双引号串内的斜杠不算注释起点（串结束才回到判定态），仓内同款剥法见
+    ///   `taskbar_widget.rs` 的 `strip_line_comments`，本函数只多一条块注释腿。
+    ///   块注释按「首个 `*/`」整段丢弃、内部的换行保留——把两行粘成一行会造出源码里不存在的形态。
+    /// ⚠ 只做文本级剥离、不解析语法树，也不处理嵌套块注释——被切的回调体里两样都没有。
+    fn strip_comments(src: &str) -> String {
+        let chars: Vec<char> = src.chars().collect();
+        let mut out = String::with_capacity(src.len());
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            if c == '"' {
+                out.push(c);
+                i += 1;
+                let mut escaped = false;
+                while i < chars.len() {
+                    let d = chars[i];
+                    out.push(d);
+                    i += 1;
+                    if escaped {
+                        escaped = false;
+                    } else if d == '\\' {
+                        escaped = true;
+                    } else if d == '"' {
+                        break;
+                    }
+                }
+                continue;
+            }
+            if c == '/' && chars.get(i + 1) == Some(&'/') {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if c == '/' && chars.get(i + 1) == Some(&'*') {
+                i += 2;
+                while i < chars.len() {
+                    if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+                        i += 2;
+                        break;
+                    }
+                    if chars[i] == '\n' {
+                        out.push('\n');
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            out.push(c);
+            i += 1;
+        }
+        out
+    }
+
     /// 判据：**调用点钉死**——监听回调体只做「查退出标志 + 载荷解析 + 按事件名选投递入口」。
     /// ✗ 不得回查 `CONFIG`：回调跑在 `emit` 的调用线程上，那枚锁不可重入 ⇒ 同线程自死锁。
     /// ✗ 不得 await / sleep / 起任务 / 用一次性监听。
@@ -1203,8 +1256,13 @@ mod tests {
     ///   （仓内同手法见 `window_material.rs` 的 SWCA 调用点用例）；切片刻意从函数签名起、到该函数
     ///   自己的闭括号止——函数文档注释（提到 `config::with_config` 等词）与日后插在它与测试模块
     ///   之间的其它函数都不参与判定。
+    /// ✓ 判定面前必须剥注释：必做串与禁词都是 `contains`，注释里的字面量与代码里的同形——
+    ///   不剥就是把「写了这句话」当成「做了这件事」，两半都会自欺（必做串能被注释凑齐，
+    ///   禁词也会被注释误伤）。
     /// 可证伪（注入实测）：在回调里加一句 `crate::config::with_config(...)`（原注入点）或
-    ///   `crate::process::append_log(...)`（日志档）⇒ 本条转红。
+    ///   `crate::process::append_log(...)`（日志档）⇒ 本条转红；把 `if is_exiting()` 那行
+    ///   注释掉、只在注释里留这串字面 ⇒ 剥注释前本条误绿、剥后转红；往回调体塞一段含禁词的
+    ///   块注释 ⇒ 剥注释前本条误红、剥后不红。
     #[test]
     fn listener_callback_body_stays_bounded() {
         let src = include_str!("events.rs");
@@ -1217,7 +1275,7 @@ mod tests {
             .find("\n}")
             .map(|i| fn_start + i + 2)
             .expect("监听安装入口必须有闭合括号");
-        let body = &src[fn_start..fn_end];
+        let body = strip_comments(&src[fn_start..fn_end]);
         assert!(body.contains("if is_exiting()"), "回调必须先查退出标志");
         assert!(
             body.contains("app.listen("),
@@ -1385,6 +1443,49 @@ mod tests {
             assert!(
                 !POPUP_HTML.contains(&format!("id=\"{gone}\"")),
                 "popup.html 又出现了已撤下的音乐切换节点 {gone}"
+            );
+        }
+    }
+
+    /// 判据：`FORWARDED_EVENTS` 的每一枚事件名，都必须在**随局域网下发**的脚本里以带引号的
+    ///   字面量出现，或显式列进本用例的「主机侧专用、页面不监听」名单——新增一枚不监听的事件
+    ///   必须写进名单，✗ 不得靠注释交代。
+    /// 依据：页面侧没有 `FORWARDED_EVENTS` 的枚举副本，监听名是各脚本各写的字符串字面量
+    ///   （`common.js` 只做 `lan.lanOn(name, handler)` 的透传）⇒ 改名是两侧彼此独立的字面量，
+    ///   Rust 全绿而手机静默收不到。扫描面取 `ASSETS` 表内 `.js` 那些行的正文：那张表就是
+    ///   「手机拿得到的脚本」的唯一口径，`settings*.js` 一类未登记的桌面页产物天然落在面外，
+    ///   ✗ 不得手工再列一份脚本清单（桌面脚本的存在性给手机页兜底 = 假绿）。
+    /// ✓ 判据落在「字面量出现」而不是「集合相等」：脚本里出现清单外的名字是合法的（别的页面
+    ///   自己的监听、主机自用事件），只有「转发的名字没人听」才是缺陷。
+    /// 可证伪：把 `FORWARDED_EVENTS` 里任一枚（如 `"devices-changed"`）改一个字母 ⇒ 仅本条转红
+    ///   （`forwarded_list_is_the_protocol_set` 的同项同序那条会同时红，注入实测按用例名单独跑）。
+    #[test]
+    fn forwarded_event_names_appear_as_literals_in_the_delivered_scripts() {
+        /// 主机侧专用、页面不监听的事件名：唯一口径在此，新增不监听的事件必须写进来。
+        const HOST_ONLY_EVENTS: &[&str] = &[];
+        let scripts: Vec<(&str, &str)> = crate::lan_control::assets::ASSETS
+            .iter()
+            .filter(|(path, ..)| path.ends_with(".js"))
+            .map(|(path, _, body)| (*path, *body))
+            .collect();
+        assert!(
+            !scripts.is_empty(),
+            "一支 LAN 下发的脚本都没扫到 ⇒ 循环空转，本条恒绿"
+        );
+        assert!(
+            !FORWARDED_EVENTS.is_empty(),
+            "转发清单为空 ⇒ 循环空转，本条恒绿"
+        );
+        for name in FORWARDED_EVENTS {
+            if HOST_ONLY_EVENTS.contains(name) {
+                continue;
+            }
+            let quoted = format!("\"{name}\"");
+            let hit = scripts.iter().find(|(_, body)| body.contains(&quoted));
+            assert!(
+                hit.is_some(),
+                "事件 {name} 在局域网下发的任何脚本里都没有字面量：要么页面不再监听它，\
+                 要么它该进本用例的 HOST_ONLY_EVENTS 名单"
             );
         }
     }

@@ -482,6 +482,78 @@ mod tests {
         assert_ne!(known.message, unknown.message, "code 与 message 必须同源");
     }
 
+    /// 取一支源码的**生产部分**（到测试模块声明为止），行尾归一化后返回。
+    /// 依据：切点锚在 `#[cfg(test)]` 紧跟 `mod tests {` 的两行组合上——文件里另有挂在字段与
+    ///   impl 上的 `#[cfg(test)]`，只切第一条会把生产代码切短；仓内源文件是 CRLF，先归一化
+    ///   再匹配，✗ 不得让编辑器换成 LF 写入就把切点弄没。
+    /// ⚠ 测试段排除在扫描面外是刻意的：那一段合法地写「不存在的码」（归一化用例的判据对象）。
+    /// ✓ 找不到切点必须 panic，✗ 不得回退成「整份文件都扫」——静默回退等于把扫描面的缩小藏起来。
+    fn production_part(file: &str, src: &str) -> String {
+        let norm = src.replace("\r\n", "\n");
+        let at = norm
+            .find("#[cfg(test)]\nmod tests {")
+            .unwrap_or_else(|| panic!("{file} 里找不到测试模块边界：切点已失效"));
+        norm[..at].to_string()
+    }
+
+    /// 判据：**每一支** LAN 生产文件的源码里，每一处 `LanError::new("<字面量>")` 的码名都必须
+    ///   命中 `ERROR_CODES`——未知码被 `canonical_code` 静默归一到 `unsupported`，写错字母既不报
+    ///   编译错也不报运行错，只能靠扫描钉。
+    /// 依据：判定面是 `include_str!` 读回的源码文本 ⇒ 新增调用点自动纳入覆盖；扫描面按文件名逐支
+    ///   列全，含 `src/commands.rs`（它在 `lan_control/` 目录之外，`include_str!` 要往上走一层，
+    ///   漏掉它的代价是命令层那一整批字面量脱保）。
+    /// ✓ 扫描面必须是**定长数组**（长度写在类型里、与条目数成对），✗ 不得退回切片字面量——
+    ///   切片形态下少列一支文件不报错，只有定长声明能让「删一行」在编译期就红。
+    /// ✓ 每支都必须切出测试模块边界（`production_part` 找不到切点即 panic），且总命中数必须
+    ///   大于 0——这两条都是防「扫描失效」冒充「干净」。
+    /// 位置：本格只钉「字面量 ∈ 名单」；成员判定的唯一口径在 `canonical_code`，✗ 不得在此抄第二份
+    ///   码名清单，也 ✗ 不得改成断言清单长度（长度对「码名写错」完全失明）。
+    /// 可证伪：把 `runtime.rs` 的 `"actor-gone"` 写错一个字母 ⇒ 只有 `runtime.rs` 那一格转红；
+    ///   把 `../commands.rs` 那一行从扫描面删掉 ⇒ 编译期就红（`E0308`：声明 8 个元素、实得 7 个）。
+    #[test]
+    fn every_production_error_code_literal_is_in_the_contract_table() {
+        const NEEDLE: &str = "LanError::new(";
+        const SOURCES: [(&str, &str); 8] = [
+            ("auth.rs", include_str!("auth.rs")),
+            ("commands.rs", include_str!("../commands.rs")),
+            ("dispatch.rs", include_str!("dispatch.rs")),
+            ("events.rs", include_str!("events.rs")),
+            ("model.rs", include_str!("model.rs")),
+            ("network.rs", include_str!("network.rs")),
+            ("runtime.rs", include_str!("runtime.rs")),
+            ("server.rs", include_str!("server.rs")),
+        ];
+        let mut total = 0usize;
+        for (file, src) in SOURCES {
+            let prod = production_part(file, src);
+            let mut rest: &str = prod.as_str();
+            while let Some(head) = rest.find(NEEDLE) {
+                let tail = &rest[head + NEEDLE.len()..];
+                let arg = tail.trim_start();
+                // 非字面量入参（`LanError::new(code)` 一类）不在本格的判定面里，跳过继续扫。
+                if !arg.starts_with('"') {
+                    rest = tail;
+                    continue;
+                }
+                let body = &arg[1..];
+                let Some(quote) = body.find('"') else {
+                    panic!("{file} 里有未闭合的 {NEEDLE} 字面量");
+                };
+                let code = &body[..quote];
+                assert!(
+                    ERROR_CODES.contains(&code),
+                    "{file} 的错误码字面量 {code} 不在 model::ERROR_CODES 里"
+                );
+                total += 1;
+                rest = body;
+            }
+        }
+        assert!(
+            total > 0,
+            "八支生产文件一处 LanError::new 字面量都没扫到 ⇒ 扫描失效，不得当成干净放行"
+        );
+    }
+
     /// 判据：投影是**正向字段清单**——键集合必须恰为 16 项、字段值必须真从入参搬过来，
     ///   新增本机字段默认不外泄。
     /// 可证伪：多带 / 漏带字段 ⇒ 集合等值断言转红；同型字段接错源 ⇒ 真值断言转红；
