@@ -56,7 +56,6 @@
 
   let connState = "connecting";
   let unsupported = false;
-  let everSucceeded = false;
   let available = false;
   let sessionCount = 0;
   let signature = "";
@@ -67,6 +66,7 @@
   let inFlight = false;
   let currentCoverHash = "";
   let loadedCoverHash = "";
+  let coverFailedHash = "";
   let coverReqSeq = 0;
   let swipeOrigin = null;
 
@@ -107,11 +107,17 @@
   function requestCover(hash) {
     if (!hash) {
       currentCoverHash = "";
+      // ✓ 无封面档一并撤掉失败锁：锁只管「这一张别再重发」，撤掉后同一张封面回到视野时还能再试。
+      coverFailedHash = "";
       showPlaceholderCover();
       return;
     }
     currentCoverHash = hash;
     if (hash === loadedCoverHash) return;
+    // ✓ 判据：同一张封面的读命令失败一次就锁到 hash 变更——不锁则每 `POLL_MS` 重发一次整张
+    //   JPEG 的读命令（后端每次都要读盘 + base64 再走一趟 SSE/HTTP）。
+    // 位置：置锁在 `get_music_cover` 的 reject 腿，撤锁只有「装上成功图」与「切到无封面档」两处。
+    if (hash === coverFailedHash) return;
     const seq = ++coverReqSeq;
     // 切歌瞬间先清旧图，避免短暂把上一首封面挂在新歌名旁边。
     showPlaceholderCover();
@@ -123,6 +129,7 @@
         if (seq !== coverReqSeq || currentCoverHash !== hash) return;
         if (typeof b64 === "string" && b64.length > 0) {
           loadedCoverHash = hash;
+          coverFailedHash = "";
           coverImg.src = "data:image/jpeg;base64," + b64;
           coverImg.hidden = false;
           coverPlaceholder.hidden = true;
@@ -131,7 +138,8 @@
         }
       })
       .catch(() => {
-        // 封面非关键路径，失败保持占位音符，由下一次 hash 变更重试。
+        // 封面非关键路径：失败保持占位音符，并记入失败锁——重试只在 hash 变更时发生。
+        coverFailedHash = hash;
       });
   }
 
@@ -207,6 +215,7 @@
   }
 
   function disableForUnsupported() {
+    // 位置：置真只在这里，复位只在 `lanSetStateListener` 的 ready 腿（判据在该腿）。
     unsupported = true;
     stopTimers();
     bar.hidden = true;
@@ -219,15 +228,14 @@
     window
       .lanInvoke("get_music_state", {})
       .then((data) => {
-        everSucceeded = true;
         renderState(data);
       })
-      .catch((err) => {
-        // ✓ 判据：新页连旧后端首拉遭 command-blocked ⇒ 隐藏底栏并停轮询，
-        //   ✗ 不每 1.5s 撞一次墙，也 ✗ 不拿「未在播放」的文案盖住协议不兼容。
-        if (!everSucceeded && err === t("error.lan.command-blocked")) {
-          disableForUnsupported();
-        }
+      .catch(() => {
+        // ✓ 判据：本腿不做协议兼容判定——「不支持」只有能力位一处口径（`syncPolling` 里的
+        //   `lanHasCapability("get_music_state")` 分支）。
+        // 依据：错误回包是给用户看的句子、随主机语言变化，✗ 不得拿它比对字符串当机器判据；
+        //   而本功能从未发布过不带 `capabilities` 的服务端，靠错误文案兜的那一档不可达。
+        // 位置：单轮取数失败不改界面，下一拍轮询自然重来。
       })
       .finally(() => {
         inFlight = false;
@@ -260,6 +268,9 @@
     const shouldRun = connState === "ready" && document.visibilityState !== "hidden";
     if (!shouldRun) {
       stopTimers();
+      // ✓ 判据：停轮询必须连带丢掉待播的进场方向——`pendingDir` 只在 `renderState` 里被消费，
+      //   而非 ready 档没有轮询；留着它就把断线前那次滑动的手感泄漏到重连后的第一支进场动画上。
+      pendingDir = null;
       return;
     }
     if (typeof window.lanHasCapability === "function" && !window.lanHasCapability("get_music_state")) {
@@ -325,6 +336,15 @@
       const dx = t0.clientX - from.x;
       const dy = t0.clientY - from.y;
       if (Math.abs(dx) < SWIPE_MIN_PX || Math.abs(dx) <= Math.abs(dy)) return;
+      // ✓ 判据：连接不在 ready（含「旧后端不支持」）时，滑动手势一律按「没得切」那一档处置——
+      //   放一次回弹、丢掉待播方向后返回，✗ 不得让手势走到 `sendMusicCommand` 里被静默吞掉。
+      // 依据：`available` 是 SMTC 能力位、不是连接态，`.lan-readonly` 的 `pointer-events: none`
+      //   只加在三类按钮上（见 lan.css），底栏本身仍接得到触摸；静默 return 对用户就是「划了没反应」。
+      if (connState !== "ready" || unsupported) {
+        pendingDir = null;
+        replay(bar, dx < 0 ? "lan-nudge--left" : "lan-nudge--right", NUDGE_CLASSES);
+        return;
+      }
       if (sessionCount < 2) {
         replay(bar, dx < 0 ? "lan-nudge--left" : "lan-nudge--right", NUDGE_CLASSES);
         return;
@@ -341,6 +361,10 @@
 
   window.lanSetStateListener((next) => {
     connState = next;
+    // ✓ 判据：回到 ready 必须先撤掉「旧后端不支持」的判定再重跑 `syncPolling`——那是**一次连接**
+    //   的结论，✗ 不得跟着页面生命周期滞留（撤掉后仍由能力位重新裁决，真不支持会当场置回）。
+    // 依据：置真只有 `disableForUnsupported` 一处，没有复位点就成「一次判定管到页面重载」。
+    if (next === "ready") unsupported = false;
     syncPolling();
   });
 })();

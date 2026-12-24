@@ -138,6 +138,10 @@ window.showLanHostOnlyToast = function () {
     label.textContent = t(key);
   }
 
+  // ✓ 判据：两个显示档都必须**先让节点可见再改文案**（`add("show")` 先于 `setLabel`）。
+  // 依据：`popup.html:42` 的状态条带 `role="status"`（映射 `aria-live="polite"`），而 lan.css
+  //   里无 `.show` 时是 `display: none`——屏读只观察渲染树上的变更，隐藏期改的文案不会在
+  //   显示后补播，最需要听到「已断开」的人恰好听不到。
   // ⚠ `connecting` 不动视觉：首屏它本就不显示（节点无 `.show`），手动重连途中要让状态条
   //   和「重连」按钮留在原地，否则失败一次就闪一下空白。
   function render(next) {
@@ -147,15 +151,15 @@ window.showLanHostOnlyToast = function () {
       return;
     }
     if (next === "mismatch") {
-      setLabel("popup.lan.mismatch");
       bar.classList.add("show");
       bar.classList.remove("lan-status-bar--offline");
+      setLabel("popup.lan.mismatch");
       setReadonly(true);
       return;
     }
     if (next === "offline") {
-      setLabel("popup.lan.offline");
       bar.classList.add("show", "lan-status-bar--offline");
+      setLabel("popup.lan.offline");
       setReadonly(true);
     }
   }
