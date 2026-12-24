@@ -856,13 +856,15 @@ src-tauri/src/taskbar_music.rs	<file>	✗	5
 src-tauri/src/taskbar_music.rs	const CMD_TX	✓	2
 src-tauri/src/taskbar_music.rs	const COVER_CACHE	✓	1
 src-tauri/src/taskbar_music.rs	const COVER_CACHE	✗	1
-src-tauri/src/taskbar_music.rs	const DISCARD	✓	2
+src-tauri/src/taskbar_music.rs	const DISCARD	✓	1
 src-tauri/src/taskbar_music.rs	const DISCARD	✗	1
 src-tauri/src/taskbar_music.rs	const MAX_DECODE_PX	✗	1
 src-tauri/src/taskbar_music.rs	const OWN_GUARD	✓	4
 src-tauri/src/taskbar_music.rs	const OWN_GUARD	✗	3
 src-tauri/src/taskbar_music.rs	const PLAYPAUSE_POLL_MAX	✓	1
 src-tauri/src/taskbar_music.rs	const PLAYPAUSE_POLL_MAX	✗	2
+src-tauri/src/taskbar_music.rs	const RELEASE	✓	2
+src-tauri/src/taskbar_music.rs	const RELEASE	✗	1
 src-tauri/src/taskbar_music.rs	const SERIAL	✓	2
 src-tauri/src/taskbar_music.rs	const SERIAL	✗	1
 src-tauri/src/taskbar_music.rs	const SNAPSHOT	✓	1
@@ -875,6 +877,7 @@ src-tauri/src/taskbar_music.rs	fn apply_dev_artist_gate	✗	1
 src-tauri/src/taskbar_music.rs	fn assert_same_subscribe_count	✓	3
 src-tauri/src/taskbar_music.rs	fn assert_same_subscribe_count	✗	2
 src-tauri/src/taskbar_music.rs	fn available	✓	1
+src-tauri/src/taskbar_music.rs	fn both_spawn_legs_release_the_single_flight_flag	✓	1
 src-tauri/src/taskbar_music.rs	fn changed_calls	✗	1
 src-tauri/src/taskbar_music.rs	fn cmd_next	✗	1
 src-tauri/src/taskbar_music.rs	fn cover_cache_outlives_every_display_size	✓	1
@@ -915,7 +918,7 @@ src-tauri/src/taskbar_music.rs	fn send_cmd_revives_from_an_unset_channel	✓	1
 src-tauri/src/taskbar_music.rs	fn send_cmd_revives_from_an_unset_channel	✗	1
 src-tauri/src/taskbar_music.rs	fn send_cmd_reviving	✓	3
 src-tauri/src/taskbar_music.rs	fn send_cmd_reviving	✗	2
-src-tauri/src/taskbar_music.rs	fn spawn_worker	✓	4
+src-tauri/src/taskbar_music.rs	fn spawn_worker	✓	5
 src-tauri/src/taskbar_music.rs	fn spawn_worker	✗	1
 src-tauri/src/taskbar_music.rs	fn start	✓	2
 src-tauri/src/taskbar_music.rs	fn start	✗	1
@@ -1562,4 +1565,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2964
+# FLOOR	✗+✓ 总数下界	2968

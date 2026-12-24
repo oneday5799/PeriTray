@@ -470,7 +470,9 @@ fn spawn_worker(body: impl FnOnce(Receiver<Cmd>) + Send + 'static) -> bool {
     match spawned {
         Ok(_) => true,
         Err(e) => {
-            // ⚠ 启动失败必须复位，否则 `request_refresh` 会静默无动作
+            // ✓ 失败腿同样必须复位代际：槽已被 CAS(0 → gen) 占住，不复位 = 本代永久占槽，
+            //   `request_refresh` 与 `send_cmd` 的复活腿静默跳过（建线程失败是平台事实，
+            //   低资源下会发生，且一次就哑到进程结束）。
             let _ = WORKER_GEN.compare_exchange(gen, 0, Ordering::AcqRel, Ordering::Acquire);
             crate::process::append_log(&format!("[music] SMTC 后台线程启动失败: {e}"));
             false
@@ -1745,6 +1747,72 @@ mod tests {
                 "订阅腿 {event} 用 .ok()? 半途返回：已订成功的令牌连人一起丢掉，永不退订"
             );
         }
+    }
+
+    /// 判据：`spawn_worker` 的**两条出口腿**都必须复位 `WORKER_GEN`（线程体自然退出腿、
+    ///   `Builder::spawn` 失败腿），且**成功腿一条都不许有**——复位写进 `Ok` 臂等于线程还活着就把槽放开。
+    /// 依据：认领用的是 CAS(0 → gen)，槽一旦被占住而无人复位，`is_worker_alive` 就永远答「有」，
+    ///   `request_refresh` 与 `send_cmd` 的复活腿从此静默跳过 ⇒ 音乐面板与控制键哑到进程结束。
+    ///   建线程会失败是平台事实（低资源时 `io_error`），不是可以假设不发生的情形。
+    /// ✓ 判定面按位置切三段各自核次数（线程体段 = 1、`Ok` 臂 = 0、`Err` 臂 = 1），✗ 不得只数
+    ///   整段命中总数——总数 2 对「复位从 `Err` 臂挪进 `Ok` 臂」这一类换位置完全失明。
+    /// 位置：`WORKER_GEN` 的写入口径在 `spawn_worker` 头注（置位与复位只在本函数），本用例只兜
+    ///   「失败腿别被漏掉」这一条；线程体那条腿由 `dead_worker_releases_single_flight_and_rearms_channel`
+    ///   等行为用例兜（注入实测：摘掉它三条用例齐红）。
+    /// 可证伪：注释掉失败腿的 `compare_exchange(gen, 0, …)` ⇒ 红并点名失败腿；把它整条挪进成功臂
+    ///   （总数仍是 2）⇒ 红并点名成功臂；注释掉线程体那条 ⇒ 红并点名线程体段。
+    #[test]
+    fn both_spawn_legs_release_the_single_flight_flag() {
+        // ✓ 锚点串拆两段拼出：写成一条字面量会命中本用例这两行 ⇒ 切片落进测试模块（`#[test]` 守卫兜）。
+        const ANCHOR: &str = concat!("fn spawn_", "worker");
+        const ANCHOR_END: &str = concat!("fn music_worker_", "loop");
+        const RELEASE: &str = "compare_exchange(gen, 0";
+        let src = include_str!("taskbar_music.rs");
+        let at = src
+            .find(ANCHOR)
+            .expect("单飞认领函数已改名或挪走 ⇒ 复位腿判定面失效");
+        let end = src
+            .find(ANCHOR_END)
+            .expect("spawn_worker 之后的锚点已失效 ⇒ 判定面终点无从确定");
+        assert!(
+            end > at,
+            "spawn_worker 的两枚锚点已换序 ⇒ 判定面是空集，不得当成干净放行"
+        );
+        let stripped = crate::lan_control::events::strip_comments(&src[at..end]);
+        assert!(
+            !stripped.contains("#[test]"),
+            "复位腿的判定面里卷进了测试代码 ⇒ 锚点已落到测试模块之内"
+        );
+
+        let match_at = stripped
+            .find("match spawned {")
+            .expect("spawn_worker 里已没有 `match spawned {` ⇒ 三腿分辨的位置口径失效");
+        let err_at = stripped[match_at..]
+            .find("Err(")
+            .map(|rel| match_at + rel)
+            .expect("`match spawned` 之后没有 `Err(` 臂 ⇒ 失败腿已不存在");
+        let body_leg = &stripped[..match_at];
+        let ok_leg = &stripped[match_at..err_at];
+        let err_leg = &stripped[err_at..];
+        let in_body = body_leg.matches(RELEASE).count();
+        let in_ok = ok_leg.matches(RELEASE).count();
+        let in_err = err_leg.matches(RELEASE).count();
+        assert_eq!(
+            in_body, 1,
+            "线程体出口腿的代际复位不是恰好一处（实测 {in_body} 处）⇒ 复位口径已散，不得只钉「有就行」"
+        );
+        assert_eq!(
+            in_ok, 0,
+            "成功臂里出现了代际复位（实测 {in_ok} 处）：线程还活着槽就空了，下一次复活会起第二条 worker"
+        );
+        assert_eq!(
+            in_err, 1,
+            "建线程失败腿没有复位代际：单飞槽永久占住，音乐自愈与播放控制键哑到进程结束"
+        );
+        assert!(
+            err_leg.contains("false"),
+            "失败腿不再返回 false ⇒ 本用例的位置口径需同步更新"
+        );
     }
 }
 
