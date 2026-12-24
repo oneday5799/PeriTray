@@ -9,7 +9,10 @@
 
 /* ── 登录壳 ─────────────────────────────────────────── */
 .lan-login {
+  /* ✓ 判据：这两行是一对兜底而不是重复声明，口径见「手机框架高度」段。
+   * 位置：本类只出现在登录页（`login.html` 不经桌面窗口）⇒ 无需运行时限定。 */
   min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -245,6 +248,22 @@
   .lan-logout:hover:not(:active) {
     background: var(--control-bg);
   }
+}
+
+/* ── 手机框架高度 ───────────────────────────────────── */
+/* ✓ 判据：局域网运行时的框架高度必须以 `100dvh` 收尾，`100vh` 那行只留作旧内核兜底。
+ * ✗ 不得改回单行 `100vh`，也不得把这条写进 popup.css 去动桌面窗口。
+ * 依据：移动浏览器的 `100vh` 是**工具栏收起后**的大视口，比页面实际可见区高出顶栏 + 底栏那一截；
+ *   本页文档层被 base.css 钉成 `body{overflow:hidden}`（同源探针实测：把
+ *   `document.scrollingElement.scrollTop` 写成 400，读回仍是 0），唯一的滚动区是 popup.css 里
+ *   绝对定位的 `.tab-content` ⇒ 框架高于可见区时，高出那一截既看不见也滑不到；内容不足一屏时
+ *   连滚动区自己都不产生可滚量（412x915 探针实测内容 623 < 滚动区 817）。`dvh` 取当前动态视口，
+ *   框架不再高于可见区。
+ * 位置：`data-runtime="lan"` 由 `assets.rs::render_popup_html` 注入，磁盘副本无标记 ⇒ 桌面弹窗
+ *   恒取 popup.css 的定高；特异度 (0,2,0) 对 (0,1,0) 天然压过它，✗ 不用 `!important`。 */
+body[data-runtime="lan"] .popup-container {
+  height: 100vh;
+  height: 100dvh;
 }
 
 /* ── 窄屏菜单避让 ───────────────────────────────────── */
