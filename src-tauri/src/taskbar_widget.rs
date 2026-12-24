@@ -333,14 +333,15 @@ pub fn start_music(app: &tauri::AppHandle) {
 
 /// 音乐后台线程**是否需要启动**（纯函数，判据的唯一实现点）。
 ///
-/// ✗ **判据就是「音乐开关开没开」**：音乐开关关着 ⇒ 音乐**永不是候选**
-///   ⇒ 显示层根本不需要知道有没有会话 ⇒ 那条 SMTC 线程与全部 WinRT
-///   会话对象没有存在的理由。
-/// ✗ **不得加「∨ 记住的是音乐」**：那种组合下音乐同样永不是候选，
+/// ✓ **判据 = 「任务栏音乐开关开 ∨ 局域网控制开启」**：
+///   · 两者都关 ⇒ 音乐永不是任何面的候选 ⇒ 不白建 SMTC 线程与 WinRT 会话对象；
+///   · 局域网控制开 ⇒ 手机页底部音乐控制常驻显示，哪怕桌面任务栏音乐开关关着也必须有数据源。
+/// ✗ **不得加「∨ 记住的是音乐」**：两个开关都关时音乐永不是候选，
 ///   记住值不改变显示结果（判据依据见 `config::taskbar_panel_candidates`）。
+/// ⚠ 代价：只要开启局域网控制，那条 SMTC 线程与上限 1MB 的封面缓存即常驻进程。
 #[cfg(target_os = "windows")]
 fn music_worker_needed(c: &crate::config::Config) -> bool {
-    c.taskbar_music_enabled
+    c.taskbar_music_enabled || c.lan_control_enabled
 }
 
 /// 音乐后台线程**按需启动**（幂等：`taskbar_music::start` 自带 `WORKER_STARTED`）。
@@ -12734,47 +12735,63 @@ mod tests {
         use super::music_worker_needed;
         use crate::config::{Config, TaskbarPanel};
 
-        // ① 两个开关都关 ⇒ 不起（这才是「按需」省下的那一格）
+        // ① 两个任务栏组件开关与局域网控制都关 ⇒ 不起（这才是「按需」省下的那一格）
         let idle = Config {
             taskbar_widget_enabled: false,
             taskbar_music_enabled: false,
+            lan_control_enabled: false,
             taskbar_panel: TaskbarPanel::Devices,
             ..Default::default()
         };
         assert!(
             !music_worker_needed(&idle),
-            "两个组件都关 ⇒ 不该起 SMTC 线程"
+            "任务栏音乐与局域网控制都关 ⇒ 不该起 SMTC 线程"
         );
 
         // ② 音乐开关开 ⇒ 起（哪怕记住的是设备面板、哪怕此刻还没有会话：
         //   「有没有会话」正是这条线程要回答的问题）
         let on = Config {
             taskbar_music_enabled: true,
+            lan_control_enabled: false,
             taskbar_panel: TaskbarPanel::Devices,
             ..Default::default()
         };
         assert!(music_worker_needed(&on), "音乐开关开着 ⇒ 必须起");
 
-        // ③ ✗ **开关关 + 记住的是音乐** ⇒ **不起**（本判据的核心格：
-        //   那种组合下音乐永不是候选，白建线程与会话对象））
+        // ③ ✗ **开关都关 + 记住的是音乐** ⇒ **不起**（本判据的核心格：
+        //   那种组合下音乐永不是候选，白建线程与会话对象）
         let remembered_music = Config {
             taskbar_widget_enabled: true,
             taskbar_music_enabled: false,
+            lan_control_enabled: false,
             taskbar_panel: TaskbarPanel::Music,
             ..Default::default()
         };
         assert!(
             !music_worker_needed(&remembered_music),
-            "音乐开关已关 ⇒ 永不可能显示音乐 ⇒ 不该为它建线程与会话对象"
+            "任务栏音乐与局域网控制都关 ⇒ 永不可能显示音乐 ⇒ 不该为它建线程与会话对象"
         );
 
         // ④ 两个都开 ⇒ 起
         assert!(music_worker_needed(&Config {
             taskbar_widget_enabled: true,
             taskbar_music_enabled: true,
+            lan_control_enabled: false,
             taskbar_panel: TaskbarPanel::Music,
             ..Default::default()
         }));
+
+        // ⑤ 任务栏音乐开关关 + 局域网控制开 ⇒ 必须起（手机页底部音乐控制常驻）
+        assert!(
+            music_worker_needed(&Config {
+                taskbar_widget_enabled: false,
+                taskbar_music_enabled: false,
+                lan_control_enabled: true,
+                taskbar_panel: TaskbarPanel::Devices,
+                ..Default::default()
+            }),
+            "局域网控制开启 ⇒ 即使任务栏音乐开关关着也必须起 SMTC 线程"
+        );
     }
 
     /// ✓ **两个组件开关都关 ⇒ 整个组件不显示**（实测）。

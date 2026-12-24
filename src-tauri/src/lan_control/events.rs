@@ -1199,7 +1199,7 @@ mod tests {
             "前端 EXPECTED_PROTOCOL 未随 model::REMOTE_PROTOCOL_VERSION 同步"
         );
 
-        // 组 5（轻量）：局域网宿主节点（状态条）——HTML 与脚本唯一一处「HTML ↔ JS」接缝。
+        // 组 5（轻量）：局域网宿主节点（状态条 + 底部音乐控制条）——HTML 与脚本的「HTML ↔ JS」接缝。
         for id in ["lan-status-bar", "lan-status-text", "lan-reconnect"] {
             assert!(
                 POPUP_LAN_JS.contains(&format!("getElementById(\"{id}\")")),
@@ -1214,5 +1214,33 @@ mod tests {
             !POPUP_HTML.contains("lan-logout"),
             "顶部远程会话退出入口已撤下，popup.html 不得残留 lan-logout"
         );
+        for id in [
+            "lan-music-bar",
+            "lan-music-cover-img",
+            "lan-music-cover-placeholder",
+            "lan-music-title",
+            "lan-music-artist",
+            "lan-music-prev",
+            "lan-music-play",
+            "lan-music-next",
+        ] {
+            assert!(
+                crate::lan_control::assets::POPUP_MUSIC_JS
+                    .contains(&format!("getElementById(\"{id}\")")),
+                "LAN 音乐脚本不再按 {id} 取宿主节点（见 popup-music.js 宿主节点段）"
+            );
+            assert!(
+                POPUP_HTML.contains(&format!("id=\"{id}\"")),
+                "popup.html 的音乐宿主节点 id {id} 已改名：底部音乐条会静默失效"
+            );
+        }
+        // ✓ 判据：会话切换已改为底栏滑动手势，✗ 不得再长出切换按钮或序号节点
+        //   （窄屏 360–412 DIP 下三枚 44px 靶已占满操作区，加第四枚会挤成两行）。
+        for gone in ["lan-music-switch", "lan-music-counter"] {
+            assert!(
+                !POPUP_HTML.contains(&format!("id=\"{gone}\"")),
+                "popup.html 又出现了已撤下的音乐切换节点 {gone}"
+            );
+        }
     }
 }

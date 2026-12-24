@@ -392,7 +392,7 @@ window.clampMenuPosition = function (menu, x, y) {
 // ── 任务栏「已钉设备」名单（**设备页与音量页共用**）────────────────────
 //
 // ✓ 为什么放 `common.js` 而不是某个 tab 的脚本：两个 tab 的右键菜单都要读它，
-// 而 `popup-audio.js`（加载序 5/7）**先于** `popup-devices.js`（6/7）执行
+// 而 `popup-audio.js`（加载序 6/8）**先于** `popup-devices.js`（7/8）执行
 // ⇒ 放在 devices 里会让 audio 在定义时拿到 `undefined`。共用状态必须回到
 // 最先加载的公共层——这是加载序决定的，不是风格偏好。
 //

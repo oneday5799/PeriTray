@@ -3,8 +3,8 @@
 //! 依赖：无运行期依赖（内容在编译期由 `include_str!` 从 `src-tauri/dist` 取磁盘副本）
 //! 提供：`ASSETS` / `POPUP_PATH` / `LOGIN_PATH` / `POPUP_HTML` / `LOGIN_HTML` / `BASE_CSS` /
 //!       `POPUP_CSS` / `LAN_CSS` / `I18N_JS` / `LAN_TRANSPORT_JS` / `COMMON_JS` /
-//!       `POPUP_LAN_JS` / `POPUP_AUDIO_JS` / `POPUP_DEVICES_JS` / `POPUP_JS` / `LAN_LOGIN_JS` /
-//!       `render_popup_html` / `mime_of`
+//!       `POPUP_LAN_JS` / `POPUP_MUSIC_JS` / `POPUP_AUDIO_JS` / `POPUP_DEVICES_JS` /
+//!       `POPUP_JS` / `LAN_LOGIN_JS` / `render_popup_html` / `mime_of`
 //!
 //! ✓ 白名单即「编译期内嵌的文件清单」：新增 popup 或登录页的依赖必须同批登记，漏登记会在真机上
 //!   表现为该条引用 404、页面半瞎（`check.mjs` 只查磁盘与 HTML 引用一致，运行期那一档看不见）。
@@ -19,8 +19,8 @@
 ///   标记只在远端响应上由 `render_popup_html` 注入。
 pub const POPUP_HTML: &str = include_str!("../../dist/popup.html");
 
-/// 两支页面各自的样式与脚本引用清单：popup = `dist/popup.html:7-9` 与 `:76-82`（三条样式 +
-/// 七条脚本），登录壳 = `dist/login.html:7-8` 与 `:25-26`（两条样式 + 两支脚本）。
+/// 两支页面各自的样式与脚本引用清单：popup = `dist/popup.html` 的三条样式 + 八条脚本，
+/// 登录壳 = `dist/login.html` 的两条样式 + 两支脚本。
 /// ⚠ 行序按引用序排，纯为读表对齐：`ASSETS` 是按键查表的常量表，浏览器里的执行序只由 HTML
 ///   的标签序决定（popup 顶层代码隐式依赖 `common.js` 先执行，见 AGENTS「前端架构备忘」），
 ///   表序对运行期零影响。引用集与登记集的互相覆盖由两条测试对账：
@@ -32,6 +32,7 @@ pub const I18N_JS: &str = include_str!("../../dist/scripts/i18n.js");
 pub const LAN_TRANSPORT_JS: &str = include_str!("../../dist/scripts/lan-transport.js");
 pub const COMMON_JS: &str = include_str!("../../dist/scripts/common.js");
 pub const POPUP_LAN_JS: &str = include_str!("../../dist/scripts/popup-lan.js");
+pub const POPUP_MUSIC_JS: &str = include_str!("../../dist/scripts/popup-music.js");
 pub const POPUP_AUDIO_JS: &str = include_str!("../../dist/scripts/popup-audio.js");
 pub const POPUP_DEVICES_JS: &str = include_str!("../../dist/scripts/popup-devices.js");
 pub const POPUP_JS: &str = include_str!("../../dist/scripts/popup.js");
@@ -84,6 +85,11 @@ pub const ASSETS: &[(&str, &str, &str)] = &[
         "/scripts/popup-lan.js",
         "text/javascript; charset=utf-8",
         POPUP_LAN_JS,
+    ),
+    (
+        "/scripts/popup-music.js",
+        "text/javascript; charset=utf-8",
+        POPUP_MUSIC_JS,
     ),
     (
         "/scripts/popup-audio.js",

@@ -1,7 +1,7 @@
 /* lan-transport.js — popup 页的局域网传输层：引导认证、命令通道、事件流与断线自愈
- * 加载序 2/7（i18n.js 之后、common.js 之前——common 的传输分流要在这里取四个入口）
+ * 加载序 2/8（i18n.js 之后、common.js 之前——common 的传输分流要在这里取四个入口）
  * 提供：window.isLanRuntime() / lanReady() / lanInvoke() / lanOn() / lanLogout() /
- *       lanSetStateListener() / lanReconnect()
+ *       lanSetStateListener() / lanReconnect() / lanHasCapability()
  * 依赖：i18n.js 的 t() / applyI18n() / i18nUsePack()；重拉腿调 popup-audio.js 与
  *       popup-devices.js 的取数函数（只在定时器回调里调，脚本先后不影响取用）*/
 (() => {
@@ -38,6 +38,7 @@
 
   // ── 连接态 ──────────────────────────────────────────────
   let csrfToken = "";
+  let capabilities = null;
   let source = null;
   let generation = -1;
   let lastSeq = -1;
@@ -148,6 +149,7 @@
     // ⚠ `authenticated` 与 `csrf_token` 同时出现是后端契约（`bootstrap_payload` 按同一枚
     //   `Option` 填两项），缺席即未认证 ⇒ 这里只兜形状，不另立「已认证却无 CSRF」的第三态。
     csrfToken = typeof info.csrf_token === "string" ? info.csrf_token : "";
+    capabilities = Array.isArray(info.capabilities) ? new Set(info.capabilities) : null;
     openStream();
   }
 
@@ -450,6 +452,12 @@
     // ✓ 判据：登记时立刻回灌当前状态——popup-lan.js 挂监听可能晚于一次状态跃迁，
     //   不回灌就会把已经断线的页面显示成「一切正常」。
     fn(state);
+  };
+
+  // ✓ 判据：查 bootstrap 下发的命令白名单（尚未完成首轮 bootstrap 时返回 true，放行后续探查）。
+  // 位置：白名单唯一来源是后端 `dispatch::ALLOWED_COMMANDS`，前端只读此表，✗ 不另抄清单。
+  window.lanHasCapability = function (name) {
+    return !capabilities || capabilities.has(name);
   };
 
   // ✓ 判据：页面从后台回到可见时补一次重连/刷新；进入监听体第一判是运行时。

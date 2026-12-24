@@ -7,7 +7,7 @@
 //!       `TRAY_DEVICE_LIMIT` / `PINNED_TASKBAR_LIMIT`
 //! 提供：`RemoteCommand` / `Direction` / `parse_command` / `is_mutation` /
 //!       `ALLOWED_COMMANDS` / `Executor` / `execute`
-//! ⚠ `ALLOWED_COMMANDS` 的形态是定长数组 `[&str; 32]`（不是 `&[&str]`）：定长让「清单条目数」
+//! ⚠ `ALLOWED_COMMANDS` 的形态是定长数组 `[&str; 38]`（不是 `&[&str]`）：定长让「清单条目数」
 //!   在编译期可见，接 `contains` / 迭代器时按 `&ALLOWED_COMMANDS[..]` 取切片视图。
 //!
 //! ✗ 本文件不落业务逻辑，也不定义或转发第二份错误码表：码表与文案口径的唯一实现点
@@ -40,7 +40,7 @@ use crate::state::lock_unpoisoned;
 
 /// 读命令清单（13 条）的唯一口径。
 #[allow(dead_code)]
-const READ_COMMANDS: [&str; 13] = [
+const READ_COMMANDS: [&str; 15] = [
     "get_devices",
     "get_devices_fresh",
     "get_audio_devices",
@@ -54,11 +54,13 @@ const READ_COMMANDS: [&str; 13] = [
     "get_pinned_taskbar_list",
     "get_locale_pack",
     "get_config",
+    "get_music_state",
+    "get_music_cover",
 ];
 
-/// 写命令清单（19 条）的唯一口径；`check_bt_connection` 按规格归蓝牙族、按语义是
+/// 写命令清单（23 条）的唯一口径；`check_bt_connection` 按规格归蓝牙族、按语义是
 /// 只读核验，执行分类由 `is_mutation` 排除（见其依据）。
-const WRITE_COMMANDS: [&str; 19] = [
+const WRITE_COMMANDS: [&str; 23] = [
     "connect_bluetooth_device",
     "disconnect_bluetooth_device",
     "check_bt_connection",
@@ -78,13 +80,17 @@ const WRITE_COMMANDS: [&str; 19] = [
     "set_session_device",
     "set_default_device",
     "set_spatial_sound",
+    "music_previous",
+    "music_play_pause",
+    "music_next",
+    "music_switch_session",
 ];
 
-/// 远程可执行的全部命令名（读 ∪ 写 = 32 条）。
+/// 远程可执行的全部命令名（读 ∪ 写 = 38 条）。
 /// ✓ 与上面两表的并集必须逐项一致（测试 `whitelist_equals_read_plus_write_lists` 钉住），
 ///   ✗ 不得再抄第三份（手抄两份必然漂移）。
 /// 位置：bootstrap 的 `capabilities` 直接引这里，✗ 前端不得另存一份命令清单。
-pub const ALLOWED_COMMANDS: [&str; 32] = [
+pub const ALLOWED_COMMANDS: [&str; 38] = [
     "get_devices",
     "get_devices_fresh",
     "get_audio_devices",
@@ -98,6 +104,8 @@ pub const ALLOWED_COMMANDS: [&str; 32] = [
     "get_pinned_taskbar_list",
     "get_locale_pack",
     "get_config",
+    "get_music_state",
+    "get_music_cover",
     "connect_bluetooth_device",
     "disconnect_bluetooth_device",
     "check_bt_connection",
@@ -117,6 +125,10 @@ pub const ALLOWED_COMMANDS: [&str; 32] = [
     "set_session_device",
     "set_default_device",
     "set_spatial_sound",
+    "music_previous",
+    "music_play_pause",
+    "music_next",
+    "music_switch_session",
 ];
 
 /// `change_device_group.group` 的取值表：前端 `window.CATEGORIES` 各行的 `key`。
@@ -253,6 +265,17 @@ pub enum RemoteCommand {
         device_id: String,
         format_guid: Option<String>,
     },
+    GetMusicState,
+    GetMusicCover {
+        hash: u64,
+    },
+    MusicPrevious,
+    MusicPlayPause,
+    MusicNext,
+    /// 底栏左右滑动切换会话：`next` 为真向后、为假向前（单会话回环到自己）。
+    MusicSwitchSession {
+        next: bool,
+    },
 }
 
 // ── 参数承接与校验 ──────────────────────────────────────
@@ -264,6 +287,18 @@ pub enum RemoteCommand {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EmptyArgs {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct MusicCoverArgs {
+    hash: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct MusicSwitchArgs {
+    direction: String,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -741,8 +776,52 @@ pub fn parse_command(name: &str, args: &Value) -> Result<RemoteCommand, LanError
                 format_guid,
             })
         }
+        "get_music_state" => {
+            let _: EmptyArgs = args_typed(args)?;
+            Ok(RemoteCommand::GetMusicState)
+        }
+        "get_music_cover" => {
+            let a = args_typed::<MusicCoverArgs>(args)?;
+            Ok(RemoteCommand::GetMusicCover {
+                hash: parse_cover_hash(&a.hash)?,
+            })
+        }
+        "music_previous" => {
+            let _: EmptyArgs = args_typed(args)?;
+            Ok(RemoteCommand::MusicPrevious)
+        }
+        "music_play_pause" => {
+            let _: EmptyArgs = args_typed(args)?;
+            Ok(RemoteCommand::MusicPlayPause)
+        }
+        "music_next" => {
+            let _: EmptyArgs = args_typed(args)?;
+            Ok(RemoteCommand::MusicNext)
+        }
+        "music_switch_session" => {
+            let a = args_typed::<MusicSwitchArgs>(args)?;
+            Ok(RemoteCommand::MusicSwitchSession {
+                next: match a.direction.as_str() {
+                    "next" => true,
+                    "prev" => false,
+                    _ => return Err(bad_argument()),
+                },
+            })
+        }
         _ => Err(LanError::new("command-blocked")),
     }
+}
+
+/// 封面哈希必须为 16 位十六进制且非零（0 保留作「无封面」哨兵）。
+fn parse_cover_hash(raw: &str) -> Result<u64, LanError> {
+    if raw.len() != 16 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(bad_argument());
+    }
+    let v = u64::from_str_radix(raw, 16).map_err(|_| bad_argument())?;
+    if v == 0 {
+        return Err(bad_argument());
+    }
+    Ok(v)
 }
 
 // ── 执行器 ──────────────────────────────────────────────
@@ -866,6 +945,12 @@ fn cmd_name(cmd: &RemoteCommand) -> &'static str {
         RemoteCommand::SetSessionDevice { .. } => "set_session_device",
         RemoteCommand::SetDefaultDevice { .. } => "set_default_device",
         RemoteCommand::SetSpatialSound { .. } => "set_spatial_sound",
+        RemoteCommand::GetMusicState => "get_music_state",
+        RemoteCommand::GetMusicCover { .. } => "get_music_cover",
+        RemoteCommand::MusicPrevious => "music_previous",
+        RemoteCommand::MusicPlayPause => "music_play_pause",
+        RemoteCommand::MusicNext => "music_next",
+        RemoteCommand::MusicSwitchSession { .. } => "music_switch_session",
     }
 }
 
@@ -1353,6 +1438,27 @@ async fn run_live(app: &tauri::AppHandle, cmd: RemoteCommand) -> Result<Value, L
         } => ok(host::set_spatial_sound(device_id, format_guid)
             .await
             .map_err(backend_error)?),
+        // 纯内存不下放：读 SMTC 快照副本投影，零 COM / 磁盘调用。
+        GetMusicState => ok(host::get_music_state()),
+        // 编码在 commands 层经 `run_blocking` 下放，仅回与当前快照匹配的封面。
+        GetMusicCover { hash } => ok(host::get_music_cover(hash).await.map_err(backend_error)?),
+        // 纯入队 fire-and-forget：不阻塞 tokio 工作线程，worker 执行后自行刷新快照。
+        MusicPrevious => {
+            host::music_previous();
+            ok(())
+        }
+        MusicPlayPause => {
+            host::music_play_pause();
+            ok(())
+        }
+        MusicNext => {
+            host::music_next();
+            ok(())
+        }
+        MusicSwitchSession { next } => {
+            host::music_switch_session(next);
+            ok(())
+        }
     }
 }
 
@@ -1380,9 +1486,15 @@ mod tests {
             | "get_pinned_taskbar_list"
             | "get_locale_pack"
             | "get_config"
-            | "a2dp_disconnect" => {
+            | "a2dp_disconnect"
+            | "get_music_state"
+            | "music_previous"
+            | "music_play_pause"
+            | "music_next" => {
                 serde_json::json!({})
             }
+            "get_music_cover" => serde_json::json!({"hash": "0123456789abcdef"}),
+            "music_switch_session" => serde_json::json!({"direction": "next"}),
             "get_audio_sessions" => serde_json::json!({"deviceId": "d1"}),
             "get_session_device" => serde_json::json!({"pid": 7, "direction": "output"}),
             "get_sessions_device_names" => serde_json::json!({"pids": [7, 8]}),
@@ -1655,8 +1767,78 @@ mod tests {
     fn read_commands_stay_out_of_the_mutation_queue() {
         assert!(!is_mutation("check_bt_connection"));
         assert!(!is_mutation("get_devices"));
+        assert!(!is_mutation("get_music_state"));
+        assert!(!is_mutation("get_music_cover"));
         assert!(is_mutation("set_device_volume"));
         assert!(is_mutation("toggle_device_tray"));
+        assert!(is_mutation("music_play_pause"));
+        assert!(is_mutation("music_switch_session"));
+    }
+
+    #[test]
+    fn music_cover_hash_must_be_nonzero_16_hex_digits() {
+        for bad in [
+            "",
+            "0000000000000000",
+            "1234",
+            "0123456789abcdef0",
+            "0123456789abcdeg",
+            "0x0123456789abcd",
+        ] {
+            assert_eq!(
+                parse_command("get_music_cover", &serde_json::json!({"hash": bad}))
+                    .err()
+                    .map(|e| e.code),
+                Some("bad-argument".to_string()),
+                "非法封面哈希必须拒: {bad}"
+            );
+        }
+        assert!(matches!(
+            parse_command(
+                "get_music_cover",
+                &serde_json::json!({"hash": "fedcba9876543210"})
+            ),
+            Ok(RemoteCommand::GetMusicCover {
+                hash: 0xfedc_ba98_7654_3210
+            })
+        ));
+    }
+
+    /// 判据：滑动切换只认 `next` / `prev` 两档方向，其它值（含空串、大小写变体、非串、缺字段）
+    /// 一律 `bad-argument`——手势语义只有一处口径，✗ 不得让后端替前端兜「按不了算哪个方向」。
+    /// 可证伪：把 `"prev"` 分支删掉 ⇒ 向前那条转红；把兜底改成 `_ => true` ⇒ 非法值那批转红。
+    #[test]
+    fn music_switch_direction_accepts_only_next_and_prev() {
+        assert!(matches!(
+            parse_command(
+                "music_switch_session",
+                &serde_json::json!({"direction": "next"})
+            ),
+            Ok(RemoteCommand::MusicSwitchSession { next: true })
+        ));
+        assert!(matches!(
+            parse_command(
+                "music_switch_session",
+                &serde_json::json!({"direction": "prev"})
+            ),
+            Ok(RemoteCommand::MusicSwitchSession { next: false })
+        ));
+        for bad in [
+            serde_json::json!({"direction": ""}),
+            serde_json::json!({"direction": "NEXT"}),
+            serde_json::json!({"direction": "left"}),
+            serde_json::json!({"direction": 1}),
+            serde_json::json!({}),
+            serde_json::json!({"direction": "next", "step": 1}),
+        ] {
+            assert_eq!(
+                parse_command("music_switch_session", &bad)
+                    .err()
+                    .map(|e| e.code),
+                Some("bad-argument".to_string()),
+                "非法切换方向必须拒: {bad}"
+            );
+        }
     }
 
     /// 判据：白名单集合与「清单里每个名字都能解析」成对——手抄两份必然漂移。
@@ -1673,7 +1855,7 @@ mod tests {
         }
     }
 
-    /// 判据：`ALLOWED_COMMANDS` 必须恰为读写两表的并集（32 条、无重复）——
+    /// 判据：`ALLOWED_COMMANDS` 必须恰为读写两表的并集（38 条、无重复）——
     /// 三份手抄清单里任何一份漂移都在这里转红。
     /// 可证伪：往白名单挪进 `update_config` ⇒ 并集等值断言转红。
     #[test]

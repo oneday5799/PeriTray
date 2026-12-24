@@ -139,14 +139,15 @@
 }
 
 /* ── 断线只读态 ─────────────────────────────────────── */
-/* ✓ 判据：断线期间只让这两类按钮不可点。
+/* ✓ 判据：断线期间只让这三类按钮不可点。
  * ✗ 不得扩成整页 `pointer-events: none`——音量滑块在局域网下仍然可用。
  * 依据：`.connect-btn` 由 `popup-devices.js:353` 生成、`.mute-btn` 由 `popup-audio.js:819` 与
- *   `:1029` 生成，两支都不在 `popup.html` 里 ⇒ 定位只能用类名。
+ *   `:1029` 生成，`.lan-music-btn` 为底部音乐控制四枚按钮；定位一律用类名。
  * ✗ 不得改成 id 选择器。
  * 位置：`.lan-readonly` 整页类由 popup 侧的连接状态施加，本文件只管呈现。 */
 .lan-readonly .connect-btn,
-.lan-readonly .mute-btn {
+.lan-readonly .mute-btn,
+.lan-readonly .lan-music-btn {
   pointer-events: none;
   opacity: .55;
 }
@@ -200,6 +201,202 @@
  *   让两条规则互斥，不依赖书写顺序。 */
 @media (hover: none) {
   .lan-menu-btn:hover:not(:active) {
+    background: transparent;
+    color: var(--icon-color);
+  }
+}
+
+/* ── 底部常驻音乐控制 ───────────────────────────────── */
+/* ✓ 判据：整段必须限定在 `body[data-runtime="lan"]` 之下，且凡声明了 `display` 的节点
+ *   都必须配 `[hidden] { display: none; }`（author 级 display 会盖过 UA 的 [hidden]）。
+ * ✓ 判据：三枚操作按钮维持 44px 触控靶下限；底栏作为 `.popup-container` flex 列的末尾
+ *   兄弟节点自然让出高度，✗ 不得改成 `position: fixed` 加魔法 padding 压盖列表末项。
+ * ✓ 判据：会话切换不设按钮，靠底栏左右滑动手势（实现见 popup-music.js 的滑动手势段），
+ *   ✗ 不得为「看得见的入口」再补一枚控件——窄屏（360–412 DIP）三枚 44px 靶已占满操作区。
+ * 位置：宿主节点在 popup.html，行为在 popup-music.js，id 接缝由 events.rs 组 5 钉住。 */
+body[data-runtime="lan"] .lan-music-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--panel-border);
+  background: var(--page-bg);
+  color: var(--text-primary);
+  /* ✓ 判据：底栏取 `pan-y`——把水平方向让给页面做切换手势。
+   * 依据：Android Chrome 在屏幕下缘起的横向拖动可能被「横向滑动 = 前进/后退」导航手势吃掉，
+   *   `pan-y` 声明「这条只允许浏览器做纵向平移」，横向位移就归 touchstart/touchend 判读。
+   * ⚠ 不写 `none`：那会连浏览器对纵向手势的常规处理一并取消，收益为零、风险不明。 */
+  touch-action: pan-y;
+}
+
+body[data-runtime="lan"] .lan-music-bar[hidden],
+body[data-runtime="lan"] .lan-music-cover-img[hidden],
+body[data-runtime="lan"] .lan-music-cover-placeholder[hidden],
+body[data-runtime="lan"] .lan-music-artist[hidden] {
+  display: none;
+}
+
+body[data-runtime="lan"] .lan-music-cover {
+  flex: 0 0 40px;
+  width: 40px;
+  height: 40px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--control-bg);
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+body[data-runtime="lan"] .lan-music-cover-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+body[data-runtime="lan"] .lan-music-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+body[data-runtime="lan"] .lan-music-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+body[data-runtime="lan"] .lan-music-bar--empty .lan-music-title {
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+body[data-runtime="lan"] .lan-music-artist {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+body[data-runtime="lan"] .lan-music-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+body[data-runtime="lan"] .lan-music-btn {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  min-width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--icon-color);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-family: inherit;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body[data-runtime="lan"] .lan-music-btn:hover {
+  background: var(--hover-overlay);
+  color: var(--icon-hover-color);
+}
+
+body[data-runtime="lan"] .lan-music-btn:active {
+  background: var(--active-overlay);
+  color: var(--pressed-text);
+}
+
+body[data-runtime="lan"] .lan-music-btn .icon-pause {
+  display: none;
+}
+
+body[data-runtime="lan"] .lan-music-btn.is-playing .icon-play {
+  display: none;
+}
+
+body[data-runtime="lan"] .lan-music-btn.is-playing .icon-pause {
+  display: block;
+}
+
+/* ✓ 判据：滑动反馈一律走「挂类名 → animationend 摘类」，方向由类名本身给出，
+ *   ✗ 不得用内联 style 写 transform 或自定义属性——远程页 CSP 是 `style-src 'self'`，
+ *   内联样式属性会被整条拦掉（同 popup.css 里「隐藏态必须由样式表给出」那条判据）。
+ * 依据：进场 150ms 与 popup.css 的导航过渡同档；回弹 220ms 刻意更长——「弹回来了」要看得清，
+ *   太快与「按了没反应」同形，而这条动画存在的全部理由就是区分「没得切」与「没响应」。 */
+@keyframes LanMusicSwapFromRight {
+  from { opacity: 0; transform: translateX(14px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes LanMusicSwapFromLeft {
+  from { opacity: 0; transform: translateX(-14px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes LanMusicNudgeLeft {
+  0% { transform: none; }
+  35% { transform: translateX(-12px); }
+  100% { transform: none; }
+}
+
+@keyframes LanMusicNudgeRight {
+  0% { transform: none; }
+  35% { transform: translateX(12px); }
+  100% { transform: none; }
+}
+
+body[data-runtime="lan"] .lan-music-meta.lan-swap--from-right,
+body[data-runtime="lan"] .lan-music-cover.lan-swap--from-right {
+  animation: LanMusicSwapFromRight 150ms var(--ease-decel) both;
+}
+
+body[data-runtime="lan"] .lan-music-meta.lan-swap--from-left,
+body[data-runtime="lan"] .lan-music-cover.lan-swap--from-left {
+  animation: LanMusicSwapFromLeft 150ms var(--ease-decel) both;
+}
+
+body[data-runtime="lan"] .lan-music-bar.lan-nudge--left {
+  animation: LanMusicNudgeLeft 220ms var(--ease-standard) both;
+}
+
+body[data-runtime="lan"] .lan-music-bar.lan-nudge--right {
+  animation: LanMusicNudgeRight 220ms var(--ease-standard) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body[data-runtime="lan"] .lan-music-meta.lan-swap--from-right,
+  body[data-runtime="lan"] .lan-music-meta.lan-swap--from-left,
+  body[data-runtime="lan"] .lan-music-cover.lan-swap--from-right,
+  body[data-runtime="lan"] .lan-music-cover.lan-swap--from-left {
+    animation-duration: 1ms;
+  }
+
+  body[data-runtime="lan"] .lan-music-bar.lan-nudge--left,
+  body[data-runtime="lan"] .lan-music-bar.lan-nudge--right {
+    animation: none;
+  }
+}
+
+@media (hover: none) {
+  body[data-runtime="lan"] .lan-music-btn:hover:not(:active) {
     background: transparent;
     color: var(--icon-color);
   }

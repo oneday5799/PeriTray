@@ -1,5 +1,5 @@
 /* popup-lan.js — popup 页的局域网连接状态条与断线只读态：把传输层的连接状态落成界面
- * 加载序 4/7（common.js → 本文件 → popup-audio.js → popup-devices.js → popup.js）
+ * 加载序 4/8（common.js → 本文件 → popup-music.js → popup-audio.js → popup-devices.js → popup.js）
  * 提供：window.appendLanMenuButton(card, openFn)（卡片右侧菜单按钮的唯一挂载点）
  *       window.showLanHostOnlyToast()（主机专属入口提示的唯一包装点）
  * 依赖：lan-transport.js 的 window.isLanRuntime / lanSetStateListener / lanReconnect，

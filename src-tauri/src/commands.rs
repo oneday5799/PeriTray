@@ -1503,6 +1503,116 @@ pub fn check_material_support(material: String) -> Result<bool, String> {
     Ok(crate::window_material::check_material_support(&material))
 }
 
+// ── 远程音乐控制 ──────────────────────────────────────────
+
+/// 局域网手机端底部音乐条的最小投影快照。
+/// ✓ 只外发展示与判定所需的六键，✗ 不外发 `MusicSnapshot` 原结构（内含 `session_pid`、AUMID
+///   与裸 u64），也不外发 `session_index`——界面既不显示序号，回弹判定也只关心「有没有得切」。
+/// 依据：JS `Number` 只有 53 位精度，64 位 FNV-1a 哈希必须编码为 16 位小写十六进制串（无封面为空串），
+///   否则前端回传 `get_music_cover` 时低位丢失、永远匹配不到缓存。
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+pub struct RemoteMusicState {
+    pub available: bool,
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+    pub session_count: usize,
+    pub cover_hash: String,
+}
+
+impl RemoteMusicState {
+    fn empty() -> Self {
+        Self {
+            available: false,
+            title: String::new(),
+            artist: String::new(),
+            playing: false,
+            session_count: 0,
+            cover_hash: String::new(),
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn project_remote_music_state(snap: &crate::taskbar_music::MusicSnapshot) -> RemoteMusicState {
+    let Some(cur) = snap.current_session() else {
+        return RemoteMusicState::empty();
+    };
+    let cover_hash = if snap.cover_hash == 0 {
+        String::new()
+    } else {
+        format!("{:016x}", snap.cover_hash)
+    };
+    RemoteMusicState {
+        available: true,
+        title: cur.title.clone(),
+        artist: cur.artist.clone(),
+        playing: cur.playing,
+        session_count: snap.sessions.len(),
+        cover_hash,
+    }
+}
+
+/// 读当前媒体会话投影（纯内存读缓存快照，零 COM 阻塞）。
+pub fn get_music_state() -> RemoteMusicState {
+    #[cfg(target_os = "windows")]
+    {
+        let snap = crate::taskbar_music::snapshot();
+        project_remote_music_state(&snap)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        RemoteMusicState::empty()
+    }
+}
+
+/// 取当前播放曲目的 JPEG base64 封面；仅当 `hash` 仍等于快照当前封面键时才出图。
+/// ✓ 判据：只回「当前快照正在显示的封面」，✗ 不得按任意 `hash` 从 LRU 缓存出图
+///   （防枚举历史封面或跨会话串图）。
+/// ✓ 判据：JPEG 编码经 `run_blocking` 在锁外完成，不阻塞 tokio 工作线程也不持缓存锁。
+pub async fn get_music_cover(hash: u64) -> Result<Option<String>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let current_hash = crate::taskbar_music::snapshot().cover_hash;
+        if hash == 0 || current_hash != hash {
+            return Ok(None);
+        }
+        let Some(cover) = crate::taskbar_music::cover(hash) else {
+            return Ok(None);
+        };
+        let encoded =
+            run_blocking(move || crate::taskbar_music::encode_cover_jpeg_base64(&cover)).await?;
+        Ok(encoded)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = hash;
+        Ok(None)
+    }
+}
+
+/// 远程媒体控制（全部 fire-and-forget 入队，零阻塞；worker 执行后自动刷新快照）。
+pub fn music_previous() {
+    #[cfg(target_os = "windows")]
+    crate::taskbar_music::cmd_previous();
+}
+
+pub fn music_play_pause() {
+    #[cfg(target_os = "windows")]
+    crate::taskbar_music::cmd_play_pause();
+}
+
+pub fn music_next() {
+    #[cfg(target_os = "windows")]
+    crate::taskbar_music::cmd_next();
+}
+
+/// 滑动切换媒体会话（`next = true` 往后、`false` 往前；单会话回环到自己）。
+pub fn music_switch_session(next: bool) {
+    #[cfg(target_os = "windows")]
+    crate::taskbar_music::cycle_session(next);
+}
+
 // ── 局域网控制（本机管理面）─────────────────────────────
 
 use crate::lan_control::auth;

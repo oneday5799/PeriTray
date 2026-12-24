@@ -108,7 +108,7 @@ impl AppSink {
     ///   LAN 模块的唯一写入点。
     fn commit_intent(&self, opts: &LanControlOptions) {
         match self {
-            AppSink::Live(_) => {
+            AppSink::Live(app) => {
                 config::with_config_mut(|c| {
                     c.lan_control_enabled = opts.enabled;
                     c.lan_control_port = opts.port;
@@ -116,6 +116,14 @@ impl AppSink {
                 });
                 let snapshot = config::with_config(|c| c.clone());
                 self.emit(CONFIG_EVENT, &snapshot);
+                // ✓ 运行中现开局域网控制时，在写锁释放之后拉起音乐后台线程（幂等，不碰任务栏 UI）。
+                // 依据：开机时若任务栏音乐与局域网控制都关着，`main.rs` 不会启动 SMTC 线程，
+                //   后续在设置页现开局域网控制也不会经过 `apply_from_config` ⇒ 漏拉起等于手机页
+                //   底部音乐条永久显示空态。✗ 不得挪进 `with_config_mut` 闭包内（内部再读配置锁即自死锁）。
+                #[cfg(target_os = "windows")]
+                if opts.enabled {
+                    crate::taskbar_widget::ensure_music_worker(app);
+                }
             }
             #[cfg(test)]
             AppSink::Recording { events, .. } => {

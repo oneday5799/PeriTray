@@ -316,6 +316,78 @@ pub fn app() -> Option<tauri::AppHandle> {
     APP.get().cloned()
 }
 
+/// 计算循环切换后的会话下标（`next = true` 往后、`false` 往前）。
+/// ✓ 只有**零会话**才没有可切目标（返回 `None`）；单会话回环到自己 ——
+///   手机页底栏是左右滑动手势，✗ 不得因「只有一个会话」把手势判成无效操作。
+fn advance_session_index(current: usize, len: usize, next: bool) -> Option<usize> {
+    if len == 0 {
+        None
+    } else if next {
+        Some((current + 1) % len)
+    } else {
+        Some((current + len - 1) % len)
+    }
+}
+
+/// 在锁内原子循环切换到相邻媒体会话（供远程控制滑动切换使用，
+/// 避免前端传旧下标撞竞态）。
+/// ✓ 清空 `cover_hash` 与 `select_session` 同一口径：切换后立刻清旧封面，避免画面闪现旧图。
+pub fn cycle_session(next: bool) {
+    let changed = {
+        let mut s = lock_unpoisoned(&SNAPSHOT);
+        match advance_session_index(s.current, s.sessions.len(), next) {
+            Some(target) => {
+                s.current = target;
+                s.pinned_session_id = Some(s.sessions[target].id.clone());
+                s.cover_hash = 0;
+                s.cover_size = 0;
+                true
+            }
+            None => false,
+        }
+    };
+    if changed {
+        request_refresh();
+    }
+}
+
+/// 把缓存里的预乘 alpha RGBA8 封面合成到中性深灰底上并编为 JPEG q80 base64 串。
+/// ✓ 判据：必须在锁外调用（只读 `&CoverImage` 副本），编码不碰 `COVER_CACHE` 锁。
+/// ✗ 不得直接丢掉 alpha 通道喂 JPEG——预乘图里半透明像素 RGB 已按 alpha 缩暗，直接丢 alpha
+///   会产生黑边；按 Porter-Duff source-over 合成中性底（`c_pre + bg * (255 - a) / 255`）后
+///   全不透明像素零失真、透明区自然落底色。
+pub fn encode_cover_jpeg_base64(cover: &CoverImage) -> Option<String> {
+    let px = cover.px;
+    let expected = (px as usize).checked_mul(px as usize)?.checked_mul(4)?;
+    if px == 0 || cover.data.len() != expected {
+        return None;
+    }
+    const BG: u32 = 32;
+    let mut rgb = Vec::with_capacity((px as usize) * (px as usize) * 3);
+    let (pixels, _) = cover.data.as_chunks::<4>();
+    for chunk in pixels {
+        let a = chunk[3] as u32;
+        if a == 255 {
+            rgb.push(chunk[0]);
+            rgb.push(chunk[1]);
+            rgb.push(chunk[2]);
+        } else {
+            let inv = 255 - a;
+            let bg_term = (BG * inv) / 255;
+            rgb.push((chunk[0] as u32 + bg_term).min(255) as u8);
+            rgb.push((chunk[1] as u32 + bg_term).min(255) as u8);
+            rgb.push((chunk[2] as u32 + bg_term).min(255) as u8);
+        }
+    }
+    let mut buf = Vec::with_capacity(12 * 1024);
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 80);
+    encoder
+        .encode(&rgb, px, px, image::ExtendedColorType::Rgb8)
+        .ok()?;
+    use base64::Engine;
+    Some(base64::engine::general_purpose::STANDARD.encode(buf))
+}
+
 /// 切到第 `idx` 个会话（用户点「切换」时调用；只改内存选中态，**不改配置**）。
 pub fn select_session(idx: usize) {
     let mut s = lock_unpoisoned(&SNAPSHOT);
@@ -1095,6 +1167,63 @@ mod tests {
             "红色占 {:.1}% ⇒ 仍在做**中心裁剪**（不是整张图）",
             red as f64 * 100.0 / total as f64
         );
+    }
+
+    /// 判据：滑动切换在**单会话**上也要回环成立（手势不得因「只有一个会话」变成死操作）；
+    /// 只有零会话才无可切目标；前后两向都按 `len` 取模闭合。
+    /// 可证伪：把 `len == 0` 改回 `len <= 1` ⇒ 单会话那两行转红。
+    #[test]
+    fn advance_session_index_wraps_both_ways_and_keeps_singleton() {
+        assert_eq!(super::advance_session_index(0, 0, true), None);
+        assert_eq!(super::advance_session_index(0, 0, false), None);
+        // 单会话：两向都回环到自己
+        assert_eq!(super::advance_session_index(0, 1, true), Some(0));
+        assert_eq!(super::advance_session_index(0, 1, false), Some(0));
+        // 双会话：前后两向互逆
+        assert_eq!(super::advance_session_index(0, 2, true), Some(1));
+        assert_eq!(super::advance_session_index(0, 2, false), Some(1));
+        assert_eq!(super::advance_session_index(1, 2, true), Some(0));
+        // 三会话：跨过首尾
+        assert_eq!(super::advance_session_index(2, 3, true), Some(0));
+        assert_eq!(super::advance_session_index(0, 3, false), Some(2));
+    }
+
+    #[test]
+    fn encode_cover_jpeg_base64_composites_premultiplied_rgba() {
+        use base64::Engine;
+        // 合法缓冲：2×2，全不透明红 + 全透明（应当落中性底而非纯黑）
+        let cover = CoverImage {
+            px: 2,
+            data: vec![
+                200, 40, 40, 255, // 全不透明红
+                0, 0, 0, 0, // 全透明（预乘必为 0）
+                0, 0, 0, 0, 200, 40, 40, 255,
+            ],
+        };
+        let b64 = super::encode_cover_jpeg_base64(&cover).expect("合法封面必须编出 base64");
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(&b64)
+            .expect("输出必须是合法标准 base64");
+        assert!(raw.starts_with(&[0xFF, 0xD8]), "编码结果必须是 JPEG 头");
+        let decoded = image::load_from_memory(&raw)
+            .expect("JPEG 必须可反解")
+            .to_rgb8();
+        let bg_px = decoded.get_pixel(1, 0).0;
+        assert!(
+            bg_px[0] > 10 && bg_px[1] > 10 && bg_px[2] > 10,
+            "全透明像素必须合成中性底而非发黑: {bg_px:?}"
+        );
+        // 异常缓冲长度与 0 边长必须拒绝
+        assert!(super::encode_cover_jpeg_base64(&CoverImage {
+            px: 0,
+            data: vec![]
+        })
+        .is_none());
+        assert!(super::encode_cover_jpeg_base64(&CoverImage {
+            px: 2,
+            data: vec![0; 12]
+        })
+        .is_none());
     }
 }
 

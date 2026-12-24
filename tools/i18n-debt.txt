@@ -11,6 +11,7 @@ src-tauri/dist/scripts/lan-transport.js	0
 src-tauri/dist/scripts/popup-audio.js	0
 src-tauri/dist/scripts/popup-devices.js	2
 src-tauri/dist/scripts/popup-lan.js	0
+src-tauri/dist/scripts/popup-music.js	0
 src-tauri/dist/scripts/popup.js	0
 src-tauri/dist/scripts/settings-about.js	0
 src-tauri/dist/scripts/settings-audio.js	0
