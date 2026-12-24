@@ -438,9 +438,8 @@ src-tauri/src/lan_control/events.rs	fn publish	✗	3
 src-tauri/src/lan_control/events.rs	fn publish_config_filtered	✓	1
 src-tauri/src/lan_control/events.rs	fn publish_config_filtered	✗	4
 src-tauri/src/lan_control/events.rs	fn published_config_is_filtered_by_the_allowlist	✗	1
-src-tauri/src/lan_control/events.rs	fn replaced_teardown_happens_after_the_table_lock_is_released	✓	1
-src-tauri/src/lan_control/events.rs	fn replaced_teardown_happens_after_the_table_lock_is_released	✗	2
-src-tauri/src/lan_control/events.rs	fn shutdown	✗	2
+src-tauri/src/lan_control/events.rs	fn row_teardown_happens_after_the_table_lock_is_released	✗	1
+src-tauri/src/lan_control/events.rs	fn shutdown	✗	3
 src-tauri/src/lan_control/events.rs	fn stream_ends_when_session_expires	✗	1
 src-tauri/src/lan_control/events.rs	fn strip_comments	✓	1
 src-tauri/src/lan_control/events.rs	fn strip_comments	✗	4
@@ -449,6 +448,8 @@ src-tauri/src/lan_control/events.rs	fn subscribe	✗	3
 src-tauri/src/lan_control/events.rs	fn subscribe_rejects_are_typed	✗	1
 src-tauri/src/lan_control/events.rs	fn subscriber_count	✗	1
 src-tauri/src/lan_control/events.rs	fn take_resync_flag	✗	1
+src-tauri/src/lan_control/events.rs	fn text_fn_body	✓	1
+src-tauri/src/lan_control/events.rs	fn text_fn_body	✗	3
 src-tauri/src/lan_control/events.rs	fn total_cap_rejects_new_subscription	✗	1
 src-tauri/src/lan_control/events.rs	fn transport_layer_matches_the_backend_protocol_shape	✓	2
 src-tauri/src/lan_control/events.rs	fn transport_layer_matches_the_backend_protocol_shape	✗	4
@@ -1548,4 +1549,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2930
+# FLOOR	✗+✓ 总数下界	2933

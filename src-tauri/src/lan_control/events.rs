@@ -309,7 +309,9 @@ impl EventBus {
     /// ✗ 不得顺手清别人的（§7 的退出语义是「撤销本会话」）。
     /// 位置：会话存在性的判定仍在认证层，本函数只关流，不撤销会话。
     pub fn close_session(&self, session_token: &str) {
-        if let Some(sub) = lock_unpoisoned(&self.shared.table).remove(session_token) {
+        // 位置：守卫是本语句的临时量，取出即出临界区；落点的判据只在 `close_all_sessions`。
+        let sub = lock_unpoisoned(&self.shared.table).remove(session_token);
+        if let Some(sub) = sub {
             sub.slot.closed.store(true, Ordering::Release);
         }
     }
@@ -331,8 +333,10 @@ impl EventBus {
     /// 依据：`closed` 只落在各行自己的 `Slot` 上，与 `subscribe` 顶掉旧行、`close_session`
     ///   摘单行是同一枚收尾原语（旧流下一轮 poll 见 `Ready(None)`，✗ 不靠「队列空了」隐式收尾）。
     /// 位置：本方法是「换码但服务照跑」这一档的整排摘行原语，生产侧唯一入口是
-    ///   `Supervisor::set_access_code` 的成功腿，`shutdown` 置位后也复用本方法——
-    ///   摘行的循环**只在这一处**（发送端在锁区之外析构的判据随之只写在这里）。
+    ///   `Supervisor::set_access_code` 的成功腿，`shutdown` 置位后也复用本方法——摘行的循环
+    ///   **只在这一处**，「发送端在锁区之外析构」这条判据也只写在这里：`subscribe` 顶替、
+    ///   `close_session` 撤单行、`detach` 流析构三条腿共用它，✗ 不得在任一腿里复述；
+    ///   三具函数体的先后形态由 `row_teardown_happens_after_the_table_lock_is_released` 钉住。
     pub fn close_all_sessions(&self) {
         let drained: HashMap<String, Subscription> = {
             let mut table = lock_unpoisoned(&self.shared.table);
@@ -356,13 +360,20 @@ impl EventBus {
     ///   接上的新连接踢掉（表现为「刷新一次页面后事件再也不来」）。
     /// 位置：与 `server` 的在途航班清槽同一手法（指针比对，✗ 不按 token 盲删）。
     fn detach(&self, session_token: &str, slot: &Arc<Slot>) {
-        let mut table = lock_unpoisoned(&self.shared.table);
-        if table
-            .get(session_token)
-            .is_some_and(|cur| Arc::ptr_eq(&cur.slot, slot))
-        {
-            table.remove(session_token);
-        }
+        let mine = {
+            let mut table = lock_unpoisoned(&self.shared.table);
+            if table
+                .get(session_token)
+                .is_some_and(|cur| Arc::ptr_eq(&cur.slot, slot))
+            {
+                table.remove(session_token)
+            } else {
+                None
+            }
+        };
+        // 位置：命中判定与摘行收在同一内层块，守卫随块末出临界区；落点的判据只在
+        //   `close_all_sessions`。
+        drop(mine);
     }
 }
 
@@ -767,38 +778,93 @@ mod tests {
         let _ = a2;
     }
 
-    /// 判据：顶替腿的收尾整段必须在订阅表锁区**之外**——`subscribe` 体内 `drop(table)` 先于
-    ///   任何 `replaced` 的落动作（置 `closed` 与其后 `Sender` 随块析构）。
+    /// 判据：从 `include_str!` 的源码文本里抠出一具函数体——按签名定位，收口取首个 4 空格缩进的
+    ///   `}`；抠不到必须点名是哪一具函数。
+    /// 依据：`impl` 块内的语句都收在 8 空格以上，4 空格 `}` 只可能是本函数的收口。
+    /// 位置：文本断言的取体口径只在这一处，✗ 不得在每条断言里各写一遍定位与切片。
+    fn text_fn_body<'s>(src: &'s str, signature: &str, func: &str) -> &'s str {
+        let start = src
+            .find(signature)
+            .unwrap_or_else(|| panic!("{func} 的定义必须存在"));
+        let end = src[start..]
+            .find("\n    }")
+            .unwrap_or_else(|| panic!("{func} 的函数体必须闭合"));
+        &src[start..start + end]
+    }
+
+    /// 判据：从订阅表摘下来的那一行（连同它的 `Sender`）必须在表锁守卫出临界区**之后**才落——
+    ///   三条腿逐具体检：`subscribe` 顶替、`close_session` 撤单行、`detach` 流析构，
+    ///   ✗ 不得只钉其中一腿（口径是三条共用的，只盖一条等于其余两条脱保）。
     /// 依据：`Sender::drop` 要摸通道自己的内部锁，把它收进表锁里只是白加一段持锁时长；该嵌套
-    ///   本身登记在 `state.rs` 白名单第 4 条，取向与 `close_all_sessions` 同一条口径。
+    ///   本身登记在 `state.rs` 白名单第 4 条，取向与 `close_all_sessions`（判据唯一落点）同一条边。
+    /// ✓ 每条腿的偏移都按**语句形态**取（带缩进或带分号的整句）。
+    /// ✗ 不得按裸符号首次命中——函数体的注释里就写着 `drop(table)`，按符号名匹配会命中注释、
+    ///   把先后关系判反。
     /// 位置：文本断言而非运行期断言——锁序没有可观察面，等价重构只能钉写法（同 `dispatch.rs`
     ///   的 `backend_error_detail_passes_the_clip` 一档）；取源与同文件其余文本断言同一手法
     ///   （编译期 `include_str!`），✗ 不得改回运行期读盘——同一份源码两种取法，改提取口径时
     ///   必然只改一半。
-    /// 可证伪：把收尾整块挪回 `drop(table)` 之前（旧码形态）⇒ 要么「先把旧行取出表」那条
-    ///   `expect` 红，要么 `released < closed` 红。
+    /// 可证伪：把任一腿退回「守卫在手时析构」的形态（`if let Some(..) = lock…remove(..)` 头位、
+    ///   或 `drop(mine)` 收回块内）⇒ 该腿的 `expect` 或先后 `assert` 红，且消息点名是哪一具函数。
     #[test]
-    fn replaced_teardown_happens_after_the_table_lock_is_released() {
+    fn row_teardown_happens_after_the_table_lock_is_released() {
         let src = include_str!("events.rs");
-        let start = src
-            .find("pub fn subscribe(&self, session_token: &str)")
-            .expect("subscribe 定义必须存在");
-        // 体内所有嵌套块都收在 8 空格以上，首个 4 空格缩进的 `}` 就是本函数的收口。
-        let body = &src[start..start + src[start..].find("\n    }").expect("函数体必须闭合")];
+
+        // 腿 1：顶替——显式 `drop(table);` 必须先于旧行的落动作。
+        let body = text_fn_body(
+            src,
+            "pub fn subscribe(&self, session_token: &str)",
+            "subscribe",
+        );
         let handed = body
             .find("let replaced = table.insert(")
-            .expect("顶替腿必须先把旧行取出表");
-        // ✓ 三条都按**语句形态**匹配（带缩进与分号），✗ 不得匹配裸符号名——本函数的注释里
-        //   就写着 `drop(table)`，按符号名匹配会命中注释、把先后关系判错。
+            .expect("subscribe 顶替腿必须先把旧行取出表");
         let released = body
             .find("        drop(table);")
-            .expect("表锁必须有显式释放点");
+            .expect("subscribe 的表锁必须有显式释放点");
         let closed = body
             .find("            replaced.slot.closed.store")
-            .expect("顶替腿必须置旧行的 closed");
+            .expect("subscribe 顶替腿必须置旧行的 closed");
         assert!(
             handed < released && released < closed,
-            "旧行只能在锁区之外落：取出 → drop(table) → 置 closed"
+            "subscribe：旧行只能在锁区之外落——取出 → drop(table) → 置 closed"
+        );
+
+        // 腿 2：撤单行——守卫只能是那条 `let` 语句的临时量，故以语句末分号为释放点。
+        let body = text_fn_body(
+            src,
+            "pub fn close_session(&self, session_token: &str)",
+            "close_session",
+        );
+        let released = body
+            .find("lock_unpoisoned(&self.shared.table).remove(session_token);")
+            .expect("close_session 的摘行必须是语句级临时量，✗ 不得写进 if let 头位");
+        let closed = body
+            .find("sub.slot.closed.store")
+            .expect("close_session 必须置被摘行的 closed");
+        assert!(
+            released < closed,
+            "close_session：置 closed 必须晚于守卫所在语句的语句末"
+        );
+
+        // 腿 3：流析构——守卫绑在内层块里，摘下来的行在块末之外落。
+        let body = text_fn_body(
+            src,
+            "fn detach(&self, session_token: &str, slot: &Arc<Slot>)",
+            "detach",
+        );
+        let acquired = body
+            .find("let mut table = lock_unpoisoned(")
+            .expect("detach 的守卫必须绑在内层块里");
+        let released = body
+            .find("        };")
+            .expect("detach 的内层块必须收口，守卫随块末出临界区");
+        let dropped = body
+            .find("drop(mine);")
+            .expect("detach 必须在块外落那一行，✗ 不得让摘下来的行随守卫析构");
+        assert!(
+            acquired < released && released < dropped,
+            "detach：摘下来的行只能在守卫出块之后析构"
         );
     }
 
