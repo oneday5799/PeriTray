@@ -27,6 +27,9 @@
 //! ✗ 闭包持有 `Session` 强引用 ⇒ 不 drop 就等于**会话永不释放**（泄漏）。
 //!   这一层第三方库会替调用方做，直连 WinRT 时**得自己做**。
 //!
+//! manager 层那两枚事件（`SessionsChanged` / `CurrentSessionChanged`）由 `ManagerSubscription`
+//! 记账，随 worker 线程退出析构退订——同一件事的另一半：不退订 = 回调比线程活得久。
+//!
 //! ## SMTC API 的几个坑（全部由探针实测确认，勿凭直觉改）
 //!
 //! 1. 方法名是 **PascalCase**（`RequestAsync` / `GetSessions` / `TryPlayAsync`），
@@ -496,7 +499,11 @@ fn music_worker_loop(rx: Receiver<Cmd>) {
     //   要等下一次媒体属性变化才反应过来，慢一拍）：
     //   · `SessionsChanged`      → 有会话出现/消失（决定「音乐面板可不可用」）
     //   · `CurrentSessionChanged`→ 播放焦点转移（决定「当前是哪个会话」）
-    subscribe_manager(&mgr);
+    // ✓ 交回的退订守卫必须**具名绑定**：写成 `let _ = subscribe_manager(&mgr)` 会让它在本行
+    //   当场析构 ⇒ 退订早于任何事件，订了等于没订。
+    //   依据：显式标注类型让「订阅腿不再交回令牌」在编译期就红——退订随线程退出发生，
+    //   没有运行期可观察面，只能靠结构约束（AGENTS「RAII 守卫靠结构约束而非纪律」）。
+    let manager_events: ManagerSubscription = subscribe_manager(&mgr);
 
     // 会话集合变化 ⇒ 需要重新订阅
     let mut watched: Vec<(String, Subscription)> = Vec::new();
@@ -562,6 +569,11 @@ fn music_worker_loop(rx: Receiver<Cmd>) {
         refresh_snapshot(&mgr);
         refresh_session_volume();
     }
+    // ✓ 退出顺序：先断 manager 事件源，再清快照。
+    //   依据：守卫还挂着时一次 SMTC 事件就能 `request_refresh()` → `send_cmd` 复活线程，
+    //   「清空」与「回填」打架；`ManagerSubscription` 的 `Drop` 仍是兜底，漏写本行只是
+    //   顺序退化，不会漏退订。
+    drop(manager_events);
     // 线程退出前把快照清空：否则音乐面板会永远停在最后一帧的旧数�
     {
         let mut s = lock_unpoisoned(&SNAPSHOT);
@@ -1466,6 +1478,93 @@ mod tests {
         })
         .is_none());
     }
+
+    /// 判据：manager 层**每一枚**事件订阅都必须有同名的 `Remove*` 退订腿，缺哪一枚就点名哪一枚。
+    /// 依据：WinRT 退订要真机 COM，单测构造不出管理器 ⇒ 只能钉调用点文本（同文件的会话级
+    ///   `Subscription::unsubscribe` 就是无测先例）；不退订的后果是回调与线程死活无关地常驻，
+    ///   一次媒体事件就能唤醒并复活 worker。
+    /// ✓ 判定面必须先剥注释：不剥等于把「写了这行注释」当成「做了这件事」——摘掉调用、留一句
+    ///   提到它的注释照样绿。
+    /// ✓ 配对按**事件名**判：缺哪一枚就要点名哪一枚。
+    /// ✗ 不得写成「命中数相等」一类计数式判定——换名的加减两手都能蒙过计数。
+    /// ✓ 每一枚退订调用前都必须有**它自己的** `if let Some` 取令牌守卫（相邻两枚之间也算）：
+    ///   两枚共用一条守卫 = 一枚订阅失败就把另一枚的退订一起带走（AGENTS「失败路径不得留下
+    ///   成功状态」在本处的形状）。
+    /// 位置：切片从守卫结构的声明起、到文件尾止，测试模块整体落在它之前 ⇒ 本用例自己的字面量
+    ///   进不了判定面（切片里出现 `#[test]` 说明锚点已落进测试模块，直接判红）。
+    /// 剥注释的唯一实现点是 `lan_control::events::strip_comments`（跨模块门面，实现在其测试
+    ///   模块里），✗ 不得在此另写一份。
+    /// 可证伪：删掉 `RemoveSessionsChanged` 那一行 ⇒ 红并点名 `SessionsChanged`；把那一行注释掉
+    ///   ⇒ 同一条仍红；把两枚退订合成一条共用守卫 ⇒ 红并点名第一枚（守卫不是 `if let Some`）；
+    ///   给 `subscribe_manager` 补一枚没有退订腿的新事件 ⇒ 红并点名该枚。
+    #[test]
+    fn every_manager_event_subscription_has_a_matching_remove() {
+        // ✓ 锚点串必须拆成两段拼出来：写成一条字面量会让首次命中落在本用例这一行上 ⇒ 切片起点
+        //   退进测试模块（下面的 `#[test]` 守卫正是为此而设，注入实测即红）。
+        const ANCHOR: &str = concat!("struct Manager", "Subscription");
+        const RECEIVER: &str = "mgr.";
+        const OWN_GUARD: &str = "if let Some(";
+        let src = include_str!("taskbar_music.rs");
+        let at = src
+            .find(ANCHOR)
+            .expect("manager 退订守卫已不在文件尾段 ⇒ 切片锚点失效");
+        let stripped = crate::lan_control::events::strip_comments(&src[at..]);
+        assert!(
+            !stripped.contains("#[test]"),
+            "manager 订阅的判定面里卷进了测试代码 ⇒ 锚点已落到测试模块之内"
+        );
+
+        let mut subscribed: Vec<&str> = Vec::new();
+        // 退订腿记「事件名 + 调用点在剥注释文本里的字节偏移」，偏移供守卫独立性判定用
+        let mut removals: Vec<(&str, usize)> = Vec::new();
+        let mut base = 0usize;
+        let mut rest = stripped.as_str();
+        while let Some(head) = rest.find(RECEIVER) {
+            let call_at = base + head + RECEIVER.len();
+            let tail = &rest[head + RECEIVER.len()..];
+            let name_end = tail
+                .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .unwrap_or(tail.len());
+            let name = &tail[..name_end];
+            base = call_at;
+            rest = tail;
+            // `mgr.` 后面不紧跟 `(` ⇒ 不是管理器上的调用（字段声明 / 路径中段），跳过
+            if !tail[name_end..].starts_with('(') {
+                continue;
+            }
+            if let Some(event) = name.strip_prefix("Remove") {
+                removals.push((event, call_at));
+            } else if name.ends_with("Changed") {
+                subscribed.push(name);
+            }
+        }
+        let removed: Vec<&str> = removals.iter().map(|(event, _)| *event).collect();
+        assert!(
+            !subscribed.is_empty(),
+            "一枚 manager 事件订阅都没扫到 ⇒ 扫描失效，不得当成干净放行"
+        );
+        for event in &subscribed {
+            assert!(
+                removed.contains(event),
+                "manager 事件 {event} 只订不退：线程死后它的回调仍能唤醒并复活 worker"
+            );
+        }
+        for event in &removed {
+            assert!(
+                subscribed.contains(event),
+                "退订腿 {event} 找不到对应订阅 ⇒ 守卫字段与订阅腿已不同源"
+            );
+        }
+        // 上一枚退订之后、本枚退订之前必须再出现一次取令牌守卫，否则这两枚共用同一条守卫
+        let mut window_start = 0usize;
+        for (event, call_at) in &removals {
+            assert!(
+                stripped[window_start..*call_at].contains(OWN_GUARD),
+                "退订腿 {event} 没有自己的取令牌守卫：一枚订阅失败会连带另一枚不退"
+            );
+            window_start = *call_at;
+        }
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════════
@@ -1649,39 +1748,94 @@ fn playpause_poll_budget() -> Duration {
 const PLAYPAUSE_POLL_MS: u64 = 30;
 const PLAYPAUSE_POLL_MAX: u32 = 16;
 
-/// 订阅 manager 层的两个事件（**只做一次**，与具体会话无关）。
+/// manager 层两枚事件订阅的**退订守卫**：持有管理器句柄与两枚令牌，随线程退出析构即退订。
+///
+/// ✓ 两枚令牌各自存 `Option`，退订腿只对 `Some` 动手。
+/// ✗ 不得用 `.ok()?` 一类写法把已订成功的那枚连人一起扔掉——「失败路径不得留下成功状态」
+///    在这里的具体形状就是「第二枚失败时第一枚仍须可退」。
+/// 依据：WinRT 事件在退订之前一直挂着 ⇒ 不退订 = worker 线程死后回调仍能 `request_refresh()`
+///    → `send_cmd` → 复活线程，两个开关都关掉后无需任何用户动作就能把 SMTC 线程拉回来，
+///    且每复活一代再叠两枚注册。`Subscription` 头注的「不退订 = 泄漏」在 manager 层同样成立。
+/// 位置：令牌只由 [`subscribe_manager`] 记账、只在本结构的 `drop` 消费，✗ 不得在别处另写退订腿。
+struct ManagerSubscription {
+    /// 事件挂在它上面，退订必须经它 ⇒ 必须持一份强引用（RCW 的 clone 只是一次 AddRef）。
+    mgr: GlobalSystemMediaTransportControlsSessionManager,
+    sessions: Option<i64>,
+    current: Option<i64>,
+}
+
+impl Drop for ManagerSubscription {
+    fn drop(&mut self) {
+        // ✓ 两枚腿各自独立取自己那枚令牌：一枚订阅失败时另一枚照样要退（共用一条守卫即违反本条）。
+        // ✓ 退订失败只落详细级：这里是线程出口，既无处通知用户也不影响后续（回调与管理器随
+        //   进程释放）⇒ 属「不可上报」一类，落标准级会把每次正常退出都刷成噪音。
+        if let Some(token) = self.sessions {
+            if let Err(e) = self.mgr.RemoveSessionsChanged(token) {
+                crate::process::append_verbose_log(&format!(
+                    "[music] 退订 SessionsChanged 失败: {e}"
+                ));
+            }
+        }
+        if let Some(token) = self.current {
+            if let Err(e) = self.mgr.RemoveCurrentSessionChanged(token) {
+                crate::process::append_verbose_log(&format!(
+                    "[music] 退订 CurrentSessionChanged 失败: {e}"
+                ));
+            }
+        }
+    }
+}
+
+/// 订阅 manager 层的两个事件（**只做一次**，与具体会话无关），并交回随线程退出退订的守卫。
 ///
 /// ✗ 闭包不能捕获 `mgr` 的引用（要 `'static`）⇒ 这里不捕获任何东西，
 ///    只发唤醒信号；真正的重取在 worker 循环里做。
-fn subscribe_manager(mgr: &GlobalSystemMediaTransportControlsSessionManager) {
+/// ✓ 两枚结果各自 `match` 记账、整体交回守卫——令牌的去留只由 [`ManagerSubscription`] 一处定口径。
+fn subscribe_manager(
+    mgr: &GlobalSystemMediaTransportControlsSessionManager,
+) -> ManagerSubscription {
     use windows::Foundation::TypedEventHandler;
     use windows::Media::Control::{CurrentSessionChangedEventArgs, SessionsChangedEventArgs};
 
-    let ok = mgr.SessionsChanged(&TypedEventHandler::<
+    let sessions = match mgr.SessionsChanged(&TypedEventHandler::<
         GlobalSystemMediaTransportControlsSessionManager,
         SessionsChangedEventArgs,
     >::new(|_, _| {
         SESSION_EPOCH.fetch_add(1, Ordering::AcqRel);
         request_refresh();
         Ok(())
-    }));
-    match ok {
-        Ok(_) => crate::process::append_verbose_log("[music] 已订阅 SessionsChanged"),
-        Err(e) => crate::process::append_log(&format!("[music] 订阅 SessionsChanged 失败: {e}")),
-    }
+    })) {
+        Ok(token) => {
+            crate::process::append_verbose_log("[music] 已订阅 SessionsChanged");
+            Some(token)
+        }
+        Err(e) => {
+            crate::process::append_log(&format!("[music] 订阅 SessionsChanged 失败: {e}"));
+            None
+        }
+    };
 
-    let ok = mgr.CurrentSessionChanged(&TypedEventHandler::<
+    let current = match mgr.CurrentSessionChanged(&TypedEventHandler::<
         GlobalSystemMediaTransportControlsSessionManager,
         CurrentSessionChangedEventArgs,
     >::new(|_, _| {
         SESSION_EPOCH.fetch_add(1, Ordering::AcqRel);
         request_refresh();
         Ok(())
-    }));
-    match ok {
-        Ok(_) => crate::process::append_verbose_log("[music] 已订阅 CurrentSessionChanged"),
-        Err(e) => {
-            crate::process::append_log(&format!("[music] 订阅 CurrentSessionChanged 失败: {e}"))
+    })) {
+        Ok(token) => {
+            crate::process::append_verbose_log("[music] 已订阅 CurrentSessionChanged");
+            Some(token)
         }
+        Err(e) => {
+            crate::process::append_log(&format!("[music] 订阅 CurrentSessionChanged 失败: {e}"));
+            None
+        }
+    };
+
+    ManagerSubscription {
+        mgr: mgr.clone(),
+        sessions,
+        current,
     }
 }

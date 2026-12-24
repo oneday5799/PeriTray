@@ -644,6 +644,13 @@ pub fn install_listeners(app: &AppHandle, slot: Arc<EventBusSlot>) {
 
 // ── 测试 ────────────────────────────────────────────────
 
+/// 判据：跨模块的文本断言用例要剥注释，只许从这里取口径（`model.rs` 的 `production_part`
+///   把切点锚在 `#[cfg(test)]` 紧跟 `mod tests {` 这两行上，故 ✗ 不得给测试模块加可见性，
+///   改用这一行门面转发）。
+/// 位置：实现仍在下面的测试模块里 `strip_comments`，本行只是跨模块入口。
+#[cfg(test)]
+pub(crate) use tests::strip_comments;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1263,7 +1270,9 @@ mod tests {
     ///   `taskbar_widget.rs` 的 `strip_line_comments`，本函数只多一条块注释腿。
     ///   块注释按「首个 `*/`」整段丢弃、内部的换行保留——把两行粘成一行会造出源码里不存在的形态。
     /// ⚠ 只做文本级剥离、不解析语法树，也不处理嵌套块注释——被切的回调体里两样都没有。
-    fn strip_comments(src: &str) -> String {
+    /// 位置：带块注释腿的剥法只在这一处；`pub(crate)` 是给跨模块的文本断言用例复用的，
+    ///   ✗ 不得在别的测试模块再写一份。
+    pub(crate) fn strip_comments(src: &str) -> String {
         let chars: Vec<char> = src.chars().collect();
         let mut out = String::with_capacity(src.len());
         let mut i = 0;
