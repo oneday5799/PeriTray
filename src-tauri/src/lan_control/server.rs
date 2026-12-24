@@ -1114,6 +1114,7 @@ mod tests {
                 address: "192.168.1.10".into(),
                 prefix_len: 24,
                 metric: 25,
+                physical: true,
             },
             port: 17890,
             generation: 1,

@@ -927,6 +927,7 @@ impl Inner {
                 address: addr.to_string(),
                 prefix_len: 8,
                 metric: 0,
+                physical: true,
             };
             return Ok((row, SocketAddr::new(addr, opts.port)));
         }
@@ -1054,7 +1055,8 @@ fn bind_failure(err: &std::io::Error) -> LanError {
 /// 依据：只比 `address` 会让「同一块地址换到别的网卡」被判成健康，而服务仍绑在旧网卡上，
 ///   事实就是迁了接口——与「✗ 不迁移到其他接口」同一条判据（`Inner::recheck`）。
 /// ⚠ `prefix_len` 不参与比对：改掩码不改绑定地址，远端准入的口径在 `network::peer_allowed`。
-/// ✓ 放宽方向要写尽：`name` / `metric` / `prefix_len` 三键单独变化都判「仍在」⇒ 不关停。
+/// ✓ 放宽方向要写尽：`name` / `metric` / `prefix_len` / `physical` 四键单独变化都判「仍在」
+///   ⇒ 不关停（`physical` 只是默认档选路的原料，同样碰不到已建立的监听 socket）。
 /// 依据：正在跑的这一代用的是绑定时的快照行（`AppState::bound`），复核腿即便判失效也只是
 ///   停服、不会重绑出新的掩码（判据见 `judge_recheck` 的「✗ 不得顺手重绑一个新代际」）
 ///   ⇒ 停机把可达性直接归零，而掩码要刷新只能等用户发起的换代；`metric` 只在默认档选路时
@@ -1850,6 +1852,7 @@ mod tests {
             address: address.to_string(),
             prefix_len: 24,
             metric: 25,
+            physical: true,
         }
     }
 }

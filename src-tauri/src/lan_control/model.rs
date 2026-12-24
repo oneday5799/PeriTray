@@ -171,6 +171,14 @@ pub struct LanInterface {
     pub address: String,
     pub prefix_len: u8,
     pub metric: u32,
+    /// 实体网卡标志：原料是 `MIB_IF_ROW2.InterfaceAndOperStatusFlags.ConnectorPresent`，
+    ///   取数判据见 `network.rs::connector_present`，排序判据见 `network.rs::pick_default_interface`。
+    /// ✗ 不得进对外 JSON：界面与手机端都不消费「实体 / 虚拟」，写进载荷就是给协议加字段
+    ///   （要同步两端与协议文档，而这个字段在两端都无人读）。
+    /// 依据：`#[serde(skip)]` 后两条出口（`get_lan_control_interfaces` 的返回值、bootstrap 的
+    ///   `bound` 对象）的键集与本字段加入前逐字一致。
+    #[serde(skip)]
+    pub physical: bool,
 }
 
 /// 网络侧全部限额的唯一来源：新增限额只能加在这里。

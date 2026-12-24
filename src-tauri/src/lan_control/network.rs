@@ -17,11 +17,11 @@
 use std::ffi::CStr;
 use std::net::{IpAddr, Ipv4Addr};
 
-use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
+use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS, NO_ERROR};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
-    GET_ADAPTERS_ADDRESSES_FLAGS, IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211,
-    IP_ADAPTER_ADDRESSES_LH, IP_ADAPTER_UNICAST_ADDRESS_LH,
+    GetAdaptersAddresses, GetIfEntry2, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
+    GAA_FLAG_SKIP_MULTICAST, GET_ADAPTERS_ADDRESSES_FLAGS, IF_TYPE_ETHERNET_CSMACD,
+    IF_TYPE_IEEE80211, IP_ADAPTER_ADDRESSES_LH, IP_ADAPTER_UNICAST_ADDRESS_LH, MIB_IF_ROW2,
 };
 use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN, SOCKET_ADDRESS};
@@ -56,6 +56,17 @@ const ENUM_BUF_TRIES: u32 = 4;
 /// 位置：枚举 flags 只在此处拼装。
 const GAA_FLAGS: GET_ADAPTERS_ADDRESSES_FLAGS =
     GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+
+/// `MIB_IF_ROW2.InterfaceAndOperStatusFlags` 里 `ConnectorPresent` 的位序（从 0 数起）= 2。
+/// 依据：`netioapi.h` 把该成员声明成一个匿名结构内的八枚 `BOOLEAN : 1` 位域，按声明序占
+///   bit0..bit7 —— HardwareInterface / FilterInterface / **ConnectorPresent** /
+///   NotAuthenticated / NotMediaConnected / Paused / LowPower / EndPointInterface；
+///   `BOOLEAN` 位域组的存储单位是 1 字节，故 `windows-sys` 的绑定就是 `MIB_IF_ROW2_0 { _bitfield: u8 }`。
+///   本机实测该字节：WLAN(ifIndex 17)=`0b0000_0101`、vEthernet (Default Switch)(23)=`0b0000_0000`、
+///   断线的物理以太网(13)=`0b0001_0101`，bit2 与 `Get-NetAdapter` 报的 ConnectorPresent 逐张一致。
+/// ✗ 改本常量必须重读那份声明顺序：位序错一格就把「FilterInterface」当成实体判据，
+///   真机上虚拟交换机往往正是过滤型适配器，判据会**反着**生效。
+const CONNECTOR_PRESENT_BIT: u8 = 2;
 
 // ── 私网判定 ────────────────────────────────────────────
 
@@ -182,14 +193,23 @@ pub fn origin_allowed(origin: &str, bound_ip: &str, port: u16) -> bool {
 
 // ── 默认网卡选择 ────────────────────────────────────────
 
-/// 判据：默认网卡 = 私网 ∧ 前缀可用（1..=32）∧ 指标最小者；指标并列按 `id` 字典序取首个。
+/// 判据：默认网卡 = 私网 ∧ 前缀可用（1..=32）∧ **实体网卡优先**，同档内取指标最小者；
+///   指标并列按 `id` 字典序取首个。
+/// ✓ 虚拟网卡是**降档**，✗ 不是排除：本机只剩虚拟卡拿到私网 IPv4 时仍要挑得出一张，
+///   排除会把「能起服务」直接打成 `interface-gone`，而用户并没有关掉功能的任何操作。
 /// ✓ 这里的「私网 ∧ 前缀」与 `first_private_v4` 的同名判据**不是重复口径**：本函数吃的是从配置
 ///   读回的行（文件可被手改、也可能是旧版本写的），故它是针对手改配置的纵深防御第二道闸；
 ///   删掉任何一道都会让一类输入直接放行。
 /// 依据：`Ipv4Metric` 是系统路由表算好的跃点数，越小越优先，与界面「本机走哪张网卡出网」
-///   同源；字典序兜并列是为了**可复现**——枚举顺序由系统决定，同一台机器两次调用可能不同序。
-/// 位置：默认档判定只在此处，✗ 界面侧不得再写一套排序。
+///   同源；但跃点只在「同一张路由表里谁先转发」这条口径上正确，手机能不能够到本机是另一回事——
+///   本机实测 vEthernet (Default Switch) 指标 15、WLAN 指标 30，只按跃点排会让默认档绑上
+///   172.21.240.1 这种手机侧不可达的地址。字典序兜并列是为了**可复现**——枚举顺序由系统决定，
+///   同一台机器两次调用可能不同序。
+/// 位置：默认档判定只在此处，✗ 界面侧不得再写一套排序；实体 / 虚拟的原料口径见
+///   `connector_present`。
 pub fn pick_default_interface(list: &[LanInterface]) -> Option<LanInterface> {
+    // 档位键：实体=0、虚拟=1，先比档再比跃点——降档不改变同档内的原有次序。
+    let tier = |row: &LanInterface| u8::from(!row.physical);
     list.iter()
         .filter(|row| {
             let usable_prefix = (1..=32).contains(&row.prefix_len);
@@ -199,7 +219,12 @@ pub fn pick_default_interface(list: &[LanInterface]) -> Option<LanInterface> {
                     .parse::<Ipv4Addr>()
                     .is_ok_and(|ip| is_private_v4(&ip))
         })
-        .min_by(|a, b| a.metric.cmp(&b.metric).then_with(|| a.id.cmp(&b.id)))
+        .min_by(|a, b| {
+            tier(a)
+                .cmp(&tier(b))
+                .then_with(|| a.metric.cmp(&b.metric))
+                .then_with(|| a.id.cmp(&b.id))
+        })
         .cloned()
 }
 
@@ -280,7 +305,8 @@ fn ansi_to_string(ptr: *const u8, base: usize, end: usize) -> String {
 }
 
 /// 一个适配器节点的栈上快照：`unsafe { *cur }` 的产物，字段全是 Copy（两枚链指针、三枚块内串
-///   指针、自报长度与三条便宜判据的原料），是本文件「unsafe 读取」与「owned 构造」的分界。
+///   指针、自报长度与三条便宜判据的原料，另加 `if_index` 作实体判据的查询键），是本文件
+///   「unsafe 读取」与「owned 构造」的分界。
 /// ✓ 出块后只在 `rows_in_buffer` 内解引用这份快照，且每次解引用都过 `span_ok`。
 /// ✓ 三枚名字**只在便宜判据全过之后**才转成 owned：真机上多数适配器被 `up` / `link_kind` 丢掉，
 ///   先取名等于给每张被丢的网卡白付两次宽串扫描 + 一次 ANSI 扫描 + 三枚堆分配。
@@ -292,6 +318,7 @@ struct AdapterHead {
     up: bool,
     link_kind: bool,
     metric: u32,
+    if_index: u32,
     id_ptr: *const u8,
     friendly_ptr: *const u16,
     description_ptr: *const u16,
@@ -346,6 +373,33 @@ fn v4_of(sa: &SOCKET_ADDRESS, base: usize, end: usize) -> Option<Ipv4Addr> {
     Some(Ipv4Addr::new(b.s_b1, b.s_b2, b.s_b3, b.s_b4))
 }
 
+/// 判据：一次 `GetIfEntry2` 读一枚 ifIndex 的 `ConnectorPresent`；**调用失败一律返回 `true`**。
+/// ✓ 失败按「不降级」落，✗ 不得按「读不到就是虚拟」落：默认档的降档只许由「确认是虚拟」触发。
+///   一次 iphlpapi 抖动若把实体卡打成虚拟，服务就交给一张手机够不到的地址；反向的失败
+///   （虚拟卡读不到 ⇒ 与实体同档）最坏只是退回原有的跃点排序，不新增错绑形态。
+/// 依据：该位表达「这块卡有没有实体连接器」，**不表达**「线插没插」——本机那张已断线的物理
+///   以太网读到的是 True，故无线网卡与拔了线的实体卡都不会被误判成虚拟（逐张读数见
+///   `CONNECTOR_PRESENT_BIT`）；位序口径同样落在那枚常量上，此处不重复。
+/// 位置：默认档「实体 / 虚拟」原料的唯一读取点。✗ 不得改用网卡别名匹配——别名是本地化的
+///   （中文系统上虚拟交换机是「vEthernet (Default Switch)」、无线卡是「无线局域网适配器 WLAN」），
+///   换显示语言即失效，且用户可自行改名。
+fn connector_present(if_index: u32) -> bool {
+    // 结构体四十余枚字段，✗ 不得逐枚写全量字面量：函数式更新只点名要种的键，其余归零。
+    let mut row = MIB_IF_ROW2 {
+        InterfaceIndex: if_index,
+        ..Default::default()
+    };
+    let rc = unsafe { GetIfEntry2(&mut row) };
+    if rc != NO_ERROR {
+        // 原始码只进日志，✗ 不得上屏也不得进 `LanError`（口径同 `enum_failed`）。
+        append_log(&format!(
+            "[lan] 实体网卡判据取数失败: GetIfEntry2 返回 WIN32_ERROR={rc}，按不降级处理"
+        ));
+        return true;
+    }
+    (row.InterfaceAndOperStatusFlags._bitfield >> CONNECTOR_PRESENT_BIT) & 1 == 1
+}
+
 /// 判据：遍历 `Next` 链时每个节点都必须整体落在缓冲区内，越界即停止收行。
 /// ✓ `id` 取 `AdapterName`（GUID 串）且必须非空，空 id 的行直接丢掉。
 /// ✗ 不得拿显示名当 `id` 持久化：改适配器名或换驱动就换了一串，配置里选的网卡会静默失效。
@@ -353,6 +407,8 @@ fn v4_of(sa: &SOCKET_ADDRESS, base: usize, end: usize) -> Option<Ipv4Addr> {
 ///   「少几行网卡」；GUID 串是系统跨重启稳定的适配器标识，显示名不是。
 /// 位置：缓冲区 → `LanInterface` 行的唯一取数点（显示名口径见 `name_of`；四腿边界口径见
 ///   `span_ok` 的位置句）。
+/// ✓ 实体判据只给**收下的行**付一次 `GetIfEntry2`：被 `up` / `link_kind` / 单播链丢掉的行不付，
+///   所以调用次数上界就是候选网卡数（本机实测 2 枚），✗ 不得把它提到过滤之前遍历全表。
 fn rows_in_buffer(buf: &[u64]) -> Vec<LanInterface> {
     let base = buf.as_ptr() as usize;
     let end = base + std::mem::size_of_val(buf);
@@ -367,6 +423,7 @@ fn rows_in_buffer(buf: &[u64]) -> Vec<LanInterface> {
             up: node.OperStatus == IfOperStatusUp,
             link_kind: node.IfType == IF_TYPE_ETHERNET_CSMACD || node.IfType == IF_TYPE_IEEE80211,
             metric: node.Ipv4Metric,
+            if_index: unsafe { node.Anonymous1.Anonymous.IfIndex },
             id_ptr: node.AdapterName as *const u8,
             friendly_ptr: node.FriendlyName,
             description_ptr: node.Description,
@@ -391,6 +448,7 @@ fn rows_in_buffer(buf: &[u64]) -> Vec<LanInterface> {
             address: ip.to_string(),
             prefix_len,
             metric: head.metric,
+            physical: connector_present(head.if_index),
         });
     }
     rows
@@ -419,6 +477,7 @@ fn name_of(friendly: &str, description: &str, id: &str) -> String {
 /// ✗ 不得把 `IfType` 当成「物理网卡」的证据：以太网类型同样命中虚拟网卡与移动热点适配器
 ///   （Hyper-V / WinNAT / 热点适配器在真机上就会出现在表里），所以界面允许用户手选网卡，
 ///   默认档只是给一个可用起点。
+/// ✓ 行的 `physical` 由 `connector_present` 逐行填，排序怎么用它是 `pick_default_interface` 的事。
 /// ✓ 两趟取长：首趟 `ERROR_BUFFER_OVERFLOW` 时按回写的所需长度重配缓冲区，只有
 ///   `ERROR_SUCCESS` 才继续解析；其余错误码（含重试用尽）一律记日志后归
 ///   `interface-enum-failed`。
@@ -496,6 +555,16 @@ mod tests {
             address: address.to_string(),
             prefix_len,
             metric,
+            physical: true,
+        }
+    }
+
+    /// 判据：虚拟卡样本必须由 `row()` 派生，✗ 不得另写一份构造体——两档只在 `physical` 上不同，
+    ///   两份字面量各改一半就会让「降档」用例其实什么都没比。
+    fn virtual_row(id: &str, address: &str, prefix_len: u8, metric: u32) -> LanInterface {
+        LanInterface {
+            physical: false,
+            ..row(id, address, prefix_len, metric)
         }
     }
 
@@ -745,6 +814,58 @@ mod tests {
             row("a", "192.168.1.10", 24, 20),
         ];
         assert_eq!(pick_default_interface(&list).unwrap().id, "a");
+    }
+
+    /// 判据：**档位腿**——虚拟网卡跃点更小也必须落败，默认档给实体网卡。
+    /// 依据：本机真实形态就是这样（vEthernet (Default Switch) 指标 15 抢在 WLAN 指标 30 之前），
+    ///   故样本把虚拟卡的跃点写成全场最小、且放在输入末位——「只按跃点排」与「按输入顺序返回」
+    ///   两种实现都拿不到期望值；第二组再核一次实体卡不在首位时同样靠档位取胜。
+    /// 可证伪：删掉 `min_by` 里的 `tier` 键 ⇒ 两组实测分别返回 `"hyper"` / `"hot"`，本条转红。
+    #[test]
+    fn default_interface_demotes_virtual_adapters() {
+        let list = vec![
+            row("wlan", "192.168.6.142", 24, 30),
+            row("eth", "192.168.7.5", 24, 40),
+            virtual_row("hyper", "172.21.240.1", 24, 15),
+        ];
+        assert_eq!(
+            pick_default_interface(&list).unwrap().id,
+            "wlan",
+            "档位腿：跃点更小的虚拟卡必须落败"
+        );
+        let shuffled = vec![
+            virtual_row("hot", "192.168.50.1", 24, 5),
+            row("eth", "192.168.7.5", 24, 40),
+        ];
+        assert_eq!(
+            pick_default_interface(&shuffled).unwrap().id,
+            "eth",
+            "档位腿：实体卡在末位也一样胜出"
+        );
+    }
+
+    /// 判据：整表都是虚拟卡时仍要挑得出一张——降档 ≠ 排除。
+    /// 依据：「只有虚拟网卡拿到私网 IPv4」的机器确实存在（无无线、有线未插，只剩 Hyper-V /
+    ///   热点适配器），改成排除会让这类机器的服务在用户没关功能的情况下直接 `interface-gone`。
+    ///   两枚虚拟卡指标相同，顺带核「同档内并列仍按 `id` 字典序」没被档位键吃掉。
+    /// 可证伪：把 `filter` 前面加一条 `row.physical &&`（降档写成排除）⇒ 本条拿到 None 转红。
+    #[test]
+    fn default_interface_still_picks_when_all_rows_are_virtual() {
+        let list = vec![
+            virtual_row("b", "172.21.240.1", 24, 15),
+            virtual_row("a", "192.168.50.1", 24, 15),
+        ];
+        let picked = pick_default_interface(&list).expect("只剩虚拟卡也必须给出默认网卡");
+        assert_eq!(picked.id, "a", "同档内仍是跃点优先、并列按 id 字典序");
+    }
+
+    /// 判据：`GetIfEntry2` 取不到 ⇒ 落「不降级」那一档（返回 `true`），✗ 不得落「当它是虚拟卡」。
+    /// 依据：`u32::MAX` 不可能是本机接口号，取数必然失败——这是失败路径的可控注入点，
+    ///   不需要制造 iphlpapi 抖动；判据口径见 `connector_present` 的失败腿。
+    /// 可证伪：把失败分支改成 `return false` ⇒ 本条转红。
+    #[test]
+    fn connector_present_falls_back_to_not_demoted() {
+        assert!(connector_present(u32::MAX), "读不到实体判据 ⇒ 按不降级落");
     }
 
     /// 判据：非私网、前缀不可用（0 或 > 32）、地址非法的行都进不了默认档。
