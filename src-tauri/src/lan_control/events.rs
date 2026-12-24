@@ -194,18 +194,21 @@ impl EventBus {
             return Err(SubReject::Full);
         }
         let baseline = self.shared.seq.load(Ordering::Acquire);
-        if let Some(replaced) = table.insert(
+        let replaced = table.insert(
             session_token.to_string(),
             Subscription {
                 tx,
                 slot: slot.clone(),
             },
-        ) {
-            // 旧行离开表 ⇒ 它的 `tx` 随本次替换析构；`closed` 让旧流下一轮 poll 立即结束，
+        );
+        drop(table);
+        if let Some(replaced) = replaced {
+            // 旧行离开表 ⇒ 它的 `tx` 随本块析构；`closed` 让旧流下一轮 poll 立即结束，
             // ✗ 不得只靠「队列空了」隐式收尾（队列里有货时旧流会一直发到发完）。
+            // 位置：收尾必须整段落在 `drop(table)` 之后——发送端在锁区外析构的判据见
+            //   `close_all_sessions`，顶替腿与它同一条边，✗ 不得在表锁里 `Sender::drop`。
             replaced.slot.closed.store(true, Ordering::Release);
         }
-        drop(table);
         Ok(Subscriber {
             bus: self.clone(),
             slot,
@@ -762,6 +765,43 @@ mod tests {
         let n = bus.subscriber_count();
         assert_eq!(n, 1, "同一会话只占一个 SSE 名额");
         let _ = a2;
+    }
+
+    /// 判据：顶替腿的收尾整段必须在订阅表锁区**之外**——`subscribe` 体内 `drop(table)` 先于
+    ///   任何 `replaced` 的落动作（置 `closed` 与其后 `Sender` 随块析构）。
+    /// 依据：`Sender::drop` 要摸通道自己的内部锁，把它收进表锁里只是白加一段持锁时长；该嵌套
+    ///   本身登记在 `state.rs` 白名单第 4 条，取向与 `close_all_sessions` 同一条口径。
+    /// 位置：文本断言而非运行期断言——锁序没有可观察面，等价重构只能钉写法（同 `dispatch.rs`
+    ///   的 `backend_error_detail_passes_the_clip` 一档）。
+    /// 可证伪：把收尾整块挪回 `drop(table)` 之前（旧码形态）⇒ 要么「先把旧行取出表」那条
+    ///   `expect` 红，要么 `released < closed` 红。
+    #[test]
+    fn replaced_teardown_happens_after_the_table_lock_is_released() {
+        let src = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/lan_control/events.rs"
+        ))
+        .expect("events.rs 必须随仓库可读");
+        let start = src
+            .find("pub fn subscribe(&self, session_token: &str)")
+            .expect("subscribe 定义必须存在");
+        // 体内所有嵌套块都收在 8 空格以上，首个 4 空格缩进的 `}` 就是本函数的收口。
+        let body = &src[start..start + src[start..].find("\n    }").expect("函数体必须闭合")];
+        let handed = body
+            .find("let replaced = table.insert(")
+            .expect("顶替腿必须先把旧行取出表");
+        // ✓ 三条都按**语句形态**匹配（带缩进与分号），✗ 不得匹配裸符号名——本函数的注释里
+        //   就写着 `drop(table)`，按符号名匹配会命中注释、把先后关系判错。
+        let released = body
+            .find("        drop(table);")
+            .expect("表锁必须有显式释放点");
+        let closed = body
+            .find("            replaced.slot.closed.store")
+            .expect("顶替腿必须置旧行的 closed");
+        assert!(
+            handed < released && released < closed,
+            "旧行只能在锁区之外落：取出 → drop(table) → 置 closed"
+        );
     }
 
     /// 判据：总额度满时**新会话被拒**、同会话重连仍被接受；拒掉的订阅不得在表里留半行。

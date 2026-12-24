@@ -418,7 +418,6 @@ src-tauri/src/lan_control/events.rs	fn live_session	✗	1
 src-tauri/src/lan_control/events.rs	fn new	✓	3
 src-tauri/src/lan_control/events.rs	fn new	✗	4
 src-tauri/src/lan_control/events.rs	fn now_ms	✗	1
-src-tauri/src/lan_control/events.rs	fn one_stream_per_session_with_replacement	✗	1
 src-tauri/src/lan_control/events.rs	fn oversize_event_turns_into_resync_frame	✗	1
 src-tauri/src/lan_control/events.rs	fn poll_next	✓	1
 src-tauri/src/lan_control/events.rs	fn poll_with	✗	1
@@ -427,10 +426,12 @@ src-tauri/src/lan_control/events.rs	fn publish	✗	3
 src-tauri/src/lan_control/events.rs	fn publish_config_filtered	✓	1
 src-tauri/src/lan_control/events.rs	fn publish_config_filtered	✗	4
 src-tauri/src/lan_control/events.rs	fn published_config_is_filtered_by_the_allowlist	✗	1
+src-tauri/src/lan_control/events.rs	fn replaced_teardown_happens_after_the_table_lock_is_released	✓	1
+src-tauri/src/lan_control/events.rs	fn replaced_teardown_happens_after_the_table_lock_is_released	✗	2
 src-tauri/src/lan_control/events.rs	fn shutdown	✗	2
 src-tauri/src/lan_control/events.rs	fn stream_ends_when_session_expires	✗	1
 src-tauri/src/lan_control/events.rs	fn subscribe	✓	3
-src-tauri/src/lan_control/events.rs	fn subscribe	✗	2
+src-tauri/src/lan_control/events.rs	fn subscribe	✗	3
 src-tauri/src/lan_control/events.rs	fn subscribe_rejects_are_typed	✗	1
 src-tauri/src/lan_control/events.rs	fn subscriber_count	✗	1
 src-tauri/src/lan_control/events.rs	fn take_resync_flag	✗	1
@@ -1504,4 +1505,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2836
+# FLOOR	✗+✓ 总数下界	2839
