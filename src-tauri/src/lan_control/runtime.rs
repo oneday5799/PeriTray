@@ -305,6 +305,13 @@ struct Inner {
     ///   `late_start_result_cannot_resurrect_a_stopped_generation` 的停放点漂移。
     #[cfg(test)]
     publish_delay: Mutex<Option<Duration>>,
+    /// ✓ 注入档 = 复核腿要比对的整张网卡表；外层 `None` = 不注入、走真枚举腿。
+    /// 依据：`network::enumerate` 的返回值取决于跑测试的机器有几块网卡，按真表断言就成了
+    ///   环境依赖（取向同 `recheck_stops_the_service_when_the_bound_row_disappears` 喂现成表）；
+    ///   而 tick 的行为用例要走的正是「取数 → 判定」这条整腿，✗ 不得让用例只直调
+    ///   `judge_recheck`——那对「tick 漏接复核腿」完全失明。
+    #[cfg(test)]
+    recheck_rows: Mutex<Option<Vec<LanInterface>>>,
 }
 
 impl Supervisor {
@@ -378,6 +385,8 @@ impl Supervisor {
             stored_code: Mutex::new(stored_code),
             #[cfg(test)]
             publish_delay: Mutex::new(None),
+            #[cfg(test)]
+            recheck_rows: Mutex::new(None),
         });
         // ✓ 消费任务只持 `Arc<Inner>`，不持 `Sender`：最后一个 `Supervisor` 析构即通道关闭，
         //   任务随之收尾（判据见 `run` 的 `None` 臂）。
@@ -572,8 +581,7 @@ impl Supervisor {
 /// actor 主循环：动作腿 + tick 腿（对账 → 网卡复核）。
 /// ✓ 两条腿在同一个任务里 `select!`，
 /// ✗ 不得为复核另起一个任务（那会有第二份「当前代际」视图）。
-/// 位置：本函数是 tick 腿的唯一驱动点，tick 依次跑 `Inner::reconcile_serve`（对账）与
-///   `Inner::recheck`（网卡复核）。
+/// 位置：本函数是 tick 的唯一驱动点，两腿及其次序在 `Inner::tick_once`。
 async fn run(inner: Arc<Inner>, mut rx: mpsc::Receiver<Action>) {
     let mut ticker = tokio::time::interval(Duration::from_millis(Limits::INTERFACE_RECHECK_MS));
     // ✓ 漏跳按 Delay 顺延：一次枚举被 `spawn_blocking` 拖慢时，
@@ -604,9 +612,7 @@ async fn run(inner: Arc<Inner>, mut rx: mpsc::Receiver<Action>) {
                 None => break,
             },
             _ = ticker.tick() => {
-                // ✓ 对账排在枚举之前：监听任务都没了，再花一次无超时的 Win32 枚举去判网卡毫无收益。
-                inner.reconcile_serve().await;
-                inner.recheck().await;
+                inner.tick_once().await;
             }
         }
     }
@@ -823,6 +829,14 @@ impl Inner {
         })
     }
 
+    /// ✓ 判据：一次 tick 只有两条腿，且对账排在枚举之前——监听任务都没了，再花一次无超时的
+    ///   Win32 枚举去判网卡毫无收益（各腿自己的判据见 `reconcile_serve` 与 `recheck`）。
+    /// 位置：`run` 的 ticker 分支是唯一调用点，两腿及其次序也只在此处定一次。
+    async fn tick_once(&self) {
+        self.reconcile_serve().await;
+        self.recheck().await;
+    }
+
     /// 判据：对账腿——监听任务已经结束而状态里还留着绑定行 ⇒ 走同一套关停并落 `failed`。
     /// 依据：`JoinHandle::is_finished` 只读任务自身的完成标志，不阻塞、不取本仓任何锁
     ///   ⇒ 在 `LAN_RUNTIME` 锁内判它仍是纯内存操作（纪律 1），锁序表不新增边（见 `state.rs`）。
@@ -830,7 +844,7 @@ impl Inner {
     ///   在 `stop_current` 的同一趟取件里成对清空，故它等价于「这一代还在跑」。
     /// ✗ 不得顺手重启服务：那是用户没要求过的动作（口径同 `Inner::start` 的「不自动换端口重绑」）。
     /// ✗ 不得改写用户的开启意图：监听任务自灭不是「用户关掉了服务」，下次开机仍按原意图恢复。
-    /// 位置：tick 腿的对账只在此处，唯一调用点是 `run` 的 ticker 分支。
+    /// 位置：tick 腿的对账只在此处，唯一调用点是 `Inner::tick_once`。
     async fn reconcile_serve(&self) {
         let dead = {
             let rt = lock_unpoisoned(&self.runtime);
@@ -908,6 +922,12 @@ impl Inner {
         *lock_unpoisoned(&self.stored_code) = Some(stored);
     }
 
+    /// 测试注入面：改写「复核用网卡表」注入档（判据见 `Inner::recheck_rows`）。
+    #[cfg(test)]
+    fn inject_recheck_rows(&self, rows: Vec<LanInterface>) {
+        *lock_unpoisoned(&self.recheck_rows) = Some(rows);
+    }
+
     /// 测试注入面：让消费任务停在落账之前（判据见 `Inner::publish_delay`）。
     #[cfg(test)]
     fn park_before_publish(&self, delay: Duration) {
@@ -921,11 +941,20 @@ impl Inner {
     /// ⚠ 枚举失败不判失效：一次瞬时的 `GetAdaptersAddresses` 失败不该踢掉正在用的服务，
     ///   真正的接口消失会在下一轮以「地址不在表里」出现。
     /// 位置：本函数只取数，复核规则在 `judge_recheck`（用例直接喂表，不依赖机器有几块网卡）；
-    ///   服务自灭的对账是另一条腿，见 `reconcile_serve`。
+    ///   服务自灭的对账是另一条腿，见 `reconcile_serve`；两腿由 `tick_once` 串成一次推进；
+    ///   注入档在场时整条取数腿被替掉（判据见 `Inner::recheck_rows`），生产编译图无此分支。
     async fn recheck(&self) {
         let Some(bound) = self.running_bound() else {
             return;
         };
+        #[cfg(test)]
+        {
+            let injected = lock_unpoisoned(&self.recheck_rows).clone();
+            if let Some(rows) = injected {
+                self.judge_recheck(&bound, &rows).await;
+                return;
+            }
+        }
         let rows = match tokio::task::spawn_blocking(network::enumerate).await {
             Ok(Ok(rows)) => rows,
             _ => {
@@ -940,7 +969,7 @@ impl Inner {
     ///   ✗ 不得迁移到其他接口，
     ///   ✗ 不得「顺手重绑一个新代际」——两者都是用户没要求的动作；
     ///   ✗ 不得改写用户的开启意图：接口消失不是「用户关掉了服务」，下次开机仍按原意图恢复。
-    /// 位置：复核的判定只在此处，`run` 的 tick 腿与用例都经它；失败落账本身在 `Inner::fail`。
+    /// 位置：复核的判定只在此处，`Inner::tick_once` 的复核腿与用例都经它；失败落账本身在 `Inner::fail`。
     async fn judge_recheck(&self, bound: &LanInterface, rows: &[LanInterface]) {
         if still_bound(rows, bound) {
             return;
@@ -1559,8 +1588,14 @@ mod tests {
     /// 判据：`apply(disable)` 走的是优雅关停腿（`stop_current` 第 ⑤ 步在 `GRACEFUL_SHUTDOWN_MS`
     ///   之内自己结束），✗ 不是「等满超时再 `abort`」的兜底腿——通知有没有送达换算成整趟耗时
     ///   判，✗ 不去读日志、也不给生产腿加计时钩子。
-    /// 可证伪：摘掉 `stop_current` 里的 `notify.notify_one()` ⇒ 优雅腿收不到通知 ⇒ 只能等满
-    ///   上界再 abort ⇒ `timeout` 支转红（此前该腿只被「既不通知又不收尾」的合成注入间接覆盖）。
+    /// ✓ 耗时上界之外还要钉**窗口内该落账的可观察事实**：会话已撤销（第 ③ 步）、名额归零
+    ///   （第 ④ 步）、端口真的释放（第 ⑤ 步）、终态 `Stopped` 且地址与错误位已清、意图位落
+    ///   `false`——只判 `is_ok()` 时「根本没走关停、直接快速失败」与「等满超时再 `abort`」两种
+    ///   形态都能蒙过去（AGENTS：判据要能在未修复的码上失败）。
+    /// 可证伪（两支注入实测）：摘掉 `stop_current` 里的 `notify.notify_one()` ⇒ 优雅腿收不到
+    ///   通知 ⇒ 只能等满上界再 abort ⇒ 耗时那一档转红；把 `apply_now` 的关闭支改成跳过
+    ///   `stop_current` 直接 publish ⇒ 整趟 0.01s 就返回（旧的 `is_ok()` 判据照样绿），
+    ///   首红落在地址那一档，名额 / 会话 / 端口三档随后同样转红。
     /// 依据：兜底那一档的下界就是常量 `GRACEFUL_SHUTDOWN_MS` = 2000ms，阈值取其一半 ⇒ 慢侧
     ///   必然 ≥2 倍于阈值、快侧实测 0.2ms 量级远低于阈值，两侧之间不存在负载误判的中间带。
     /// ✗ 不得用 `sleep` 赌它「大概跑完了」——通知腿的耗时判据会被固定睡眠直接抹平。
@@ -1568,8 +1603,29 @@ mod tests {
     ///   「通知腿」这件事。
     #[tokio::test(flavor = "current_thread")]
     async fn disable_completes_inside_the_graceful_window() {
-        let h = harness(None);
-        h.sup.apply(enable_opts(free_port())).await.unwrap();
+        // ✓ 注入记住码：本用例要先造出一格会话，而真实磁盘形态随使用历史漂移（两档口径见
+        //   `code_store` 文件头），无码档下没有可比对的口令可登。
+        let h = harness_with_code(None, Some(Stored::Custom("Ab3_-9".to_string())));
+        let st = h.sup.apply(enable_opts(free_port())).await.unwrap();
+        let addr = st.address.clone().expect("Running 必须给出地址");
+        let auth = h.sup.auth().expect("运行中的服务必须有认证器");
+        // ✓ 关停前先造出「可被关掉的东西」：会话一格 + 名额一格，并当场钉住非零——否则末态的
+        //   `0` 可以是「从来没订上」，那三档断言就是恒真。
+        let session = lock_unpoisoned(&auth)
+            .try_login("127.0.0.1:54321", "Ab3_-9")
+            .expect("注入的记住码必须登得上会话");
+        let bus = {
+            let mut grabbed = None;
+            h.slot.with(|installed| grabbed = Some(installed.clone()));
+            grabbed.expect("成功启动必须把本代际总线装进槽位")
+        };
+        bus.subscribe(&session.token).expect("首格订阅必须拿到名额");
+        assert_eq!(h.sup.status().client_count, 1, "关停前的名额要在状态里可见");
+        assert_eq!(
+            lock_unpoisoned(&auth).alive_count(),
+            1,
+            "关停前的会话要在场"
+        );
         let graceful = Duration::from_millis(Limits::GRACEFUL_SHUTDOWN_MS);
         let probe = graceful / 2;
         let began = std::time::Instant::now();
@@ -1577,9 +1633,41 @@ mod tests {
         // 永不结束，故只挂一层真实计时器包住整趟，不做自动推进。
         let outcome = tokio::time::timeout(probe, h.sup.apply(disable_opts())).await;
         let elapsed = began.elapsed();
+        let off = match outcome {
+            Ok(res) => res.expect("关闭命令必须回执"),
+            Err(_) => panic!("关闭整趟耗时 {elapsed:?}，已越过 {probe:?} ⇒ 优雅腿未被叫醒"),
+        };
+        assert_eq!(
+            off.phase,
+            LanPhase::Stopped,
+            "用户关闭的终态是 Stopped，不是失败档"
+        );
+        assert_eq!(off.error, None, "用户关闭不是失败，✗ 不得留错误位");
+        assert_eq!(off.address, None, "关停返回前任何一次读数都不得再给出地址");
         assert!(
-            outcome.is_ok(),
-            "关闭整趟耗时 {elapsed:?}，已越过 {probe:?} ⇒ 优雅腿未被叫醒"
+            !off.desired.enabled,
+            "用户的关闭动作要落意图位，✗ 不得只停内存腿"
+        );
+        assert_eq!(
+            off.client_count, 0,
+            "名额要在关停返回的那一刻已是 0（不等心跳），整趟耗时 {elapsed:?}"
+        );
+        assert_eq!(bus.subscriber_count(), 0, "订阅表必须整排摘掉");
+        // ✓ `Session` 刻意不 derive `Debug`/`PartialEq`（token 不进 `{:?}`），故走 `is_none()`
+        assert!(
+            lock_unpoisoned(&auth)
+                .verify(&session.token, &session.csrf, true)
+                .is_none(),
+            "会话必须随优雅关停撤销，✗ 不得留一条已认证却无人管的流"
+        );
+        assert_eq!(
+            lock_unpoisoned(&auth).alive_count(),
+            0,
+            "撤销要落到会话表计数"
+        );
+        assert!(
+            TcpStream::connect(addr.as_str()).is_err(),
+            "端口在阈值内真的释放才算走了优雅腿，{addr} 仍可连 ⇒ 快速失败冒充了关停"
         );
     }
 
@@ -1693,13 +1781,99 @@ mod tests {
             TcpStream::connect(addr.as_str()).is_err(),
             "对账后端口必须释放：{addr}"
         );
-        // ✓ 调用点文本钉：tick 分支里必须真挂着这枚对账腿（漏接时上面的绿只是用例自己调的功劳）。
+        // ✓ 调用点文本钉：`Inner::tick_once` 里必须真挂着这枚对账腿（漏接时上面的绿只是用例
+        //   自己调的功劳）；整趟推进挂在 `run` 的 ticker 分支上由
+        //   `tick_rechecks_the_bound_row_after_reconciling` 末尾钉。
         // 依据：检索串按两段拼出，✗ 不得写成整串字面量——字面量本身就躺在这一行里，
         //   `include_str!` 会把自己算作命中（注入实测：删掉 tick 里的调用仍然绿）。
-        let wired = concat!("inner.reconcile_serve", "().await;");
+        let wired = concat!("self.reconcile_serve", "().await;");
         assert!(
             include_str!("runtime.rs").contains(wired),
             "tick 腿漏接对账 ⇒ 生产里这条判定永不运行"
+        );
+    }
+
+    /// 判据：一次 tick 的两腿都要在场，且**对账排在枚举之前**——`reconcile_serve` 有
+    ///   `tick_reconciles_a_self_terminated_serve_task` 钉，本用例钉另一腿：网卡表里查不到
+    ///   绑定行就要停服并落 `failed("interface-gone")`。
+    /// 可证伪（注入实测）：删掉 `Inner::tick_once` 的复核腿 ⇒ 第 ② 段的相位断言以「实得
+    ///   Running」转红；把两腿调换次序 ⇒ 第 ③ 段的错误码断言以 `interface-gone` 转红（对账腿
+    ///   先清掉绑定行才轮得到枚举，反过来就是枚举抢在前）；摘掉 `run` 对 `tick_once` 的调用 ⇒
+    ///   末尾的调用点文本钉转红。
+    /// ✓ 表由 `inject_recheck_rows` 给出，✗ 不得让用例去调真 `network::enumerate`：真表取决于
+    ///   跑测试的机器有几块网卡（判据见 `Inner::recheck_rows`）。
+    /// ⚠ 第 ① 段是反向格：注入的表**含**绑定行时整趟 tick 必须什么都不改，否则第 ② 段的红
+    ///   可以是「注入器恒判失效」。
+    #[tokio::test(flavor = "current_thread")]
+    async fn tick_rechecks_the_bound_row_after_reconciling() {
+        let port = free_port();
+        let h = harness(None);
+        let st = h.sup.apply(enable_opts(port)).await.unwrap();
+        let addr = st.address.clone().expect("Running 必须给出地址");
+        let bound = h.sup.inner.running_bound().expect("Running 必须有绑定行");
+        let actor = Arc::clone(&h.sup.inner);
+        // ① 绑定行还在表里 ⇒ 整趟 tick 不得动服务
+        actor.inject_recheck_rows(vec![bound.clone()]);
+        actor.tick_once().await;
+        let alive = h.sup.status();
+        assert_eq!(
+            alive.phase,
+            LanPhase::Running,
+            "网卡还在时 tick 不得停服，实得 {:?}",
+            alive.phase
+        );
+        assert_eq!(alive.address.as_deref(), Some(addr.as_str()));
+        assert_eq!(alive.error, None, "健康态不得落错误位");
+        // ② 绑定行不在表里 ⇒ 复核腿走关停并落 interface-gone
+        actor.inject_recheck_rows(vec![row("wifi-1", "192.168.1.42")]);
+        actor.tick_once().await;
+        let after = h.sup.status();
+        assert_eq!(
+            after.phase,
+            LanPhase::Failed,
+            "tick 漏接复核腿 ⇒ 网卡消失无人自愈，实得 {:?}",
+            after.phase
+        );
+        assert_eq!(
+            after.error.as_ref().map(|e| e.code.clone()),
+            Some("interface-gone".to_string()),
+            "实得 {:?}",
+            after.error
+        );
+        assert_eq!(after.address, None, "失败态不得再给出可访问地址");
+        assert_eq!(after.generation, st.generation, "tick 复核不得消耗代际号");
+        assert!(
+            after.desired.enabled,
+            "接口消失不是用户的关闭动作，意图位必须留着"
+        );
+        assert_eq!(after.client_count, 0, "tick 复核关停必须让名额归零");
+        assert!(
+            TcpStream::connect(addr.as_str()).is_err(),
+            "tick 复核关停必须释放端口：{addr}"
+        );
+        // ③ 次序格：监听任务已灭 + 表里也没有绑定行 ⇒ 只能落对账腿那一档
+        let h2 = harness(None);
+        let on = h2.sup.apply(enable_opts(free_port())).await.unwrap();
+        assert_eq!(on.phase, LanPhase::Running);
+        let both = Arc::clone(&h2.sup.inner);
+        both.inject_recheck_rows(vec![row("wifi-1", "192.168.1.42")]);
+        both.inject_finished_serve().await;
+        both.tick_once().await;
+        let ordered = h2.sup.status();
+        assert_eq!(ordered.phase, LanPhase::Failed);
+        assert_eq!(
+            ordered.error.as_ref().map(|e| e.code.clone()),
+            Some("listener-ended".to_string()),
+            "对账腿要排在枚举之前，抢序就换成了 interface-gone，实得 {:?}",
+            ordered.error
+        );
+        // ✓ 调用点文本钉：`run` 的 ticker 分支必须真挂上这一趟推进（上面的绿只证明函数被
+        //   直调时对得，不证明生产跑得到它；检索串按两段拼出，判据见
+        //   `tick_reconciles_a_self_terminated_serve_task` 末尾）。
+        let wired = concat!("inner.tick_once", "().await;");
+        assert!(
+            include_str!("runtime.rs").contains(wired),
+            "tick 分支漏接整趟推进 ⇒ 两条腿在生产里永不运行"
         );
     }
 
@@ -1774,8 +1948,12 @@ mod tests {
     }
 
     /// 判据：复核比对要求 `id` 与 `address` **同时**命中同一行——地址换到别的网卡即判失效。
+    /// ✓ 放宽方向同样要钉住：`name` / `metric` / `prefix_len` / `physical` 任一枚（乃至同时）
+    ///   漂移仍判「仍在」是**有意的放宽**，✗ 不得为了「多比一列更保险」把它改严——四枚的
+    ///   漂移理由见 `still_bound` 头（改严就是把一次路由度量抖动换算成一次停服）。
     /// 可证伪：把 `still_bound` 的 `row.id == bound.id` 删掉 ⇒ 第二条转红（迁接口的形态被
-    ///   判成健康）；把 `row.address` 比较删掉 ⇒ 第三条转红。
+    ///   判成健康）；把 `row.address` 比较删掉 ⇒ 第三条转红；给 `still_bound` 再补任一列的
+    ///   比对 ⇒ 该列那一格转红（一次补四列则五枚放宽格全转红）。
     #[test]
     fn recheck_compares_the_same_adapter_not_just_the_address() {
         let bound = row("eth-0", "192.168.1.10");
@@ -1792,6 +1970,51 @@ mod tests {
             "同一网卡换了地址必须判失效"
         );
         assert!(!still_bound(&[], &bound), "网卡表为空必须判失效");
+        // ✓ 放宽方向逐枚单改：只喂「整行一起改」的一格会让「只比了其中某一列」的改严漏网
+        let renamed = LanInterface {
+            name: "WLAN 2".to_string(),
+            ..bound.clone()
+        };
+        assert!(
+            still_bound(&[renamed], &bound),
+            "界面名漂移只影响显示，✗ 不得停掉在用服务"
+        );
+        let remetric = LanInterface {
+            metric: bound.metric + 100,
+            ..bound.clone()
+        };
+        assert!(
+            still_bound(&[remetric], &bound),
+            "路由度量抖动只参与默认档选路，碰不到已建立的监听"
+        );
+        let remarked = LanInterface {
+            prefix_len: 16,
+            ..bound.clone()
+        };
+        assert!(
+            still_bound(&[remarked], &bound),
+            "改掩码不改绑定地址，准入口径在 `network::peer_allowed`"
+        );
+        let devirtualized = LanInterface {
+            physical: false,
+            ..bound.clone()
+        };
+        assert!(
+            still_bound(&[devirtualized], &bound),
+            "`physical` 只是默认档选路的原料，不是存续条件"
+        );
+        // 四枚同时漂移仍判「仍在」：逐枚单改之外的整行形态
+        let all_drifted = LanInterface {
+            name: "WLAN 2".to_string(),
+            metric: bound.metric + 100,
+            prefix_len: 16,
+            physical: false,
+            ..bound.clone()
+        };
+        assert!(
+            still_bound(&[all_drifted], &bound),
+            "四枚放宽列一起漂移仍必须在用，只有 id/address 才判失效"
+        );
     }
 
     /// 判据：访问码两条委托腿在 `Supervisor` 层只做句柄克隆、出锁后才摸 `LAN_AUTH`——

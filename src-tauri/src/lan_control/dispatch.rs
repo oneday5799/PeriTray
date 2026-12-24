@@ -1625,16 +1625,30 @@ mod tests {
 
     /// 判据：上限取现仓真值——别名 32 字符（`config::MAX_DISPLAY_NAME_CHARS`），
     /// ✗ 不是 256；设备 id 才允许到 `Limits::MAX_ID_BYTES`（512 字节）。
-    /// 可证伪：删 `check_id` 的 512 字节臂 / 删 `check_group` 的枚举域臂 ⇒ 对应断言转红。
+    /// ✓ 开头一行字面对账钉住界值本身：其余格都从常量取界（改界时它们跟着挪、照样绿），
+    ///   只有这一行把「生产侧改界」变成必红。
+    /// 依据：AGENTS 验收纪律禁「判据自己重算」——用例里另写一遍公式（或字面界值）对
+    ///   「常量被改」以外的情形全盲，界值与判定分两档断才各自可复核。
+    /// 可证伪：把 `MAX_ID_BYTES` 改成 513 ⇒ 首行字面对账转红；删 `check_id` 的 512 字节臂 /
+    ///   删 `check_group` 的枚举域臂 ⇒ 对应判定格转红。
     #[test]
     fn limits_use_the_repository_values() {
-        let ok = "名".repeat(32);
+        assert_eq!(
+            (
+                Limits::MAX_ID_BYTES,
+                Limits::MAX_NAME_CHARS,
+                MAX_DISPLAY_NAME_CHARS
+            ),
+            (512, 256, 32),
+            "界值变了要同批改协议文档与手机端，不得只改常量"
+        );
+        let ok = "名".repeat(MAX_DISPLAY_NAME_CHARS);
         assert!(parse_command(
             "set_device_info",
             &serde_json::json!({"original":"o","deviceKey":"k","newName":ok,"deviceType":"","connKind":""})
         )
         .is_ok());
-        let over = "名".repeat(33);
+        let over = "名".repeat(MAX_DISPLAY_NAME_CHARS + 1);
         assert_eq!(
             parse_command(
                 "set_device_info",
@@ -1652,7 +1666,7 @@ mod tests {
             .is_err(),
             "deviceType 必须 ∈ config::DEVICE_TYPES"
         );
-        // 512 字节是 id 族的上限：正好到线要收、越线一字节要拒。
+        // id 族上限：正好到线要收、越线一字节要拒。
         assert!(parse_command(
             "set_default_device",
             &serde_json::json!({"deviceId": "x".repeat(Limits::MAX_ID_BYTES)})
@@ -1666,9 +1680,14 @@ mod tests {
             .err()
             .map(|e| e.code),
             Some("bad-argument".to_string()),
-            "设备 id 超过 512 字节必须拒"
+            "设备 id 越线必须拒"
         );
-        // 显示名族的上限是 256 **字符**（别名另有 32 字符上限，见上面）。
+        // 显示名族的上限是 256 **字符**（别名另有 32 字符上限，见上面）：到线收、越线拒。
+        assert!(parse_command(
+            "toggle_device_hidden",
+            &serde_json::json!({"name": "名".repeat(Limits::MAX_NAME_CHARS)})
+        )
+        .is_ok());
         assert_eq!(
             parse_command(
                 "toggle_device_hidden",
@@ -1677,7 +1696,7 @@ mod tests {
             .err()
             .map(|e| e.code),
             Some("bad-argument".to_string()),
-            "显示名超过 256 字符必须拒"
+            "显示名越线必须拒"
         );
         // 分组族的枚举域：表外的值写了前端渲染不出标签。
         assert_eq!(
