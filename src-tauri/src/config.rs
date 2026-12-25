@@ -1,4 +1,5 @@
 use crate::dedup::core_name;
+use crate::lan_control::model::{DEFAULT_LAN_PORT, MAX_LAN_PORT, MIN_LAN_PORT};
 use crate::standard_log;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -496,6 +497,16 @@ pub struct Config {
     pub low_battery_thresholds: Vec<i32>,
     #[serde(default = "default_battery_refresh_secs")]
     pub low_battery_refresh_secs: u32,
+    /// 局域网控制总开关。**默认关**：一旦开启即在选定网卡起 HTTP 服务。
+    #[serde(default)]
+    pub lan_control_enabled: bool,
+    /// 监听端口。⚠ 裸 `#[serde(default)]` 会得到 0 ⇒ 归一化必须兜回默认端口。
+    #[serde(default = "default_lan_port")]
+    pub lan_control_port: u16,
+    /// 选定网卡的 `AdapterName`；空 = 自动选择。
+    /// ✓ 存 AdapterName 而不是 IP/IfIndex：后两者随重连/换 DHCP 漂移，存下来等于「记住一个会变的值」。
+    #[serde(default)]
+    pub lan_control_interface: String,
 }
 
 fn default_true() -> bool {
@@ -537,6 +548,10 @@ fn default_battery_thresholds() -> Vec<i32> {
 }
 fn default_battery_refresh_secs() -> u32 {
     10
+}
+/// `lan_control_port` 的 serde 默认值（复用 `DEFAULT_LAN_PORT`，单一来源）。
+fn default_lan_port() -> u16 {
+    DEFAULT_LAN_PORT
 }
 
 /// 各「字符串枚举」字段的合法取值（**单一来源**）——取自前端下拉框的
@@ -1049,6 +1064,11 @@ fn normalize_config(config: &mut Config) -> bool {
         changed = true;
     }
 
+    if !(MIN_LAN_PORT..=MAX_LAN_PORT).contains(&config.lan_control_port) {
+        config.lan_control_port = DEFAULT_LAN_PORT;
+        changed = true;
+    }
+
     // ✓ 历史改名回填：给「带括号原串」条目补一条 `core_name` 短名键。
     // 纯内存归并 ⇒ 符合本函数的「不持锁、不做 I/O」契约。
     changed |= backfill_device_name_keys(config);
@@ -1121,6 +1141,9 @@ impl Default for Config {
             low_battery_devices: vec![],
             low_battery_thresholds: default_battery_thresholds(),
             low_battery_refresh_secs: default_battery_refresh_secs(),
+            lan_control_enabled: false,
+            lan_control_port: default_lan_port(),
+            lan_control_interface: String::new(),
         }
     }
 }
@@ -1663,6 +1686,9 @@ macro_rules! for_each_config_field {
             low_battery_devices,
             low_battery_thresholds,
             low_battery_refresh_secs,
+            lan_control_enabled,
+            lan_control_port,
+            lan_control_interface,
         }
     };
 }
@@ -1855,6 +1881,7 @@ mod tests {
         MAX_DISPLAY_NAME_CHARS, MERGED_FIELD_NAMES, PERSIST_DONE, PERSIST_QUEUED,
         VALID_TASKBAR_POSITIONS,
     };
+    use crate::lan_control::model::{DEFAULT_LAN_PORT, MAX_LAN_PORT, MIN_LAN_PORT};
     use std::sync::atomic::Ordering;
 
     // ── 防复发断言的判据 ────────────────────────────
@@ -2233,6 +2260,8 @@ mod tests {
             taskbar_position: "middle".to_string(),
             low_battery_thresholds: vec![10, 10, 101],
             low_battery_refresh_secs: 9,
+            // 端口 0：裸 `#[serde(default)]` 会给到的值，字段注释承诺「端口不可为 0」。
+            lan_control_port: 0,
             ..Default::default()
         };
         cfg.device_names
@@ -2248,6 +2277,10 @@ mod tests {
         assert_eq!(cfg.taskbar_position, "auto_right");
         assert_eq!(cfg.low_battery_thresholds, default_battery_thresholds());
         assert_eq!(cfg.low_battery_refresh_secs, default_battery_refresh_secs());
+        assert_eq!(
+            cfg.lan_control_port, DEFAULT_LAN_PORT,
+            "端口 0 必须兜回默认值"
+        );
 
         assert!(cfg.auto_start, "归一化不得触碰无关字段");
         assert_eq!(
@@ -2272,6 +2305,8 @@ mod tests {
             taskbar_position: "fixed_right".to_string(),
             low_battery_thresholds: vec![100, 0, 50],
             low_battery_refresh_secs: 3600,
+            // ✓ 端口区间下边界 1024 是用户可配值，归一化必须原样保留（上边界见下面那段）。
+            lan_control_port: MIN_LAN_PORT,
             ..Default::default()
         };
         let before = cfg.clone();
@@ -2287,11 +2322,45 @@ mod tests {
         assert!(!normalize_config(&mut lo));
         assert_eq!(lo.low_battery_refresh_secs, 10, "下边界 10 秒必须被接受");
 
+        // 端口区间上边界：65535 合法。判据：区间必须是闭区间——写成 `..` 时上界
+        // 自身被排除，本条立刻转红（下边界见上面 `lan_control_port: MIN_LAN_PORT`）。
+        let mut hi = Config {
+            lan_control_port: MAX_LAN_PORT,
+            ..Default::default()
+        };
+        assert!(!normalize_config(&mut hi), "上边界端口不应被报告替换");
+        assert_eq!(hi.lan_control_port, MAX_LAN_PORT, "上边界 65535 必须被接受");
+
         // 默认配置本身必须全合法：否则每次启动都会「静默修正」一次自己的默认值
         let mut d = Config::default();
         assert!(
             !normalize_config(&mut d),
             "Config::default() 必须是归一化的不动点，否则默认值与前端口径不一致"
+        );
+    }
+
+    /// 判据：未写 LAN 字段的旧配置加载后必须「关闭 + 默认端口 + 自动网卡」。
+    #[test]
+    fn lan_control_fields_default_to_disabled() {
+        let cfg: Config =
+            toml::from_str("auto_start = false\n").expect("缺字段必须走 serde default");
+        assert!(!cfg.lan_control_enabled);
+        assert_eq!(cfg.lan_control_port, DEFAULT_LAN_PORT);
+        assert_eq!(cfg.lan_control_interface, "");
+    }
+
+    /// 判据：落盘的脏端口在 `normalize_config` 里归一回默认值，且幂等。
+    #[test]
+    fn normalize_config_clamps_invalid_lan_port() {
+        let mut cfg = Config {
+            lan_control_port: 80,
+            ..Config::default()
+        };
+        assert!(normalize_config(&mut cfg), "非法端口必须报告已替换");
+        assert_eq!(cfg.lan_control_port, DEFAULT_LAN_PORT);
+        assert!(
+            !normalize_config(&mut cfg),
+            "归一后再次调用不应报变化（幂等）"
         );
     }
 

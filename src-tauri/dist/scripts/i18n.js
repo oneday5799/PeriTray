@@ -1,11 +1,25 @@
 /* i18n.js — 界面文案装载与替换：向后端取当前语言包、套用 data-i18n 标记、提供 t()/tf()
- * 加载序 1/9（settings）· 1/5（popup），必须在 common.js 之前（本页其它脚本的顶层代码都要用 t()）
- * 提供：i18nLoad() / t() / tf() / applyI18n() / i18nLocale() / i18nReady()
+ * 加载序 1/10（settings）· 1/8（popup）· 1/2（login），必须在 common.js 之前（本页其它脚本的顶层代码都要用 t()）
+ * 提供：i18nLoad() / i18nUsePack() / t() / tf() / applyI18n() / i18nLocale() / i18nReady()
  * applyI18n() 只有四条通道：data-i18n（改文本）与 -placeholder / -aria-label / -tip（三条改属性）
  * ✗ 不得新增 data-i18n-html 一类通道：语言包来自外部翻译 PR，把包内值当 HTML 注入
  *   等于给翻译来源开一条 DOM 注入面（与 popup-devices.js 的占位块同口径）
  * 依赖：无（invoke 能力在 i18nLoad() 调用时才经 getInvoke() 取，允许 common.js 后加载）*/
 const I18N = { locale: "zh-CN", strings: null, loaded: false };
+
+// ✓ 判据：整包落地的唯一入口——校验 `strings` 是对象、写 `I18N` 三字段、同步 `<html lang>`；
+//   包不合形状时返回 false 且一个字段都不改。
+// 依据：登录页没有已认证通道，整包只能由引导载荷喂进来（`server.rs` 的 `bootstrap_payload`
+//   与 `get_locale_pack` 同源）；把这段在消费端各抄一份，非中文主机上就会出现「文案翻对而 lang 错」。
+// 位置：`i18nLoad` 与 `lan-login.js` 的 `applyStrings` 都调本函数，✗ 不得有第三份。
+window.i18nUsePack = function (pack) {
+  if (!pack || !pack.strings || typeof pack.strings !== "object") return false;
+  I18N.locale = pack.locale || I18N.locale;
+  I18N.strings = pack.strings;
+  I18N.loaded = true;
+  document.documentElement.setAttribute("lang", I18N.locale);
+  return true;
+};
 
 async function i18nLoad(force = false) {
   if (I18N.loaded && !force) return true;
@@ -16,12 +30,7 @@ async function i18nLoad(force = false) {
   }
   try {
     const pack = await invoke("get_locale_pack");
-    if (pack && pack.strings && typeof pack.strings === "object") {
-      I18N.locale = pack.locale || I18N.locale;
-      I18N.strings = pack.strings;
-      I18N.loaded = true;
-      document.documentElement.setAttribute("lang", I18N.locale);
-    } else {
+    if (!window.i18nUsePack(pack)) {
       console.warn("[i18n] get_locale_pack returned no usable pack:", pack);
     }
   } catch (e) {

@@ -74,7 +74,7 @@ const LANG_KEY_RE = /^lang\.[a-z]{2}-[A-Z]{2}$/;
 //   ⚠ 文档里的命名空间清单落后过两次（`app.`、`dialog.` 都是先落键、无人回头补清单），
 //   而闸门只读本表 ⇒ 两处不一致时以本表为准，补段名必须同步回改文档。
 const NAMESPACES = [
-  "app", "common", "dialog", "enum", "error", "lang", "notify",
+  "app", "common", "dialog", "enum", "error", "lan", "lang", "notify",
   "popup", "settings", "taskbar", "toast", "tray",
 ];
 const LANG_CODES = ["zh-CN", "en-US"]; // 与 src-tauri/src/i18n.rs 的 locale_codes() 文本对账

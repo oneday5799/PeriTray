@@ -1,6 +1,6 @@
 /* popup-audio.js — 主窗口·音量控制 tab：设备/会话音量滑块渲染与调节/mute 切换/
  *            滚轮微调与 tooltip/强制静音记账/volume-changed 监听
- * 加载序 3/5 · 提供：loadAudioDevices()/loadAudioSessions()（render* 为内部函数）
+ * 加载序 6/8 · 提供：loadAudioDevices()/loadAudioSessions()（render* 为内部函数）
  * 依赖：common.js(getInvoke/onTauriEvent/describeShortcutError/attachSessionTooltip/showToast/errDetail/createSubmenuShell/
  *       formatDeviceName/registerContextMenu/clampMenuPosition/hideAllContextMenus/
  *       showDeviceInfoDialog/createDialog/closeDialog/bindShortcutRecorder/attachTooltip)
@@ -56,23 +56,99 @@ registerContextMenu({ get menu() { return activeAudioMenu; }, set menu(v) { acti
 
 // ── 音量滑块工具（本页专属，自 common.js 迁入） ──────────────
 
-// 节流：首次立即执行，后续在 delay 窗口内合并且窗口末补发最后一次
+// 节流 + 在途串行：首次立即执行，窗口内的后续调用合并成窗口末的一次补发。
+// ✓ 判据：窗口内攒下的**最新**参数是唯一的待发末值，上一笔落地后补发 ⇒ 旧值不得在新值之后落地。
+// ✗ 同一目标在上一笔没落地前不得发出下一笔——拖动腿、解静音补发腿与静音切换的离散腿（走 `.now`）
+//   全部经本包装发出，任何绕开的直调都让这条判据当场失守。
+// 依据：滑块每帧派发一次 input，而一次音量写入是一次网络往返（局域网侧走 HTTP，
+//   耗时可远超 100/150ms 的窗口）；两支并发请求到达后端的先后序无人保证，
+//   慢的那支若是旧值就会把新值盖回去——滑条停稳、系统音量却停在半路。
+// ✓ 判据：`.now(...args)` 是离散动作的具名入口——入口即丢弃已攒的待发末值（连同它排下的定时器），
+//   等在途那笔 settle 后占住同一闸门发出本笔，返回「本笔落地」的 Promise（成败都算落地）。
+// 依据：离散动作按定义就是更新的用户意图，待发末值属于更早的拖动帧；本笔落不完，
+//   紧随其后的读回就会把写前音量当现值画回去。等待期间不补发拖动值也是同一条判据——
+//   否则连续拖动能把本笔无限延后。
+// ⚠ 返回非 thenable 的 fn 走不到在途分支 ⇒ 与纯定时器节流逐帧等价，同步调用点行为零变化；
+//   `.now` 在这种 fn 上同样同步落地、返回已完成的 Promise。
+// 位置：本函数是本文件节流与在途序的唯一实现点，✗ 音量侧不再另立第二张在途登记表。
 function throttle(fn, delay) {
   let lastCall = 0;
   let timer = null;
-  return function(...args) {
-    const now = Date.now();
-    if (now - lastCall >= delay) {
-      lastCall = now;
-      fn.apply(this, args);
+  let inFlight = false;
+  let pending = null;
+  let gate = null;
+  // ⚠ 离散腿（`.now`）的排队计数：非零期间 onSettled 不补发待发末值——否则连续拖动会让
+  //   每一次 settle 都立刻排上下一个音量写入，离散腿永远轮不到发。
+  let nowWaiting = 0;
+
+  const onSettled = () => {
+    inFlight = false;
+    if (nowWaiting || !pending || timer) return;
+    const wait = delay - (Date.now() - lastCall);
+    if (wait > 0) {
+      timer = setTimeout(flush, wait);
     } else {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        lastCall = Date.now();
-        fn.apply(this, args);
-      }, delay - (now - lastCall));
+      flush();
     }
   };
+
+  const invoke = (args) => {
+    lastCall = Date.now();
+    const ret = fn.apply(null, args);
+    if (ret && typeof ret.then === "function") {
+      inFlight = true;
+      // ✓ 判据：成功与失败都要放行闸门，并把「已落地」交给 `.now` 的等待腿。
+      // 依据：只挂 then 会让一次失败的请求把闸门永久悬住 ⇒ 之后再也发不出音量写入。
+      gate = new Promise((resolve) => {
+        ret.then(
+          () => { onSettled(); resolve(); },
+          () => { onSettled(); resolve(); }
+        );
+      });
+      return gate;
+    }
+    onSettled();
+    return null;
+  };
+
+  function flush() {
+    timer = null;
+    // 在途未落地：补发交给 onSettled，✗ 不得在这里另排一支定时器绕过串行。
+    if (inFlight || !pending) return;
+    const args = pending;
+    pending = null;
+    invoke(args);
+  }
+
+  const wrapper = function (...args) {
+    if (Date.now() - lastCall >= delay && !inFlight && !timer && !pending) {
+      invoke(args);
+      return;
+    }
+    pending = args;
+    // 补发点仍锚在「上一笔发出 + delay」，✗ 不得改成从本次调用起算（会把窗口拉长）。
+    if (!timer) timer = setTimeout(flush, Math.max(0, delay - (Date.now() - lastCall)));
+  };
+
+  wrapper.now = (...args) => {
+    // ✓ 判据：丢弃待发末值只在入口做一次，并连它排下的定时器一起撤。
+    // 依据：写在重试腿里会把等待期间新到的拖动帧（比本笔更新的值）一并吞掉；定时器留着
+    //   则本笔在途时白触发一次 flush。
+    pending = null;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    nowWaiting += 1;
+    const issue = () => {
+      // onSettled 在 resolve 之前同步跑，这里读到的已是「下一笔在途」的状态。
+      if (inFlight) return gate.then(issue);
+      nowWaiting -= 1;
+      return invoke(args) || Promise.resolve();
+    };
+    return issue();
+  };
+  return wrapper;
 }
 
 // 按当前值渲染滑轨填充渐变
@@ -82,9 +158,17 @@ function updateSliderGradient(slider) {
   slider.style.setProperty("--track-color", `linear-gradient(to right, #0078d7 0%, #0078d7 ${percentage}%, var(--slider-track, #e0e0e0) ${percentage}%, var(--slider-track, #e0e0e0) 100%)`);
 }
 
-document.addEventListener("mouseup", () => {
+// 拖动态的文档级兜底：手指/鼠标在滑块外面抬起时，节点自身收不到结束事件。
+// ✓ 判据：兜底腿与节点腿同用 pointer 事件。
+// ✗ 不得只留 `mouseup`。
+// 依据：触摸抬手派发的是 `pointerup`，`mouseup` 只是兼容事件——浏览器把触摸手势判给
+//   滚动时根本不补发它；漏一条就会让 `_isDragging` 永久停在 true（回写守卫从此长开）。
+//   `pointercancel` 是同一缺口的另一条腿：手势被系统接管时既无 pointerup 也无 mouseup。
+function clearAllSliderDrag() {
   document.querySelectorAll('input[type="range"]').forEach(s => { s._isDragging = false; });
-});
+}
+document.addEventListener("pointerup", clearAllSliderDrag);
+document.addEventListener("pointercancel", clearAllSliderDrag);
 
 function updateSessionCard(session) {
   const cards = document.querySelectorAll(".card.session");
@@ -185,7 +269,15 @@ function applyAudioDeviceChange(device) {
 }
 
 function updateSliderValue(slider, volume) {
-  if (slider && document.activeElement !== slider) {
+  // ✓ 判据：拖动中的滑块不得回写 value。
+  // 依据：拖动途中 `volume-changed` 与整卡刷新腿都会到达，回写会把拇指底下的当前值盖成
+  //   上一次往返的旧值。`activeElement` 那道守卫在触摸下不可靠（range 是否聚焦随浏览器而定），
+  //   所以必须叠加 `_isDragging`。
+  // 位置：全部回写腿（volume-changed 应用 / 设备卡 reconcile / 卡内 change 回灌 / 会话卡 /
+  //   会话 reconcile）共用本函数这一个写点，判据只落一次，✗ 调用点不再各判一遍。
+  // ⚠ 建卡初值由 createAudioDeviceCard / createAudioSessionCard 直写 slider.value、不经这里——
+  //   新建节点无脏态，不判拖动。
+  if (slider && !slider._isDragging && document.activeElement !== slider) {
     slider.value = fineAdjustEnabled ? Math.round(volume * 1000) / 10 : Math.round(volume * 100);
     updateSliderGradient(slider);
   }
@@ -267,19 +359,45 @@ function createSliderTooltip(slider) {
     if (!slider._isDragging) hideTooltip();
   });
 
-  slider.addEventListener("mousedown", () => {
-    slider._isDragging = true;
-    showTooltip();
-  });
-
-  slider.addEventListener("mouseup", () => {
+  // ✓ 判据：拖动态由 pointer 事件驱动（`pointerdown` 起、`pointerup`/`pointercancel`/
+  //   `lostpointercapture` 落），✗ 不得只绑 mouse 腿。
+  // 依据：触摸拖动中途不保证有 mouse 兼容事件，`_isDragging` 会停在 true，
+  //   于是 `updateSliderValue` 的回写守卫长开、界面再也跟不上后端。
+  const endDrag = (e) => {
     slider._isDragging = false;
-    if (slider.matches(":hover")) {
+    // ⚠ 触摸没有真正的悬停：抬起后 `:hover` 常仍为真（粘滞悬停），沿用鼠标那条判定会把
+    //   tooltip 永久留在屏幕上。非 mouse 的 pointerType 一律按「已离开」处理。
+    if (e && e.pointerType && e.pointerType !== "mouse") {
+      hideTooltip();
+    } else if (slider.matches(":hover")) {
       showTooltip();
     } else {
       hideTooltip();
     }
+  };
+
+  slider.addEventListener("pointerdown", (e) => {
+    slider._isDragging = true;
+    // 捕获后 pointerup/pointercancel 恒派发到本节点：拇指滑出滑条宽度也不会丢结束事件。
+    // ⚠ 捕获失败（指针已失效）不影响拖动本身，输入值仍由 input 事件驱动 ⇒ 忽略返回值。
+    if (slider.setPointerCapture) {
+      try { slider.setPointerCapture(e.pointerId); } catch (_) {}
+    }
+    showTooltip();
   });
+
+  slider.addEventListener("pointerup", endDrag);
+
+  // 手势被系统接管（滚动/长按菜单）：没有末值可发，直接收摊。
+  slider.addEventListener("pointercancel", () => {
+    slider._isDragging = false;
+    hideTooltip();
+  });
+
+  // ✓ 判据：`lostpointercapture` 也必须复位拖动态。
+  // 依据：捕获可能因元素被移除或指针异常消失而释放，此时不会有 `pointerup`；
+  //   漏一条 = 复用的卡片带着脏 `_isDragging` 进入下一轮。
+  slider.addEventListener("lostpointercapture", () => { slider._isDragging = false; });
 
   slider.addEventListener("blur", () => {
     slider._isDragging = false;
@@ -288,6 +406,10 @@ function createSliderTooltip(slider) {
 
   slider.addEventListener("input", showTooltip);
 
+  // ✓ 判据：滚轮腿自己写值，并成对派发 `input` + `change` 两枚事件。
+  // 依据：Chromium / Edge 实测原生滚轮对 `input[type=range]` 既不改值也不派发任何事件，
+  //   值与两枚事件全由本腿产出；漏掉 `change` 就没有收尾腿——回滚写进模型的真值无人读回
+  //   （两枚守卫见 `updateSliderValue`，收尾口径见 `rollbackDeviceVolume`）。
   slider.addEventListener("wheel", (e) => {
     e.preventDefault();
     const min = parseFloat(slider.min);
@@ -301,6 +423,7 @@ function createSliderTooltip(slider) {
     val = Math.min(Math.max(val, min), max);
     slider.value = val;
     slider.dispatchEvent(new Event("input"));
+    slider.dispatchEvent(new Event("change"));
   }, { passive: false });
 }
 
@@ -351,14 +474,23 @@ async function showAudioContextMenu(x, y, device) {
   });
   menu.appendChild(hideItem);
 
-  const shortcutItem = document.createElement("div");
-  shortcutItem.className = "context-menu-item";
-  shortcutItem.textContent = t("popup.volume.shortcut");
-  shortcutItem.addEventListener("click", () => {
-    hideAllContextMenus();
-    showDeviceShortcutDialog(device);
-  });
-  menu.appendChild(shortcutItem);
+  // ✓ 判据：快捷键项在局域网运行时**整项不构造**。
+  // ✗ 不是「构造出来再提示」。
+  // 依据：录制依赖主机的全局热键钩子与 `shortcut-recorded` 事件，而 `set_device_shortcut`
+  //   不在远程命令白名单里（远端点它必然 403）；远程录制要把按键回传网页，这份复杂度换不到收益。
+  // 连带：局域网页面永不构造 `bindShortcutRecorder` ⇒ 不登记 `shortcut-recorded` 监听，
+  //   与传输层「不转发该事件」的白名单自洽。
+  // 位置：运行时判据的唯一实现点在 lan-transport.js 的 window.isLanRuntime，这里只问一次。
+  if (!window.isLanRuntime()) {
+    const shortcutItem = document.createElement("div");
+    shortcutItem.className = "context-menu-item";
+    shortcutItem.textContent = t("popup.volume.shortcut");
+    shortcutItem.addEventListener("click", () => {
+      hideAllContextMenus();
+      showDeviceShortcutDialog(device);
+    });
+    menu.appendChild(shortcutItem);
+  }
 
   // 空间音效（实验性，设置页开关控制）：查询当前格式后追加子菜单；接口不可用时降级为系统设置入口
   if (spatialSoundEnabled) {
@@ -372,6 +504,9 @@ async function showAudioContextMenu(x, y, device) {
       fallbackItem.textContent = t("popup.volume.spatial-system");
       fallbackItem.addEventListener("click", () => {
         hideAllContextMenus();
+        // ✓ 判据：`open_url("ms-settings:...")` 打开的是主机自己的设置页 ⇒ 局域网侧只提示、
+        //   ✗ 不发命令（远端发出去也只会 403，且弹的是无人看见的窗口）。
+        if (window.isLanRuntime()) { window.showLanHostOnlyToast(); return; }
         const isDefault = audioDevices.find(d => d.id === device.id)?.is_default;
         const url = isDefault ? "ms-settings:sound-defaultoutputproperties" : "ms-settings:sound-devices";
         invoke("open_url", { url }).catch(() => {});
@@ -545,6 +680,8 @@ async function loadAudioDevices() {
     hiddenAudioDevices = cfg.hidden_audio_devices || [];
     audioDeviceNames = cfg.device_names || {};
     deviceShortcuts = cfg.device_shortcuts || {};
+    // 界面已与后端真值重新对齐 ⇒ 解除音量写腿的「本轮已报」锁（判据在 `volumeWriteFaulted` 头注释）。
+    volumeWriteFaulted.clear();
     // ✓ 右键菜单「钉到任务栏/移出任务栏」要判当前状态 ⇒ 设备就绪后拉一次共用名单。
     //    不 await：菜单在用户右键时才用，届时早已拿到；不阻塞音量页首屏。
     window.refreshTaskbarPinnedNames();
@@ -641,6 +778,8 @@ function createAudioDeviceCard(device) {
   slider.value = Math.round(device.volume * 100);
 
   const throttledSetDeviceVolume = throttle(setDeviceVolume, 150);
+  // ✓ 判据：每个 input 帧在此同步记下本卡最新拖动意图，解除静音的补发腿只发它（依据见补发腿注释）。
+  let latestVolume = null;
 
   slider.addEventListener("input", (e) => {
     const value = parseFloat(e.target.value) / 100;
@@ -649,20 +788,26 @@ function createAudioDeviceCard(device) {
     const wasMuted = dev.is_muted;
     const targetMuted = value <= 0;
     dev.volume = value;
+    latestVolume = value;
     updateSliderGradient(e.target);
     if (!dev.permanentMute && wasMuted && !targetMuted) {
       dev.is_muted = false;
       // 保序锚点：解除静音落地后再补发最终值，规避静音锁开启时后端"只许降"钳制竞态
       setDeviceMute(dev.id, false).then(() => {
-        setDeviceVolume(dev.id, value);
+        // ✓ 判据：补发同样走节流包装，且实参取闭包里的 `latestVolume`（本卡最新意图）。
+        // ✗ 不得直调 setDeviceVolume 绕开在途串行，也不得现取 dev.volume 或本帧捕获值。
+        // 依据：setDeviceMute 的成功腿会把服务端读数回写 cur.volume——从 0 解除静音那一刻
+        //   服务端仍是 0，现取等于把拖动值清零；捕获值落地时手指已拖到更新处，旧值会顶掉
+        //   pending 里的新值，「旧值不得在新值之后落地」当场破功（串行判据见 throttle 头）。
+        throttledSetDeviceVolume(dev.id, latestVolume);
       });
+    } else if (!dev.permanentMute) {
+      // ✓ 判据：解除静音帧只由补发腿写一笔，与这条即时写腿互斥（if / else if），每帧至多一笔。
+      throttledSetDeviceVolume(dev.id, value);
     }
     updateMuteButton(muteBtn, dev.is_muted, dev.volume, dev.permanentMute);
     if (dev.permanentMute && forceMuteDevices.includes(dev.name)) {
       forceMutePrevVolume[dev.name] = value;
-    }
-    if (!dev.permanentMute) {
-      throttledSetDeviceVolume(dev.id, value);
     }
   });
   slider.addEventListener("change", () => {
@@ -683,7 +828,7 @@ function createAudioDeviceCard(device) {
   muteIcon.className = "mute-icon";
   muteIcon.innerHTML = device.is_muted ? getMuteIcon() : getVolumeIcon(device.volume);
   muteBtn.appendChild(muteIcon);
-  muteBtn.addEventListener("click", () => toggleDeviceMute(device.id));
+  muteBtn.addEventListener("click", () => toggleDeviceMute(device.id, throttledSetDeviceVolume));
   controls.appendChild(muteBtn);
   attachTooltip(muteBtn, muteStateText(device.is_muted, device.volume));
 
@@ -698,6 +843,15 @@ function createAudioDeviceCard(device) {
   card.addEventListener("contextmenu", (e) => {
     e.preventDefault();
     showAudioContextMenu(e.clientX, e.clientY, device);
+  });
+
+  // ✓ 判据：触屏没有右键 ⇒ 按钮的 openFn 按 `card.dataset.deviceId` **现查**数据对象，
+  //   ✗ 不闭包捕获建卡时的 device（reconcileCards 复用卡片、数据对象每轮换新）。
+  //   上面的 contextmenu 腿保留原样：桌面有鼠标，且它不参与局域网渲染。
+  // 位置：按钮构造与挂载全在 popup-lan.js 的 appendLanMenuButton，本机运行时返回 null。
+  window.appendLanMenuButton(card, (x, y) => {
+    const dev = audioDevices.find((d) => d.id === card.dataset.deviceId);
+    if (dev) showAudioContextMenu(x, y, dev);
   });
 
   return card;
@@ -907,6 +1061,12 @@ function createAudioSessionCard(session) {
     e.preventDefault();
     showSessionContextMenu(e.clientX, e.clientY, session);
   });
+  // ✓ 判据：同音频设备卡——按 `card.dataset.sessionId` 现查会话对象。
+  // ✗ 不闭包捕获 session。
+  window.appendLanMenuButton(card, (x, y) => {
+    const sess = audioSessions.find((s) => s.id === card.dataset.sessionId);
+    if (sess) showSessionContextMenu(x, y, sess);
+  });
   return card;
 }
 
@@ -1007,14 +1167,73 @@ async function setSessionDevice(session, direction, deviceId) {
   }
 }
 
+// 音量写腿的「本轮已报」锁：记下正在被同一故障拖累的设备。
+// ✓ 判据：一轮写入连发（一次拖动的 input 帧、一次静音恢复的补发笔）至多一条 toast、一次真值回滚；
+//   锁只在界面与后端真值重新对齐时解除——写入成功腿清该设备，`loadAudioDevices` 整表读回清全部。
+// ⚠ 同一故障持续期内的第二轮拖动不再上屏、也不再回滚（乐观值暂留，到下一次整表读回才对齐）。
+// 依据：`throttle(setDeviceVolume, 150)` 把连发压成一笔在途 + 末值补发，服务不可达时每笔都失败，
+//   逐笔上屏会把一条原因刷成十几遍、逐笔读回还会与仍在途的拖动笔互相覆盖。
+// 位置：音量写腿的失败去重只在本 Set，✗ 调用点不得再各写一份计时器或计数。
+const volumeWriteFaulted = new Set();
+
 async function setDeviceVolume(deviceId, volume) {
   const invoke = getInvoke();
   if (!invoke) return;
   try {
     await invoke("set_device_volume", { deviceId, volume });
+    volumeWriteFaulted.delete(deviceId);
   } catch (e) {
     console.error("Failed to set volume:", e);
+    if (volumeWriteFaulted.has(deviceId)) return;
+    volumeWriteFaulted.add(deviceId);
+    showToast(tf("popup.volume.set-volume-failed", { detail: errDetail(e) }), null, true);
+    await rollbackDeviceVolume(invoke, deviceId, volume);
   }
+}
+
+// 音量乐观写的反向补偿：写失败后把该设备的音量改回服务端真值。
+// ✓ 判据：回滚只读服务端真值，
+// ✗ 不得改回「本轮拖动前的本地值」——滑块 input 已把乐观值写进
+//   `audioDevices`，本地链上没有任何一格存过可信的写前值。
+// ✓ 判据：反向补偿只在模型里仍是本笔留下的乐观值时才落地（实参 `volume` = 本笔的目标值），
+// ✗ 不得无条件盖真值——从写失败到 `get_audio_devices` 往返之间，滑块 `input` 腿还能把更晚的
+//   乐观值写进模型，无条件回滚等于让更早那次失败的真值顶掉更晚的用户意图。
+// 依据：`throttle` 的 `inFlight` 只串行写腿、不保护模型层（模型格在 input 帧同步改写）；
+//   后端没改音量就不会发 `volume-changed` / `audio-devices-changed`（两条回灌腿都不会到），
+//   所以界面唯一的真相来源是再读一次 `get_audio_devices`（与 `setDeviceMute` 成功腿同一形状）。
+// 位置：音量乐观写的反向补偿只在这一支；节流与在途串行仍在 `throttle`，✗ 不在这里另立。
+async function rollbackDeviceVolume(invoke, deviceId, volume) {
+  let devices;
+  try {
+    devices = await invoke("get_audio_devices");
+  } catch (e) {
+    // ⚠ 真值也读不到时不再叠第二条 toast：同一故障已由上面那条上屏，此处只留 console。
+    //   界面暂留乐观值由「整表读回」腿（`loadAudioDevices`）与传输层离线口径兜。
+    console.error("Failed to re-read volume after write failure:", e);
+    return;
+  }
+  // ✓ 判据：非数组载荷与读失败走同一条腿（留 console、直接 return），本支 ✗ 不得向上抛穿写腿。
+  // 依据：`devices.find` 在 try 之外，`lan-transport` 允许「成功但 `data: null`」的合法形态，
+  //   抛穿会把整支 `setDeviceVolume` 转成 reject，并给 `toggleDeviceMute` 那条
+  //   「`.now` 能抛的只有两种」的枚举添上第三种（判据见那里）。
+  // 位置：回滚腿的容错只在这一处，✗ 调用点不再各判一遍 `Array.isArray`。
+  if (!Array.isArray(devices)) {
+    console.error("Failed to re-read volume after write failure: non-array payload");
+    return;
+  }
+  const fresh = devices.find(d => d.id === deviceId);
+  const cur = audioDevices.find(d => d.id === deviceId);
+  // ⚠ 不等 = 往返窗口里已有更晚的意图进模型 ⇒ 本笔回滚作废：不动模型也不上屏
+  //   （判据见函数头），屏幕上继续留那条更晚的乐观值。
+  if (cur && cur.volume !== volume) return;
+  if (fresh && cur) cur.volume = fresh.volume;
+  // ✓ 判据：回滚落在守卫期内时，真值由 `change` 腿的「blur + 读回」收尾，两枚守卫各有一条腿交还：
+  //   `_isDragging` 由指针抬起后原生派发的 `change` 覆盖，
+  //   `document.activeElement === slider` 由同一条腿里的 `blur` 覆盖。
+  // 依据：滚轮与键盘改值不经指针事件，靠 `createSliderTooltip` 的滚轮腿自己派发 `change`；
+  //   少这一枚，聚焦中的滚轮微调会把拇指永久留在假值上，而 `updateMuteButton` 不受该守卫
+  //   保护、按真值画 ⇒ 界面自相矛盾。
+  renderAudioDevices();
 }
 
 async function setDeviceMute(deviceId, muted) {
@@ -1035,7 +1254,9 @@ async function setDeviceMute(deviceId, muted) {
   }
 }
 
-async function toggleDeviceMute(deviceId) {
+// volumeWriter = 本卡滑块的节流包装：恢复音量是经它具名的 `.now` 入口发出的离散一笔
+//（串行与丢弃待发末值的判据在 throttle 头，这里只引用）。
+async function toggleDeviceMute(deviceId, volumeWriter) {
   const invoke = getInvoke();
   if (!invoke) return;
   const cur = audioDevices.find(d => d.id === deviceId);
@@ -1049,13 +1270,26 @@ async function toggleDeviceMute(deviceId) {
     }
     await invoke("toggle_device_mute", { deviceId });
     if (wasLocked) {
-      if (isForceMute) {
-        const intended = forceMutePrevVolume[devName];
-        if (intended != null) {
-          await setDeviceVolume(deviceId, intended);
+      // ✓ 判据：恢复音量的两笔都必须 await `.now` 落地后才走 get_audio_devices 回灌。
+      // 依据：回灌读的是后端当时的音量，本笔没落地就会把写前值画回滑条；
+      //   绕开 `.now` 直调则与拖动腿并发、旧值可后落地。
+      // ⚠ prevVolume 取的是本地 cur.volume——input 帧已同步写过它，`.now` 之前无需再读一次。
+      // ✓ 判据：恢复腿失败就地吞掉、继续走读回。
+      // 依据：这条 await 能抛的只有两种——调用点漏传 volumeWriter（TypeError）、`fn` 同步抛异常；
+      //   网络往返的失败到不了这里（`.now` 返回的 gate 成败两腿都 resolve）。两种都不改变
+      //   「静音已经切换」这个事实，而让它冒到外层 catch 会让卡片停在「没按到的静音态」——
+      //   紧随的 get_audio_devices 读回才是界面唯一的真相来源。
+      try {
+        if (isForceMute) {
+          const intended = forceMutePrevVolume[devName];
+          if (intended != null) {
+            await volumeWriter.now(deviceId, intended);
+          }
+        } else {
+          await volumeWriter.now(deviceId, prevVolume != null ? prevVolume : 0);
         }
-      } else {
-        await setDeviceVolume(deviceId, prevVolume != null ? prevVolume : 0);
+      } catch (e) {
+        console.error("Failed to restore volume after mute toggle:", e);
       }
     }
     const devices = await invoke("get_audio_devices");

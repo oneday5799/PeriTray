@@ -18,6 +18,7 @@ mod device;
 mod device_data;
 mod device_identity;
 mod i18n;
+mod lan_control;
 #[cfg(target_os = "windows")]
 mod media_activate;
 mod popup;
@@ -343,6 +344,10 @@ fn watchdog_self_restart() {
     // `request_shutdown` 内部是 **PostMessageW 异步投递、不等待**，
     // 故在「主线程已僵死」的本场景下也不会卡住看门狗线程。
     crate::audio_notify::request_shutdown();
+    // 局域网关停：投递进 actor 队列即返回，✗ 不在此 await（判据见 `lan_control::request_shutdown`）。
+    // ✓ 次序判据：必须在 `flush_persist()` 之前——本腿绕过 `RunEvent::Exit` 直接 `process::exit`，
+    //   落盘跑完之后再投就无人排空，远端写停在「命令回 200 但改动永远不落盘」那一档。
+    crate::lan_control::request_shutdown();
     let exe = std::env::current_exe().unwrap_or_default();
     if exe.as_os_str().is_empty() {
         // 走 process::exit 不经过 RunEvent::Exit，故此处显式排空日志与配置落盘队列
@@ -923,6 +928,14 @@ fn main() {
             commands::set_device_info,
             commands::change_device_group,
             commands::toggle_group_hidden,
+            // 局域网控制（本机管理面）：状态读取 / 网卡枚举 / 三字段唯一写入口
+            commands::get_lan_control_status,
+            commands::get_lan_control_interfaces,
+            commands::set_lan_control_options,
+            // 访问码读取（即档位读数）/ 自定义（记住与切无码）/ 重置
+            commands::get_lan_control_access_code,
+            commands::set_lan_control_access_code,
+            commands::reset_lan_control_access_code,
             // 蓝牙
             commands::connect_bluetooth_device,
             commands::disconnect_bluetooth_device,
@@ -1002,6 +1015,9 @@ fn main() {
             crate::a2dp_sink::init(app.handle());
             process::append_log("[main] a2dp_sink initialized");
             crate::shortcut::register_shortcuts(app.handle());
+            // 局域网控制装配：建槽位 + 装本机监听 + 建生命周期 actor（绑定与恢复都在
+            // actor 的消费任务里跑，不在本线程，判据见 lan_control::install）
+            crate::lan_control::install(app.handle());
             if !is_autostart {
                 popup::open_popup(app.handle(), "devices");
             }
@@ -1046,6 +1062,12 @@ fn main() {
             crate::audio_notify::request_shutdown();
             // A2DP 连接由控制器线程收尾（对象析构可能阻塞，不在此同步等）
             crate::a2dp_sink::request_shutdown();
+            // 局域网服务关停：投递进 actor 队列即返回，✗ 不在此 await（判据见
+            // lan_control::request_shutdown）。✓ 无参形态与同族的 audio_notify / a2dp_sink
+            // 一致，哨兵窗口的关机腿共用同一入口（那里只有 hwnd，拿不到 AppHandle）。
+            // ✓ 次序判据：必须在 set_exiting 之后——闸先立起来，关停链里的自发广播才会
+            // 一律被拦（纪律 15）；反过来投在闸前，退出途中还会再叫醒一次主线程泵。
+            crate::lan_control::request_shutdown();
         }
         // 兜底 flush：`RunEvent::Exit` 是所有正常退出路径（含托盘菜单 `app.exit`）
         // 的必经点，在此等日志队列排空，避免丢掉关停路径的最后几行——

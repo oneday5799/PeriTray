@@ -1,8 +1,9 @@
 # 承重不变量登记表 —— 由 tools/check-comment-invariants.mjs 消费。
 #
 # 格式：<路径>	<锚点>	<标记>	<该处标记数>
-#   锚点 = 该注释最近的上层符号（fn / const / mod / impl），**不含行号** ——
-#   因为行号会随任何编辑漂移，锚定行号会让这份登记表在第一次改动后就全红。
+#   锚点 = 该注释之前最近一条被识别的符号声明（fn / const / mod 名，或 `<file>`、
+#   `X impl` 两种合成锚——合成语义的唯一口径见 tools/check-comment-invariants.mjs
+#   的锚名注释），**不含行号** —— 行号会随任何编辑漂移，锚定行号会让本表第一次改动就全红。
 #   符号名稳定 ⇒ 登记表可长期当回归防线。
 #
 # 断言：本表与代码不符（锚点丢失 / 单点计数下降 / 全仓 ✗+✓ 总数低于表末 FLOOR）、
@@ -73,37 +74,69 @@ src-tauri/src/battery_notify.rs	mod tests	✗	1
 src-tauri/src/bluetooth.rs	fn find_paired_bluetooth_devices	✗	1
 src-tauri/src/bluetooth.rs	fn read_btc_battery_from_device_id	✗	1
 src-tauri/src/commands.rs	const TRAY_DEVICE_LIMIT	✗	1
+src-tauri/src/commands.rs	fn access_code_commands_land_file_before_memory	✓	2
+src-tauri/src/commands.rs	fn access_code_commands_land_file_before_memory	✗	1
+src-tauri/src/commands.rs	fn check_material_support	✓	1
+src-tauri/src/commands.rs	fn check_material_support	✗	1
 src-tauri/src/commands.rs	fn devices_for_taskbar	✗	1
 src-tauri/src/commands.rs	fn devices_for_taskbar_within	✓	1
 src-tauri/src/commands.rs	fn devices_for_taskbar_within	✗	3
 src-tauri/src/commands.rs	fn forced_refresh_ignores_a_perfectly_fresh_cache	✗	1
 src-tauri/src/commands.rs	fn get_config	✓	1
+src-tauri/src/commands.rs	fn get_lan_control_access_code	✓	2
+src-tauri/src/commands.rs	fn get_lan_control_access_code	✗	3
+src-tauri/src/commands.rs	fn get_lan_control_interfaces	✓	2
+src-tauri/src/commands.rs	fn get_lan_control_interfaces	✗	3
+src-tauri/src/commands.rs	fn get_lan_control_status	✓	2
+src-tauri/src/commands.rs	fn get_lan_control_status	✗	1
 src-tauri/src/commands.rs	fn get_locale_pack	✓	1
 src-tauri/src/commands.rs	fn get_locale_pack	✗	1
+src-tauri/src/commands.rs	fn get_music_state	✓	2
+src-tauri/src/commands.rs	fn get_music_state	✗	1
 src-tauri/src/commands.rs	fn get_pinned_taskbar_list	✓	1
 src-tauri/src/commands.rs	fn get_pinned_taskbar_list	✗	1
 src-tauri/src/commands.rs	fn get_taskbar_devices	✓	1
 src-tauri/src/commands.rs	fn get_taskbar_devices	✗	2
+src-tauri/src/commands.rs	fn lan_access_code_boundary_table	✗	3
+src-tauri/src/commands.rs	fn lan_admin_blocking_legs_stay_wrapped_and_async	✓	2
+src-tauri/src/commands.rs	fn lan_admin_blocking_legs_stay_wrapped_and_async	✗	1
+src-tauri/src/commands.rs	fn lan_admin_section_has_no_command_layer_config_write	✓	1
+src-tauri/src/commands.rs	fn lan_admin_section_has_no_command_layer_config_write	✗	1
+src-tauri/src/commands.rs	fn music_switch_session	✓	2
+src-tauri/src/commands.rs	fn music_switch_session	✗	2
 src-tauri/src/commands.rs	fn non_empty_device_cache_does_not_requery	✓	1
 src-tauri/src/commands.rs	fn open_url	✓	2
+src-tauri/src/commands.rs	fn parse_whole_pack	✓	1
+src-tauri/src/commands.rs	fn parse_whole_pack	✗	1
 src-tauri/src/commands.rs	fn pin_name_resolution_is_none_when_the_device_is_absent_everywhere	✓	1
 src-tauri/src/commands.rs	fn pin_name_resolution_is_none_when_the_device_is_absent_everywhere	✗	1
 src-tauri/src/commands.rs	fn pinned_taskbar_entry	✓	1
 src-tauri/src/commands.rs	fn pinned_toggle_adds_then_removes	✓	1
 src-tauri/src/commands.rs	fn pinned_toggle_is_the_inverse_of_the_display_predicate	✓	1
+src-tauri/src/commands.rs	fn read_stored_code	✓	6
+src-tauri/src/commands.rs	fn read_stored_code	✗	6
+src-tauri/src/commands.rs	fn remote_music_state_wire_is_six_keys_with_hex_string_cover	✓	2
+src-tauri/src/commands.rs	fn remote_music_state_wire_is_six_keys_with_hex_string_cover	✗	2
 src-tauri/src/commands.rs	fn resolve_pin_key_by_name	✓	1
 src-tauri/src/commands.rs	fn resolve_pin_key_by_name	✗	1
 src-tauri/src/commands.rs	fn set_device_info	✓	1
 src-tauri/src/commands.rs	fn set_device_info	✗	1
 src-tauri/src/commands.rs	fn set_hotkey_config	✗	2
+src-tauri/src/commands.rs	fn set_lan_control_access_code	✓	3
+src-tauri/src/commands.rs	fn set_lan_control_access_code	✗	4
+src-tauri/src/commands.rs	fn set_lan_control_options	✓	4
+src-tauri/src/commands.rs	fn set_lan_control_options	✗	4
+src-tauri/src/commands.rs	fn settings_side_options_wire_keeps_snake_case	✗	1
 src-tauri/src/commands.rs	fn taskbar_devices_snapshot_within	✗	1
 src-tauri/src/commands.rs	fn toggle_pinned_taskbar_device	✓	4
 src-tauri/src/commands.rs	fn toggle_pinned_taskbar_device	✗	2
 src-tauri/src/commands.rs	fn toggle_taskbar_device_pin	✓	3
 src-tauri/src/commands.rs	fn toggle_taskbar_device_pin	✗	3
 src-tauri/src/commands.rs	fn ttl_decides_between_cache_and_live_query	✓	1
-src-tauri/src/commands.rs	fn update_config	✓	2
-src-tauri/src/commands.rs	fn update_config	✗	2
+src-tauri/src/commands.rs	fn update_config	✓	3
+src-tauri/src/commands.rs	fn update_config	✗	3
+src-tauri/src/commands.rs	fn update_config_preserves_lan_fields_from_the_backend	✗	3
+src-tauri/src/commands.rs	mod tests	✗	1
 src-tauri/src/config.rs	const CONFIG_LOAD_ERROR	✗	1
 src-tauri/src/config.rs	const VALID_LANGUAGES	✗	1
 src-tauri/src/config.rs	const VALID_THEME_MODES	✓	1
@@ -141,13 +174,14 @@ src-tauri/src/config.rs	fn load_path_normalizes_invalid_language	✓	1
 src-tauri/src/config.rs	fn matches_pinned_taskbar	✓	1
 src-tauri/src/config.rs	fn migrate_taskbar_position_value	✓	1
 src-tauri/src/config.rs	fn migrate_taskbar_position_value	✗	1
-src-tauri/src/config.rs	fn migrate_taskbar_switch	✓	6
+src-tauri/src/config.rs	fn migrate_taskbar_switch	✓	7
 src-tauri/src/config.rs	fn migrate_taskbar_switch	✗	6
 src-tauri/src/config.rs	fn migration_is_noop_for_fresh_install	✓	1
 src-tauri/src/config.rs	fn migration_opens_switch_for_legacy_config_with_devices	✗	1
 src-tauri/src/config.rs	fn migration_touches_nothing_but_the_switch	✓	1
 src-tauri/src/config.rs	fn normalize_config	✓	2
 src-tauri/src/config.rs	fn normalize_config_backfills_core_name_key_for_legacy_entry	✓	1
+src-tauri/src/config.rs	fn normalize_config_clamps_invalid_lan_port	✓	1
 src-tauri/src/config.rs	fn normalize_config_keeps_valid_values_untouched	✓	1
 src-tauri/src/config.rs	fn normalize_config_replaces_invalid_values_field_by_field	✓	1
 src-tauri/src/config.rs	fn parse_config_text	✓	2
@@ -240,18 +274,504 @@ src-tauri/src/i18n.rs	fn locale_codes	✗	1
 src-tauri/src/i18n.rs	fn lookup_in	✓	1
 src-tauri/src/i18n.rs	fn lookup_in	✗	1
 src-tauri/src/i18n.rs	fn set	✓	1
+src-tauri/src/lan_control/assets.rs	<file>	✓	2
+src-tauri/src/lan_control/assets.rs	<file>	✗	1
+src-tauri/src/lan_control/assets.rs	const ASSETS	✓	1
+src-tauri/src/lan_control/assets.rs	const ASSETS	✗	2
+src-tauri/src/lan_control/assets.rs	const LAN_LOGIN_JS	✓	1
+src-tauri/src/lan_control/assets.rs	const LAN_LOGIN_JS	✗	1
+src-tauri/src/lan_control/assets.rs	const LOGIN_PATH	✓	1
+src-tauri/src/lan_control/assets.rs	const LOGIN_PATH	✗	2
+src-tauri/src/lan_control/assets.rs	const POPUP_PATH	✗	1
+src-tauri/src/lan_control/assets.rs	fn const_array_body	✗	1
+src-tauri/src/lan_control/assets.rs	fn every_page_reference_is_registered	✓	1
+src-tauri/src/lan_control/assets.rs	fn every_page_reference_is_registered	✗	1
+src-tauri/src/lan_control/assets.rs	fn js_string_names	✗	1
+src-tauri/src/lan_control/assets.rs	fn lan_music_animation_classes_agree_between_css_and_script	✓	1
+src-tauri/src/lan_control/assets.rs	fn lan_music_animation_classes_agree_between_css_and_script	✗	1
+src-tauri/src/lan_control/assets.rs	fn local_refs	✓	1
+src-tauri/src/lan_control/assets.rs	fn mime_of	✓	1
+src-tauri/src/lan_control/auth.rs	<file>	✓	2
+src-tauri/src/lan_control/auth.rs	<file>	✗	4
+src-tauri/src/lan_control/auth.rs	const NEEDLE	✗	2
+src-tauri/src/lan_control/auth.rs	const ORIGIN	✓	1
+src-tauri/src/lan_control/auth.rs	const ORIGIN	✗	1
+src-tauri/src/lan_control/auth.rs	const ORIGIN impl	✓	1
+src-tauri/src/lan_control/auth.rs	const ORIGIN impl	✗	1
+src-tauri/src/lan_control/auth.rs	const SECRET_BYTES	✓	1
+src-tauri/src/lan_control/auth.rs	const SECRET_BYTES	✗	1
+src-tauri/src/lan_control/auth.rs	fn access_code	✓	1
+src-tauri/src/lan_control/auth.rs	fn access_code	✗	1
+src-tauri/src/lan_control/auth.rs	fn code_required	✓	2
+src-tauri/src/lan_control/auth.rs	fn constant_time_eq	✓	1
+src-tauri/src/lan_control/auth.rs	fn constant_time_eq	✗	3
+src-tauri/src/lan_control/auth.rs	fn constant_time_eq impl	✓	3
+src-tauri/src/lan_control/auth.rs	fn constant_time_eq impl	✗	1
+src-tauri/src/lan_control/auth.rs	fn csrf_and_revocation_are_enforced	✓	1
+src-tauri/src/lan_control/auth.rs	fn csrf_for	✓	1
+src-tauri/src/lan_control/auth.rs	fn from_stored	✓	1
+src-tauri/src/lan_control/auth.rs	fn limits	✓	1
+src-tauri/src/lan_control/auth.rs	fn limits	✗	2
+src-tauri/src/lan_control/auth.rs	fn mint_pair	✓	1
+src-tauri/src/lan_control/auth.rs	fn now_ms	✗	1
+src-tauri/src/lan_control/auth.rs	fn peer_ledger_cap_refuses_new_sources_without_resetting_locks	✗	1
+src-tauri/src/lan_control/auth.rs	fn production	✗	1
+src-tauri/src/lan_control/auth.rs	fn production_limits_come_from_the_single_source	✗	1
+src-tauri/src/lan_control/auth.rs	fn random_url_safe	✓	1
+src-tauri/src/lan_control/auth.rs	fn random_url_safe	✗	1
+src-tauri/src/lan_control/auth.rs	fn record	✓	1
+src-tauri/src/lan_control/auth.rs	fn record	✗	1
+src-tauri/src/lan_control/auth.rs	fn revoke_all	✓	1
+src-tauri/src/lan_control/auth.rs	fn rotate_access_code	✓	5
+src-tauri/src/lan_control/auth.rs	fn rotate_access_code	✗	1
+src-tauri/src/lan_control/auth.rs	fn session_cap_evicts_the_earliest_expiring	✗	1
+src-tauri/src/lan_control/auth.rs	fn session_is_live	✗	3
+src-tauri/src/lan_control/auth.rs	fn session_secrets_are_256_bit_url_safe	✗	1
+src-tauri/src/lan_control/auth.rs	fn set_access_code	✓	1
+src-tauri/src/lan_control/auth.rs	fn set_open	✓	3
+src-tauri/src/lan_control/auth.rs	fn set_open	✗	2
+src-tauri/src/lan_control/auth.rs	fn test_default	✓	1
+src-tauri/src/lan_control/auth.rs	fn test_default	✗	4
+src-tauri/src/lan_control/auth.rs	fn try_login	✓	6
+src-tauri/src/lan_control/auth.rs	fn try_login	✗	5
+src-tauri/src/lan_control/auth.rs	fn verify	✓	2
+src-tauri/src/lan_control/auth.rs	fn verify	✗	3
+src-tauri/src/lan_control/auth.rs	mod tests	✗	1
+src-tauri/src/lan_control/code_store.rs	<file>	✓	3
+src-tauri/src/lan_control/code_store.rs	<file>	✗	6
+src-tauri/src/lan_control/code_store.rs	fn code	✓	1
+src-tauri/src/lan_control/code_store.rs	fn code	✗	4
+src-tauri/src/lan_control/code_store.rs	fn code_validity_bounds_are_pinned	✗	1
+src-tauri/src/lan_control/code_store.rs	fn is_valid_code	✗	2
+src-tauri/src/lan_control/code_store.rs	fn load_at	✓	1
+src-tauri/src/lan_control/code_store.rs	fn load_at	✗	2
+src-tauri/src/lan_control/code_store.rs	fn load_at_checked	✓	2
+src-tauri/src/lan_control/code_store.rs	fn path	✗	2
+src-tauri/src/lan_control/code_store.rs	mod tests	✓	1
+src-tauri/src/lan_control/dispatch.rs	<file>	✓	2
+src-tauri/src/lan_control/dispatch.rs	<file>	✗	2
+src-tauri/src/lan_control/dispatch.rs	const DETAIL_LOG_CHARS	✗	1
+src-tauri/src/lan_control/dispatch.rs	const GROUP_CATEGORIES	✗	1
+src-tauri/src/lan_control/dispatch.rs	const LAN_SENDERS	✗	1
+src-tauri/src/lan_control/dispatch.rs	const MARKER	✓	1
+src-tauri/src/lan_control/dispatch.rs	const MARKER	✗	1
+src-tauri/src/lan_control/dispatch.rs	const WRITE_COMMANDS	✓	1
+src-tauri/src/lan_control/dispatch.rs	const WRITE_COMMANDS	✗	2
+src-tauri/src/lan_control/dispatch.rs	fn args_typed	✗	1
+src-tauri/src/lan_control/dispatch.rs	fn as_str	✓	3
+src-tauri/src/lan_control/dispatch.rs	fn as_str	✗	2
+src-tauri/src/lan_control/dispatch.rs	fn backend_error_detail_passes_the_clip	✗	1
+src-tauri/src/lan_control/dispatch.rs	fn bad_argument	✓	1
+src-tauri/src/lan_control/dispatch.rs	fn bad_argument	✗	1
+src-tauri/src/lan_control/dispatch.rs	fn check_alias	✗	1
+src-tauri/src/lan_control/dispatch.rs	fn check_group	✗	1
+src-tauri/src/lan_control/dispatch.rs	fn check_guid	✓	1
+src-tauri/src/lan_control/dispatch.rs	fn check_guid	✗	2
+src-tauri/src/lan_control/dispatch.rs	fn check_name	✗	1
+src-tauri/src/lan_control/dispatch.rs	fn check_volume	✗	2
+src-tauri/src/lan_control/dispatch.rs	fn clip_detail	✗	1
+src-tauri/src/lan_control/dispatch.rs	fn cmd_name	✗	4
+src-tauri/src/lan_control/dispatch.rs	fn control_characters_are_rejected	✗	1
+src-tauri/src/lan_control/dispatch.rs	fn empty_values_with_defined_meaning_are_accepted	✓	1
+src-tauri/src/lan_control/dispatch.rs	fn empty_values_with_defined_meaning_are_accepted	✗	1
+src-tauri/src/lan_control/dispatch.rs	fn enums_and_limits_are_enforced	✗	1
+src-tauri/src/lan_control/dispatch.rs	fn every_allowed_command_is_named_in_the_shipped_frontend	✓	1
+src-tauri/src/lan_control/dispatch.rs	fn every_shipped_invoke_name_is_registered_in_the_handler_list	✓	1
+src-tauri/src/lan_control/dispatch.rs	fn every_shipped_invoke_name_is_registered_in_the_handler_list	✗	1
+src-tauri/src/lan_control/dispatch.rs	fn first_argument	✗	1
+src-tauri/src/lan_control/dispatch.rs	fn fixture	✗	1
+src-tauri/src/lan_control/dispatch.rs	fn gated	✓	2
+src-tauri/src/lan_control/dispatch.rs	fn has_control	✗	1
+src-tauri/src/lan_control/dispatch.rs	fn hidden_capacity	✓	2
+src-tauri/src/lan_control/dispatch.rs	fn hidden_capacity	✗	3
+src-tauri/src/lan_control/dispatch.rs	fn hidden_lists_are_capped_on_new_entries	✗	1
+src-tauri/src/lan_control/dispatch.rs	fn invoke_literal_names	✗	1
+src-tauri/src/lan_control/dispatch.rs	fn is_mutation	✗	1
+src-tauri/src/lan_control/dispatch.rs	fn kind_key_known	✓	1
+src-tauri/src/lan_control/dispatch.rs	fn kind_key_known	✗	2
+src-tauri/src/lan_control/dispatch.rs	fn music_cover_hash_must_be_nonzero_16_hex_digits	✗	1
+src-tauri/src/lan_control/dispatch.rs	fn ok	✓	2
+src-tauri/src/lan_control/dispatch.rs	fn ok	✗	2
+src-tauri/src/lan_control/dispatch.rs	fn override_capacity	✓	3
+src-tauri/src/lan_control/dispatch.rs	fn override_capacity	✗	3
+src-tauri/src/lan_control/dispatch.rs	fn parse_command	✗	2
+src-tauri/src/lan_control/dispatch.rs	fn parse_cover_hash	✓	2
+src-tauri/src/lan_control/dispatch.rs	fn parse_cover_hash	✗	3
+src-tauri/src/lan_control/dispatch.rs	fn pin_capacity	✗	2
+src-tauri/src/lan_control/dispatch.rs	fn precheck_targets	✗	2
+src-tauri/src/lan_control/dispatch.rs	fn quoted_literals	✗	1
+src-tauri/src/lan_control/dispatch.rs	fn read_precheck_input	✓	1
+src-tauri/src/lan_control/dispatch.rs	fn read_precheck_input	✗	1
+src-tauri/src/lan_control/dispatch.rs	fn run	✓	1
+src-tauri/src/lan_control/dispatch.rs	fn run_live	✓	1
+src-tauri/src/lan_control/dispatch.rs	fn run_live	✗	2
+src-tauri/src/lan_control/dispatch.rs	fn shipped_lan_corpus	✓	1
+src-tauri/src/lan_control/dispatch.rs	fn shipped_lan_corpus	✗	1
+src-tauri/src/lan_control/dispatch.rs	fn shipped_literal_call_sites_name_allowed_commands_only	✓	2
+src-tauri/src/lan_control/dispatch.rs	fn shipped_literal_call_sites_name_allowed_commands_only	✗	3
+src-tauri/src/lan_control/dispatch.rs	fn target_known	✓	1
+src-tauri/src/lan_control/dispatch.rs	fn target_known	✗	2
+src-tauri/src/lan_control/dispatch.rs	fn walk	✓	1
+src-tauri/src/lan_control/events.rs	<file>	✓	2
+src-tauri/src/lan_control/events.rs	<file>	✗	7
+src-tauri/src/lan_control/events.rs	const FORWARDED_EVENTS	✓	1
+src-tauri/src/lan_control/events.rs	const FORWARDED_EVENTS	✗	2
+src-tauri/src/lan_control/events.rs	const HELLO_EVENT	✓	1
+src-tauri/src/lan_control/events.rs	const HELLO_EVENT	✗	1
+src-tauri/src/lan_control/events.rs	const RESYNC_EVENT	✓	6
+src-tauri/src/lan_control/events.rs	const RESYNC_EVENT	✗	6
+src-tauri/src/lan_control/events.rs	fn clear	✗	1
+src-tauri/src/lan_control/events.rs	fn close_all	✓	1
+src-tauri/src/lan_control/events.rs	fn close_session	✓	2
+src-tauri/src/lan_control/events.rs	fn control_frame	✗	1
+src-tauri/src/lan_control/events.rs	fn default	✓	3
+src-tauri/src/lan_control/events.rs	fn default	✗	1
+src-tauri/src/lan_control/events.rs	fn detach	✓	1
+src-tauri/src/lan_control/events.rs	fn detach	✗	1
+src-tauri/src/lan_control/events.rs	fn discard_event	✓	1
+src-tauri/src/lan_control/events.rs	fn discard_event	✗	1
+src-tauri/src/lan_control/events.rs	fn discard_event_leaves_a_sequence_hole_and_asks_resync	✗	1
+src-tauri/src/lan_control/events.rs	fn drop	✗	1
+src-tauri/src/lan_control/events.rs	fn event_bus_slot_routes_only_to_the_current_bus	✗	2
+src-tauri/src/lan_control/events.rs	fn install_listeners	✓	1
+src-tauri/src/lan_control/events.rs	fn install_listeners	✗	2
+src-tauri/src/lan_control/events.rs	fn into_stream	✓	4
+src-tauri/src/lan_control/events.rs	fn into_stream	✗	4
+src-tauri/src/lan_control/events.rs	fn into_stream impl	✓	1
+src-tauri/src/lan_control/events.rs	fn into_stream impl	✗	2
+src-tauri/src/lan_control/events.rs	fn listener_callback_body_stays_bounded	✓	1
+src-tauri/src/lan_control/events.rs	fn listener_callback_body_stays_bounded	✗	1
+src-tauri/src/lan_control/events.rs	fn live_session	✓	1
+src-tauri/src/lan_control/events.rs	fn live_session	✗	1
+src-tauri/src/lan_control/events.rs	fn new	✓	3
+src-tauri/src/lan_control/events.rs	fn new	✗	4
+src-tauri/src/lan_control/events.rs	fn now_ms	✗	1
+src-tauri/src/lan_control/events.rs	fn one_stream_per_session_with_replacement	✗	1
+src-tauri/src/lan_control/events.rs	fn oversize_event_turns_into_resync_frame	✗	1
+src-tauri/src/lan_control/events.rs	fn poll_next	✓	1
+src-tauri/src/lan_control/events.rs	fn poll_with	✗	1
+src-tauri/src/lan_control/events.rs	fn publish	✓	1
+src-tauri/src/lan_control/events.rs	fn publish	✗	3
+src-tauri/src/lan_control/events.rs	fn publish_config_filtered	✓	1
+src-tauri/src/lan_control/events.rs	fn publish_config_filtered	✗	4
+src-tauri/src/lan_control/events.rs	fn published_config_is_filtered_by_the_allowlist	✗	1
+src-tauri/src/lan_control/events.rs	fn row_teardown_happens_after_the_table_lock_is_released	✗	1
+src-tauri/src/lan_control/events.rs	fn shutdown	✗	3
+src-tauri/src/lan_control/events.rs	fn stream_ends_when_session_expires	✗	1
+src-tauri/src/lan_control/events.rs	fn strip_comments	✓	1
+src-tauri/src/lan_control/events.rs	fn strip_comments	✗	4
+src-tauri/src/lan_control/events.rs	fn subscribe	✓	3
+src-tauri/src/lan_control/events.rs	fn subscribe	✗	3
+src-tauri/src/lan_control/events.rs	fn subscribe_rejects_are_typed	✗	1
+src-tauri/src/lan_control/events.rs	fn subscriber_count	✗	1
+src-tauri/src/lan_control/events.rs	fn take_resync_flag	✗	1
+src-tauri/src/lan_control/events.rs	fn text_fn_body	✓	1
+src-tauri/src/lan_control/events.rs	fn text_fn_body	✗	3
+src-tauri/src/lan_control/events.rs	fn total_cap_rejects_new_subscription	✗	1
+src-tauri/src/lan_control/events.rs	fn transport_layer_matches_the_backend_protocol_shape	✓	2
+src-tauri/src/lan_control/events.rs	fn transport_layer_matches_the_backend_protocol_shape	✗	4
+src-tauri/src/lan_control/events.rs	fn try_next	✗	2
+src-tauri/src/lan_control/events.rs	mod tests	✗	1
+src-tauri/src/lan_control/mod.rs	<file>	✓	1
+src-tauri/src/lan_control/mod.rs	<file>	✗	1
+src-tauri/src/lan_control/mod.rs	const SUPERVISOR	✓	1
+src-tauri/src/lan_control/mod.rs	const SUPERVISOR	✗	2
+src-tauri/src/lan_control/mod.rs	fn install	✓	5
+src-tauri/src/lan_control/mod.rs	fn install	✗	2
+src-tauri/src/lan_control/mod.rs	mod server	✓	1
+src-tauri/src/lan_control/mod.rs	mod server	✗	1
+src-tauri/src/lan_control/model.rs	<file>	✓	1
+src-tauri/src/lan_control/model.rs	<file>	✗	2
+src-tauri/src/lan_control/model.rs	const ACTOR_QUEUE	✗	1
+src-tauri/src/lan_control/model.rs	const ERROR_CODES	✗	1
+src-tauri/src/lan_control/model.rs	const MAX_HIDDEN_ENTRIES	✗	1
+src-tauri/src/lan_control/model.rs	const MAX_REQUEST_ID	✗	1
+src-tauri/src/lan_control/model.rs	const MAX_SESSIONS	✗	1
+src-tauri/src/lan_control/model.rs	const REMOTE_PROTOCOL_VERSION	✓	1
+src-tauri/src/lan_control/model.rs	const REMOTE_PROTOCOL_VERSION	✗	1
+src-tauri/src/lan_control/model.rs	const REMOTE_PROTOCOL_VERSION impl	✓	1
+src-tauri/src/lan_control/model.rs	const REMOTE_PROTOCOL_VERSION impl	✗	1
+src-tauri/src/lan_control/model.rs	fn canonical_code	✓	1
+src-tauri/src/lan_control/model.rs	fn empty_args	✓	2
+src-tauri/src/lan_control/model.rs	fn empty_args	✗	2
+src-tauri/src/lan_control/model.rs	fn empty_args impl	✗	1
+src-tauri/src/lan_control/model.rs	fn error_key	✓	2
+src-tauri/src/lan_control/model.rs	fn error_key	✗	2
+src-tauri/src/lan_control/model.rs	fn from_config	✓	4
+src-tauri/src/lan_control/model.rs	fn from_config	✗	4
+src-tauri/src/lan_control/model.rs	fn lan_error_new_normalizes_unknown_code	✓	1
+src-tauri/src/lan_control/model.rs	fn lan_error_new_normalizes_unknown_code	✗	2
+src-tauri/src/lan_control/model.rs	fn new	✓	1
+src-tauri/src/lan_control/model.rs	fn production_part	✓	2
+src-tauri/src/lan_control/model.rs	fn production_part	✗	3
+src-tauri/src/lan_control/model.rs	fn project_remote_config	✓	3
+src-tauri/src/lan_control/model.rs	fn project_remote_config	✗	4
+src-tauri/src/lan_control/model.rs	fn stopped	✗	2
+src-tauri/src/lan_control/network.rs	<file>	✓	3
+src-tauri/src/lan_control/network.rs	<file>	✗	3
+src-tauri/src/lan_control/network.rs	const ENUM_BUF_TRIES	✗	1
+src-tauri/src/lan_control/network.rs	const GAA_FLAGS	✗	1
+src-tauri/src/lan_control/network.rs	fn ansi_name_without_terminator_drops_the_row	✗	1
+src-tauri/src/lan_control/network.rs	fn ansi_to_string	✓	2
+src-tauri/src/lan_control/network.rs	fn ansi_to_string	✗	1
+src-tauri/src/lan_control/network.rs	fn connector_present	✓	2
+src-tauri/src/lan_control/network.rs	fn connector_present	✗	4
+src-tauri/src/lan_control/network.rs	fn default_interface_still_picks_when_all_rows_are_virtual	✗	1
+src-tauri/src/lan_control/network.rs	fn enumerate	✓	1
+src-tauri/src/lan_control/network.rs	fn enumerate	✗	1
+src-tauri/src/lan_control/network.rs	fn first_private_v4	✗	2
+src-tauri/src/lan_control/network.rs	fn host_allowed	✓	2
+src-tauri/src/lan_control/network.rs	fn host_allowed	✗	2
+src-tauri/src/lan_control/network.rs	fn is_private_v4	✓	2
+src-tauri/src/lan_control/network.rs	fn is_private_v4	✗	1
+src-tauri/src/lan_control/network.rs	fn name_fallback_is_friendly_then_description_then_id	✗	2
+src-tauri/src/lan_control/network.rs	fn name_of	✓	4
+src-tauri/src/lan_control/network.rs	fn name_of	✗	1
+src-tauri/src/lan_control/network.rs	fn origin_allowed	✓	2
+src-tauri/src/lan_control/network.rs	fn origin_allowed	✗	2
+src-tauri/src/lan_control/network.rs	fn peer_allowed	✓	1
+src-tauri/src/lan_control/network.rs	fn peer_allowed	✗	1
+src-tauri/src/lan_control/network.rs	fn pick_default_interface	✗	2
+src-tauri/src/lan_control/network.rs	fn private_ranges_exclude_link_local_loopback_and_zero	✗	2
+src-tauri/src/lan_control/network.rs	fn row	✗	1
+src-tauri/src/lan_control/network.rs	fn rows_in_buffer	✓	1
+src-tauri/src/lan_control/network.rs	fn rows_in_buffer	✗	2
+src-tauri/src/lan_control/network.rs	fn same_v4_authority	✗	1
+src-tauri/src/lan_control/network.rs	fn self_len_ok	✓	1
+src-tauri/src/lan_control/network.rs	fn self_len_ok	✗	3
+src-tauri/src/lan_control/network.rs	fn split_authority	✗	1
+src-tauri/src/lan_control/network.rs	fn syn_layout	✗	1
+src-tauri/src/lan_control/network.rs	fn syn_put	✓	1
+src-tauri/src/lan_control/network.rs	fn syn_put_wide	✗	1
+src-tauri/src/lan_control/network.rs	fn syn_row	✗	2
+src-tauri/src/lan_control/network.rs	fn synthetic_buffer_rejects_misaligned_name_pointer	✗	1
+src-tauri/src/lan_control/network.rs	fn v4_of	✓	1
+src-tauri/src/lan_control/network.rs	fn v4_of	✗	2
+src-tauri/src/lan_control/network.rs	mod tests	✗	1
+src-tauri/src/lan_control/runtime.rs	<file>	✓	2
+src-tauri/src/lan_control/runtime.rs	<file>	✗	2
+src-tauri/src/lan_control/runtime.rs	const LOOPBACK	✓	1
+src-tauri/src/lan_control/runtime.rs	const PARK_POLL_MS impl	✓	1
+src-tauri/src/lan_control/runtime.rs	const PARK_POLL_MS impl	✗	1
+src-tauri/src/lan_control/runtime.rs	const STATUS_EVENT	✓	1
+src-tauri/src/lan_control/runtime.rs	const STATUS_EVENT	✗	2
+src-tauri/src/lan_control/runtime.rs	fn access_code	✓	3
+src-tauri/src/lan_control/runtime.rs	fn access_code	✗	2
+src-tauri/src/lan_control/runtime.rs	fn access_code_change_during_startup_lands_on_new_generation	✓	1
+src-tauri/src/lan_control/runtime.rs	fn access_code_change_during_startup_lands_on_new_generation	✗	1
+src-tauri/src/lan_control/runtime.rs	fn access_code_legs_delegate_to_the_live_auth	✓	2
+src-tauri/src/lan_control/runtime.rs	fn actor_needs_flagging	✓	8
+src-tauri/src/lan_control/runtime.rs	fn actor_needs_flagging	✗	5
+src-tauri/src/lan_control/runtime.rs	fn actor_needs_flagging impl	✓	1
+src-tauri/src/lan_control/runtime.rs	fn actor_needs_flagging impl	✗	1
+src-tauri/src/lan_control/runtime.rs	fn apply	✓	1
+src-tauri/src/lan_control/runtime.rs	fn apply	✗	2
+src-tauri/src/lan_control/runtime.rs	fn apply_now	✓	1
+src-tauri/src/lan_control/runtime.rs	fn apply_now	✗	3
+src-tauri/src/lan_control/runtime.rs	fn auth_handle	✓	1
+src-tauri/src/lan_control/runtime.rs	fn auth_handle	✗	2
+src-tauri/src/lan_control/runtime.rs	fn bind_failure	✓	1
+src-tauri/src/lan_control/runtime.rs	fn bind_failure	✗	2
+src-tauri/src/lan_control/runtime.rs	fn bind_failure_splits_port_conflict_from_address_failure	✓	1
+src-tauri/src/lan_control/runtime.rs	fn bind_failure_splits_port_conflict_from_address_failure	✗	1
+src-tauri/src/lan_control/runtime.rs	fn bind_target	✓	1
+src-tauri/src/lan_control/runtime.rs	fn bind_target	✗	1
+src-tauri/src/lan_control/runtime.rs	fn build	✓	2
+src-tauri/src/lan_control/runtime.rs	fn calls	✓	2
+src-tauri/src/lan_control/runtime.rs	fn calls	✗	1
+src-tauri/src/lan_control/runtime.rs	fn commit_intent	✓	2
+src-tauri/src/lan_control/runtime.rs	fn commit_intent	✗	2
+src-tauri/src/lan_control/runtime.rs	fn disable_completes_inside_the_graceful_window	✓	3
+src-tauri/src/lan_control/runtime.rs	fn disable_completes_inside_the_graceful_window	✗	3
+src-tauri/src/lan_control/runtime.rs	fn emit_status	✓	1
+src-tauri/src/lan_control/runtime.rs	fn executor	✓	3
+src-tauri/src/lan_control/runtime.rs	fn executor	✗	5
+src-tauri/src/lan_control/runtime.rs	fn executor impl	✗	1
+src-tauri/src/lan_control/runtime.rs	fn fail	✓	1
+src-tauri/src/lan_control/runtime.rs	fn for_tests_with_code	✗	1
+src-tauri/src/lan_control/runtime.rs	fn harness_with_code	✓	1
+src-tauri/src/lan_control/runtime.rs	fn harness_with_code	✗	1
+src-tauri/src/lan_control/runtime.rs	fn initial	✗	1
+src-tauri/src/lan_control/runtime.rs	fn inject_finished_serve	✓	1
+src-tauri/src/lan_control/runtime.rs	fn inject_finished_serve	✗	1
+src-tauri/src/lan_control/runtime.rs	fn inject_recheck_rows	✓	2
+src-tauri/src/lan_control/runtime.rs	fn install_stored	✓	2
+src-tauri/src/lan_control/runtime.rs	fn install_stored	✗	2
+src-tauri/src/lan_control/runtime.rs	fn judge_recheck	✗	1
+src-tauri/src/lan_control/runtime.rs	fn loopback_open	✓	1
+src-tauri/src/lan_control/runtime.rs	fn next_generation	✗	1
+src-tauri/src/lan_control/runtime.rs	fn peek	✓	1
+src-tauri/src/lan_control/runtime.rs	fn peek	✗	1
+src-tauri/src/lan_control/runtime.rs	fn post_restore	✓	1
+src-tauri/src/lan_control/runtime.rs	fn post_restore	✗	3
+src-tauri/src/lan_control/runtime.rs	fn post_shutdown	✗	2
+src-tauri/src/lan_control/runtime.rs	fn publish	✓	1
+src-tauri/src/lan_control/runtime.rs	fn read_stored_code	✓	1
+src-tauri/src/lan_control/runtime.rs	fn read_stored_code	✗	2
+src-tauri/src/lan_control/runtime.rs	fn read_stored_code_checked	✗	1
+src-tauri/src/lan_control/runtime.rs	fn recheck	✗	3
+src-tauri/src/lan_control/runtime.rs	fn recheck_compares_the_same_adapter_not_just_the_address	✓	2
+src-tauri/src/lan_control/runtime.rs	fn recheck_compares_the_same_adapter_not_just_the_address	✗	1
+src-tauri/src/lan_control/runtime.rs	fn recheck_stops_the_service_when_the_bound_row_disappears	✗	2
+src-tauri/src/lan_control/runtime.rs	fn reconcile_stored_code	✗	1
+src-tauri/src/lan_control/runtime.rs	fn recording impl	✓	1
+src-tauri/src/lan_control/runtime.rs	fn release_parked	✗	1
+src-tauri/src/lan_control/runtime.rs	fn request	✓	1
+src-tauri/src/lan_control/runtime.rs	fn request	✗	2
+src-tauri/src/lan_control/runtime.rs	fn rotate_access_code	✓	1
+src-tauri/src/lan_control/runtime.rs	fn rotate_access_code	✗	1
+src-tauri/src/lan_control/runtime.rs	fn rotate_access_code_detaches_subscribers_at_once	✓	1
+src-tauri/src/lan_control/runtime.rs	fn run	✓	3
+src-tauri/src/lan_control/runtime.rs	fn run	✗	2
+src-tauri/src/lan_control/runtime.rs	fn run impl	✓	1
+src-tauri/src/lan_control/runtime.rs	fn running_bound	✗	1
+src-tauri/src/lan_control/runtime.rs	fn set_access_code	✓	2
+src-tauri/src/lan_control/runtime.rs	fn set_access_code_detaches_subscribers_and_respects_stopped_state	✗	2
+src-tauri/src/lan_control/runtime.rs	fn set_open	✓	2
+src-tauri/src/lan_control/runtime.rs	fn set_open	✗	1
+src-tauri/src/lan_control/runtime.rs	fn shutdown	✓	1
+src-tauri/src/lan_control/runtime.rs	fn shutdown	✗	1
+src-tauri/src/lan_control/runtime.rs	fn shutdown_now	✗	1
+src-tauri/src/lan_control/runtime.rs	fn shutdown_revokes_sessions_and_closes_streams	✓	4
+src-tauri/src/lan_control/runtime.rs	fn shutdown_revokes_sessions_and_closes_streams	✗	5
+src-tauri/src/lan_control/runtime.rs	fn start	✓	7
+src-tauri/src/lan_control/runtime.rs	fn start	✗	4
+src-tauri/src/lan_control/runtime.rs	fn startup_without_code_change_keeps_live_subscribers	✗	1
+src-tauri/src/lan_control/runtime.rs	fn status	✓	2
+src-tauri/src/lan_control/runtime.rs	fn status	✗	3
+src-tauri/src/lan_control/runtime.rs	fn still_bound	✓	2
+src-tauri/src/lan_control/runtime.rs	fn still_bound	✗	2
+src-tauri/src/lan_control/runtime.rs	fn stop_current	✓	5
+src-tauri/src/lan_control/runtime.rs	fn stop_current	✗	2
+src-tauri/src/lan_control/runtime.rs	fn stored_code_is_applied_when_starting	✓	1
+src-tauri/src/lan_control/runtime.rs	fn tick_once	✗	2
+src-tauri/src/lan_control/runtime.rs	fn tick_rechecks_the_bound_row_after_reconciling	✓	1
+src-tauri/src/lan_control/runtime.rs	fn tick_rechecks_the_bound_row_after_reconciling	✗	2
+src-tauri/src/lan_control/runtime.rs	fn tick_reconciles_a_self_terminated_serve_task	✓	2
+src-tauri/src/lan_control/runtime.rs	fn tick_reconciles_a_self_terminated_serve_task	✗	3
+src-tauri/src/lan_control/runtime.rs	fn write_headers	✓	1
+src-tauri/src/lan_control/server.rs	<file>	✓	1
+src-tauri/src/lan_control/server.rs	<file>	✗	1
+src-tauri/src/lan_control/server.rs	const COMMAND_PATH	✓	1
+src-tauri/src/lan_control/server.rs	const COMMAND_PATH	✗	1
+src-tauri/src/lan_control/server.rs	const CROSS_SITE	✗	1
+src-tauri/src/lan_control/server.rs	const FRESH_COMMAND	✓	2
+src-tauri/src/lan_control/server.rs	const FRESH_COMMAND	✗	1
+src-tauri/src/lan_control/server.rs	const SESSION_APIS	✓	1
+src-tauri/src/lan_control/server.rs	const SESSION_PAGES	✓	2
+src-tauri/src/lan_control/server.rs	const SESSION_PAGES	✗	1
+src-tauri/src/lan_control/server.rs	fn a_failed_fresh_run_is_shared_not_retried	✗	1
+src-tauri/src/lan_control/server.rs	fn abandoned_lead_hands_waiters_shared_busy	✗	1
+src-tauri/src/lan_control/server.rs	fn allowed_name	✓	1
+src-tauri/src/lan_control/server.rs	fn apply_common_headers	✓	4
+src-tauri/src/lan_control/server.rs	fn apply_common_headers	✗	1
+src-tauri/src/lan_control/server.rs	fn body_failed	✗	1
+src-tauri/src/lan_control/server.rs	fn body_of	✓	2
+src-tauri/src/lan_control/server.rs	fn body_of	✗	1
+src-tauri/src/lan_control/server.rs	fn body_rejection	✗	1
+src-tauri/src/lan_control/server.rs	fn bootstrap	✓	4
+src-tauri/src/lan_control/server.rs	fn bootstrap	✗	3
+src-tauri/src/lan_control/server.rs	fn bootstrap_leaks_nothing_before_login	✓	1
+src-tauri/src/lan_control/server.rs	fn bootstrap_leaks_nothing_before_login	✗	2
+src-tauri/src/lan_control/server.rs	fn bootstrap_of	✓	1
+src-tauri/src/lan_control/server.rs	fn bootstrap_payload	✓	1
+src-tauri/src/lan_control/server.rs	fn bootstrap_payload	✗	1
+src-tauri/src/lan_control/server.rs	fn build	✗	1
+src-tauri/src/lan_control/server.rs	fn command	✓	6
+src-tauri/src/lan_control/server.rs	fn command	✗	4
+src-tauri/src/lan_control/server.rs	fn command_error	✓	1
+src-tauri/src/lan_control/server.rs	fn command_error	✗	1
+src-tauri/src/lan_control/server.rs	fn cookie_session_ok	✓	3
+src-tauri/src/lan_control/server.rs	fn cookie_session_ok	✗	2
+src-tauri/src/lan_control/server.rs	fn csp_header	✓	1
+src-tauri/src/lan_control/server.rs	fn deny	✓	1
+src-tauri/src/lan_control/server.rs	fn deny	✗	1
+src-tauri/src/lan_control/server.rs	fn drop	✓	9
+src-tauri/src/lan_control/server.rs	fn drop	✗	6
+src-tauri/src/lan_control/server.rs	fn events_endpoint_requires_session	✗	1
+src-tauri/src/lan_control/server.rs	fn events_req	✗	1
+src-tauri/src/lan_control/server.rs	fn events_stream	✗	1
+src-tauri/src/lan_control/server.rs	fn events_stream_delivers_hello_then_bus_events	✓	1
+src-tauri/src/lan_control/server.rs	fn frame_stream	✓	2
+src-tauri/src/lan_control/server.rs	fn frame_stream	✗	1
+src-tauri/src/lan_control/server.rs	fn fresh_payload	✗	1
+src-tauri/src/lan_control/server.rs	fn gate	✓	3
+src-tauri/src/lan_control/server.rs	fn gate	✗	6
+src-tauri/src/lan_control/server.rs	fn get	✓	1
+src-tauri/src/lan_control/server.rs	fn header_of	✗	1
+src-tauri/src/lan_control/server.rs	fn insert_session_cookie	✓	1
+src-tauri/src/lan_control/server.rs	fn insert_session_cookie	✗	1
+src-tauri/src/lan_control/server.rs	fn is_safe	✓	3
+src-tauri/src/lan_control/server.rs	fn is_safe	✗	5
+src-tauri/src/lan_control/server.rs	fn is_safe impl	✗	1
+src-tauri/src/lan_control/server.rs	fn json_build	✓	2
+src-tauri/src/lan_control/server.rs	fn json_build	✗	3
+src-tauri/src/lan_control/server.rs	fn known_path	✓	1
+src-tauri/src/lan_control/server.rs	fn known_path	✗	3
+src-tauri/src/lan_control/server.rs	fn lan_status	✓	1
+src-tauri/src/lan_control/server.rs	fn lan_status	✗	1
+src-tauri/src/lan_control/server.rs	fn lan_status_maps_every_contract_code	✓	1
+src-tauri/src/lan_control/server.rs	fn lan_status_maps_every_contract_code	✗	1
+src-tauri/src/lan_control/server.rs	fn lead_timeout_releases_the_fresh_slot	✗	1
+src-tauri/src/lan_control/server.rs	fn live_cookie_unlocks_the_popup_page	✓	2
+src-tauri/src/lan_control/server.rs	fn live_cookie_unlocks_the_popup_page	✗	2
+src-tauri/src/lan_control/server.rs	fn login_cookie	✗	1
+src-tauri/src/lan_control/server.rs	fn logout_revokes_the_session	✓	1
+src-tauri/src/lan_control/server.rs	fn logout_revokes_the_session	✗	3
+src-tauri/src/lan_control/server.rs	fn method_not_allowed	✓	3
+src-tauri/src/lan_control/server.rs	fn method_not_allowed	✗	4
+src-tauri/src/lan_control/server.rs	fn missing_peer_info_is_not_a_free_pass	✓	1
+src-tauri/src/lan_control/server.rs	fn new	✓	2
+src-tauri/src/lan_control/server.rs	fn new	✗	1
+src-tauri/src/lan_control/server.rs	fn one_inflight_fresh_run_is_shared_by_the_window	✗	2
+src-tauri/src/lan_control/server.rs	fn peer_of	✓	2
+src-tauri/src/lan_control/server.rs	fn peer_of	✗	1
+src-tauri/src/lan_control/server.rs	fn popup_page	✓	1
+src-tauri/src/lan_control/server.rs	fn popup_page	✗	1
+src-tauri/src/lan_control/server.rs	fn queued_write_hits_the_command_deadline	✓	1
+src-tauri/src/lan_control/server.rs	fn redirect_to_login	✗	1
+src-tauri/src/lan_control/server.rs	fn req	✓	1
+src-tauri/src/lan_control/server.rs	fn req	✗	1
+src-tauri/src/lan_control/server.rs	fn request_id_ok	✓	1
+src-tauri/src/lan_control/server.rs	fn request_id_ok	✗	1
+src-tauri/src/lan_control/server.rs	fn reset_access_code_revokes_live_sessions	✓	1
+src-tauri/src/lan_control/server.rs	fn response_headers	✗	1
+src-tauri/src/lan_control/server.rs	fn router	✓	2
+src-tauri/src/lan_control/server.rs	fn run_admitted	✓	2
+src-tauri/src/lan_control/server.rs	fn run_admitted	✗	4
+src-tauri/src/lan_control/server.rs	fn run_fresh	✓	4
+src-tauri/src/lan_control/server.rs	fn run_fresh	✗	6
+src-tauri/src/lan_control/server.rs	fn serve_asset	✓	1
+src-tauri/src/lan_control/server.rs	fn session_login	✓	4
+src-tauri/src/lan_control/server.rs	fn session_login	✗	4
+src-tauri/src/lan_control/server.rs	fn session_logout	✓	6
+src-tauri/src/lan_control/server.rs	fn session_logout	✗	3
+src-tauri/src/lan_control/server.rs	fn sse_build	✓	1
+src-tauri/src/lan_control/server.rs	fn sse_build	✗	1
+src-tauri/src/lan_control/server.rs	fn sse_json	✗	1
+src-tauri/src/lan_control/server.rs	fn test_state	✓	2
+src-tauri/src/lan_control/server.rs	fn test_state	✗	1
+src-tauri/src/lan_control/server.rs	fn wait_fresh_window	✗	1
+src-tauri/src/lan_control/server.rs	fn write_channel_serializes_and_caps_the_queue	✗	2
+src-tauri/src/lan_control/server.rs	fn write_ok	✓	2
+src-tauri/src/lan_control/server.rs	fn write_ok	✗	4
+src-tauri/src/lan_control/server.rs	fn wrong_host_is_rejected	✗	1
+src-tauri/src/lan_control/server.rs	mod tests	✓	1
+src-tauri/src/lan_control/server.rs	mod tests	✗	2
 src-tauri/src/main.rs	const EVENT_LOOP_TICK	✗	1
 src-tauri/src/main.rs	fn format_item_debug	✗	1
 src-tauri/src/main.rs	fn handle_window_event	✗	1
 src-tauri/src/main.rs	fn install_panic_hook	✗	1
-src-tauri/src/main.rs	fn main	✓	2
-src-tauri/src/main.rs	fn main	✗	3
+src-tauri/src/main.rs	fn main	✓	4
+src-tauri/src/main.rs	fn main	✗	4
 src-tauri/src/main.rs	fn make_panic_hook	✗	1
 src-tauri/src/main.rs	fn spawn_dev_open_settings	✓	1
 src-tauri/src/main.rs	fn spawn_dev_open_settings	✗	1
 src-tauri/src/main.rs	fn spawn_startup_update_check	✗	1
 src-tauri/src/main.rs	fn spawn_taskbar_widget_dev	✓	4
 src-tauri/src/main.rs	fn spawn_taskbar_widget_dev	✗	4
+src-tauri/src/main.rs	fn watchdog_self_restart	✓	1
+src-tauri/src/main.rs	fn watchdog_self_restart	✗	1
 src-tauri/src/main.rs	mod state	✗	1
 src-tauri/src/media_activate.rs	<file>	✗	2
 src-tauri/src/media_activate.rs	const MAX_WINDOWS_SCANNED	✓	1
@@ -267,6 +787,7 @@ src-tauri/src/popup.rs	fn create	✗	3
 src-tauri/src/popup.rs	fn show	✗	1
 src-tauri/src/process.rs	const CRASH_LOG_DIR	✓	3
 src-tauri/src/process.rs	const CRASH_LOG_DIR	✗	1
+src-tauri/src/process.rs	const INSTALLED	✓	1
 src-tauri/src/process.rs	const INSTALLED	✗	1
 src-tauri/src/process.rs	fn clean_log_dir_skips_current_file_by_name	✗	1
 src-tauri/src/process.rs	fn crash_capture_e2e_dir	✗	1
@@ -276,7 +797,8 @@ src-tauri/src/process.rs	fn open_settings_page	✓	2
 src-tauri/src/process.rs	fn open_settings_page	✗	1
 src-tauri/src/shortcut.rs	fn cycle_device_shortcut	✓	1
 src-tauri/src/shortcut.rs	fn sync_device_shortcuts	✗	2
-src-tauri/src/state.rs	<file>	✗	5
+src-tauri/src/state.rs	<file>	✓	4
+src-tauri/src/state.rs	<file>	✗	9
 src-tauri/src/state.rs	const DEVICES_CACHE_TEST_LOCK	✓	1
 src-tauri/src/state.rs	fn lock_unpoisoned_takes_over_poisoned_mutex	✗	1
 src-tauri/src/state.rs	fn storing_unchanged_content_still_refreshes_the_timestamp	✗	1
@@ -348,28 +870,55 @@ src-tauri/src/taskbar_layout.rs	fn watch_structure_changes	✓	1
 src-tauri/src/taskbar_layout.rs	fn watch_structure_changes	✗	1
 src-tauri/src/taskbar_music.rs	<file>	✓	1
 src-tauri/src/taskbar_music.rs	<file>	✗	5
+src-tauri/src/taskbar_music.rs	const CMD_TX	✓	2
 src-tauri/src/taskbar_music.rs	const COVER_CACHE	✓	1
 src-tauri/src/taskbar_music.rs	const COVER_CACHE	✗	1
+src-tauri/src/taskbar_music.rs	const DISCARD	✓	1
+src-tauri/src/taskbar_music.rs	const DISCARD	✗	1
 src-tauri/src/taskbar_music.rs	const MAX_DECODE_PX	✗	1
-src-tauri/src/taskbar_music.rs	const N	✓	1
-src-tauri/src/taskbar_music.rs	const N	✗	1
-src-tauri/src/taskbar_music.rs	const PLAYPAUSE_POLL_MAX	✗	1
-src-tauri/src/taskbar_music.rs	const WORKER_STARTED	✓	1
+src-tauri/src/taskbar_music.rs	const OWN_GUARD	✓	4
+src-tauri/src/taskbar_music.rs	const OWN_GUARD	✗	3
+src-tauri/src/taskbar_music.rs	const PLAYPAUSE_POLL_MAX	✓	1
+src-tauri/src/taskbar_music.rs	const PLAYPAUSE_POLL_MAX	✗	2
+src-tauri/src/taskbar_music.rs	const RELEASE	✓	2
+src-tauri/src/taskbar_music.rs	const RELEASE	✗	1
+src-tauri/src/taskbar_music.rs	const SERIAL	✓	2
+src-tauri/src/taskbar_music.rs	const SERIAL	✗	1
+src-tauri/src/taskbar_music.rs	const SNAPSHOT	✓	1
+src-tauri/src/taskbar_music.rs	const WORKER_SEQ	✓	2
+src-tauri/src/taskbar_music.rs	fn advance_session_index	✓	1
+src-tauri/src/taskbar_music.rs	fn app	✓	1
+src-tauri/src/taskbar_music.rs	fn app	✗	1
 src-tauri/src/taskbar_music.rs	fn apply_dev_artist_gate	✓	1
 src-tauri/src/taskbar_music.rs	fn apply_dev_artist_gate	✗	1
+src-tauri/src/taskbar_music.rs	fn assert_same_subscribe_count	✓	3
+src-tauri/src/taskbar_music.rs	fn assert_same_subscribe_count	✗	2
 src-tauri/src/taskbar_music.rs	fn available	✓	1
+src-tauri/src/taskbar_music.rs	fn both_spawn_legs_release_the_single_flight_flag	✓	1
+src-tauri/src/taskbar_music.rs	fn changed_calls	✗	1
 src-tauri/src/taskbar_music.rs	fn cmd_next	✗	1
 src-tauri/src/taskbar_music.rs	fn cover_cache_outlives_every_display_size	✓	1
+src-tauri/src/taskbar_music.rs	fn cycle_session	✓	1
+src-tauri/src/taskbar_music.rs	fn cycle_session	✗	1
+src-tauri/src/taskbar_music.rs	fn dead_worker_releases_single_flight_and_rearms_channel	✓	2
+src-tauri/src/taskbar_music.rs	fn dead_worker_releases_single_flight_and_rearms_channel	✗	1
 src-tauri/src/taskbar_music.rs	fn decode_cover	✓	1
 src-tauri/src/taskbar_music.rs	fn decode_cover	✗	1
 src-tauri/src/taskbar_music.rs	fn dev_artist_gate_blanks_only_when_enabled	✓	1
+src-tauri/src/taskbar_music.rs	fn drop	✓	5
+src-tauri/src/taskbar_music.rs	fn drop	✗	1
+src-tauri/src/taskbar_music.rs	fn encode_cover_jpeg_base64_composites_premultiplied_rgba	✓	1
+src-tauri/src/taskbar_music.rs	fn encode_cover_jpeg_base64_composites_premultiplied_rgba	✗	1
+src-tauri/src/taskbar_music.rs	fn every_manager_event_subscription_has_a_matching_remove	✓	1
+src-tauri/src/taskbar_music.rs	fn every_session_event_subscription_has_a_matching_remove	✓	1
 src-tauri/src/taskbar_music.rs	fn fnv1a	✓	1
-src-tauri/src/taskbar_music.rs	fn music_worker_loop	✓	2
+src-tauri/src/taskbar_music.rs	fn music_worker_loop	✓	4
 src-tauri/src/taskbar_music.rs	fn music_worker_loop	✗	4
 src-tauri/src/taskbar_music.rs	fn notify_widget	✗	1
 src-tauri/src/taskbar_music.rs	fn playpause_poll_budget_must_stay_below_the_fallback_interval	✓	1
 src-tauri/src/taskbar_music.rs	fn playpause_poll_budget_must_stay_below_the_fallback_interval	✗	1
-src-tauri/src/taskbar_music.rs	fn read_session_info	✗	1
+src-tauri/src/taskbar_music.rs	fn read_session_info	✓	1
+src-tauri/src/taskbar_music.rs	fn read_session_info	✗	2
 src-tauri/src/taskbar_music.rs	fn refresh_session_volume	✓	2
 src-tauri/src/taskbar_music.rs	fn refresh_session_volume	✗	1
 src-tauri/src/taskbar_music.rs	fn refresh_snapshot	✓	3
@@ -380,10 +929,20 @@ src-tauri/src/taskbar_music.rs	fn run_cmd	✓	5
 src-tauri/src/taskbar_music.rs	fn run_cmd	✗	2
 src-tauri/src/taskbar_music.rs	fn select_session	✓	1
 src-tauri/src/taskbar_music.rs	fn select_session	✗	1
-src-tauri/src/taskbar_music.rs	fn start	✓	1
+src-tauri/src/taskbar_music.rs	fn send_cmd_revives_a_dead_channel_and_redelivers	✓	2
+src-tauri/src/taskbar_music.rs	fn send_cmd_revives_a_dead_channel_and_redelivers	✗	3
+src-tauri/src/taskbar_music.rs	fn send_cmd_revives_from_an_unset_channel	✓	1
+src-tauri/src/taskbar_music.rs	fn send_cmd_revives_from_an_unset_channel	✗	1
+src-tauri/src/taskbar_music.rs	fn send_cmd_reviving	✓	3
+src-tauri/src/taskbar_music.rs	fn send_cmd_reviving	✗	2
+src-tauri/src/taskbar_music.rs	fn spawn_worker	✓	5
+src-tauri/src/taskbar_music.rs	fn spawn_worker	✗	1
+src-tauri/src/taskbar_music.rs	fn start	✓	2
+src-tauri/src/taskbar_music.rs	fn start	✗	1
 src-tauri/src/taskbar_music.rs	fn subscribe	✓	1
 src-tauri/src/taskbar_music.rs	fn subscribe	✗	1
-src-tauri/src/taskbar_music.rs	fn worker_loop_survives_incoming_message	✓	1
+src-tauri/src/taskbar_music.rs	fn wait_until	✓	1
+src-tauri/src/taskbar_music.rs	fn worker_loop_survives_incoming_message	✗	1
 src-tauri/src/taskbar_orientation.rs	<file>	✓	2
 src-tauri/src/taskbar_orientation.rs	<file>	✗	2
 src-tauri/src/taskbar_orientation.rs	fn edge_compares_against_screen_center	✓	1
@@ -517,7 +1076,8 @@ src-tauri/src/taskbar_widget.rs	const ORIENTATION_WAKE_MS	✓	4
 src-tauri/src/taskbar_widget.rs	const ORIENTATION_WAKE_MS	✗	1
 src-tauri/src/taskbar_widget.rs	const PAD_X_DIP	✓	1
 src-tauri/src/taskbar_widget.rs	const PRESS_CURSOR	✓	1
-src-tauri/src/taskbar_widget.rs	const REFRESH_EVERY_TICKS	✗	1
+src-tauri/src/taskbar_widget.rs	const REFRESH_EVERY_TICKS	✓	2
+src-tauri/src/taskbar_widget.rs	const REFRESH_EVERY_TICKS	✗	3
 src-tauri/src/taskbar_widget.rs	const REPARENT_ERR	✓	1
 src-tauri/src/taskbar_widget.rs	const REPARENT_ERR	✗	2
 src-tauri/src/taskbar_widget.rs	const SLOT_STALE	✓	1
@@ -525,8 +1085,8 @@ src-tauri/src/taskbar_widget.rs	const SLOT_STALE	✗	1
 src-tauri/src/taskbar_widget.rs	const SLOT_VALID	✓	1
 src-tauri/src/taskbar_widget.rs	const SLOT_VALID	✗	1
 src-tauri/src/taskbar_widget.rs	const SNAPSHOT	✓	1
-src-tauri/src/taskbar_widget.rs	const STARTED	✓	14
-src-tauri/src/taskbar_widget.rs	const STARTED	✗	7
+src-tauri/src/taskbar_widget.rs	const STARTED	✓	17
+src-tauri/src/taskbar_widget.rs	const STARTED	✗	9
 src-tauri/src/taskbar_widget.rs	const SWITCH_ANIM_FRAME_MS	✗	1
 src-tauri/src/taskbar_widget.rs	const SWITCH_ANIM_TIMEOUT_MS	✗	1
 src-tauri/src/taskbar_widget.rs	const SWITCH_DARK impl	✗	1
@@ -775,12 +1335,14 @@ src-tauri/src/taskbar_widget.rs	fn pinned_dev	✓	1
 src-tauri/src/taskbar_widget.rs	fn pinned_dev	✗	1
 src-tauri/src/taskbar_widget.rs	fn place_widget_vertical	✓	1
 src-tauri/src/taskbar_widget.rs	fn place_widget_vertical	✗	2
-src-tauri/src/taskbar_widget.rs	fn plan_tick	✓	2
+src-tauri/src/taskbar_widget.rs	fn plan_tick	✓	4
 src-tauri/src/taskbar_widget.rs	fn plan_tick	✗	3
 src-tauri/src/taskbar_widget.rs	fn plan_tick_never_raises_while_not_alive	✓	1
-src-tauri/src/taskbar_widget.rs	fn plan_tick_never_raises_while_not_alive	✗	1
+src-tauri/src/taskbar_widget.rs	fn plan_tick_never_revives_music_while_the_worker_runs	✓	1
 src-tauri/src/taskbar_widget.rs	fn plan_tick_refreshes_only_on_the_thirty_second_boundary	✓	1
 src-tauri/src/taskbar_widget.rs	fn plan_tick_remounts_immediately_when_taskbar_handle_changed	✗	1
+src-tauri/src/taskbar_widget.rs	fn plan_tick_revives_absent_worker_only_on_the_refresh_beat	✓	1
+src-tauri/src/taskbar_widget.rs	fn plan_tick_revives_absent_worker_only_on_the_refresh_beat	✗	1
 src-tauri/src/taskbar_widget.rs	fn position_locked	✓	2
 src-tauri/src/taskbar_widget.rs	fn position_locked	✗	1
 src-tauri/src/taskbar_widget.rs	fn positioning_chain_projects_every_step_onto_the_main_axis	✗	1
@@ -857,7 +1419,8 @@ src-tauri/src/taskbar_widget.rs	fn show	✗	2
 src-tauri/src/taskbar_widget.rs	fn slot_of	✗	2
 src-tauri/src/taskbar_widget.rs	fn spawn_switch_anim	✗	2
 src-tauri/src/taskbar_widget.rs	fn spawn_widget	✓	4
-src-tauri/src/taskbar_widget.rs	fn start_music	✗	2
+src-tauri/src/taskbar_widget.rs	fn start_music	✓	1
+src-tauri/src/taskbar_widget.rs	fn start_music	✗	1
 src-tauri/src/taskbar_widget.rs	fn store	✓	1
 src-tauri/src/taskbar_widget.rs	fn stretch_only_widens_the_gap_before_switch	✓	2
 src-tauri/src/taskbar_widget.rs	fn stretch_only_widens_the_gap_before_switch	✗	1
@@ -994,12 +1557,12 @@ src-tauri/src/wmi_query.rs	fn mark_phone_rows_writes_only_the_icon_flag	✗	1
 src-tauri/src/wmi_query.rs	fn query_devices_with	✗	2
 tools/cdp-eval.mjs	<file>	✗	1
 tools/check-comment-invariants.mjs	<file>	✓	32
-tools/check-comment-invariants.mjs	<file>	✗	27
+tools/check-comment-invariants.mjs	<file>	✗	28
 tools/check-i18n.mjs	<file>	✓	113
 tools/check-i18n.mjs	<file>	✗	33
 tools/check-rust-warnings.mjs	<file>	✗	1
-tools/check.mjs	<file>	✓	12
-tools/check.mjs	<file>	✗	11
+tools/check.mjs	<file>	✓	15
+tools/check.mjs	<file>	✗	13
 tools/generate-app-icons.mjs	<file>	✗	3
 tools/generate-widget-icons.mjs	<file>	✓	5
 tools/generate-widget-icons.mjs	<file>	✗	5
@@ -1010,6 +1573,8 @@ tools/local/verify-err-detail.mjs	<file>	✗	2
 tools/local/verify-i18n.mjs	<file>	✓	13
 tools/local/verify-i18n.mjs	<file>	✗	4
 tools/local/verify-l1l2.mjs	<file>	✗	2
+tools/local/verify-lan-routes.mjs	<file>	✓	17
+tools/local/verify-lan-routes.mjs	<file>	✗	11
 tools/local/verify-update-i18n.mjs	<file>	✓	2
 tools/local/verify-update-i18n.mjs	<file>	✗	3
 tools/strip-comment-narrative.mjs	<file>	✗	2
@@ -1017,4 +1582,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	1919
+# FLOOR	✗+✓ 总数下界	2988

@@ -2,7 +2,9 @@ use crate::config::{self, Config};
 use crate::device;
 use crate::process;
 use crate::standard_log;
+use crate::verbose_log;
 use crate::wmi_query::query_devices;
+use std::sync::OnceLock;
 use tauri::{Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
@@ -300,23 +302,42 @@ pub struct LocalePack {
 
 /// 前端取当前语言包：语言码 + 包内容（前端据此判漂移）。
 ///
-/// ✓ 同步命令允许：`raw_pack` 是编译期内嵌的静态串，本命令只做一次 `from_str`
-///   解析，纯内存读（口径见本文件头部的命令线程模型注释）。
+/// ✓ 同步命令允许：`raw_pack` 是编译期内嵌的静态串，本命令只做一次 `parsed_pack` 取表
+///   （每语言至多一次 `from_str`），纯内存读（口径见本文件头部的命令线程模型注释）。
 #[tauri::command]
 pub fn get_locale_pack() -> LocalePack {
     let locale = crate::i18n::current();
-    // ✗ 解析失败不得静默退 Null：包是编译期内嵌的，走到这里只剩「发布件损坏」
-    //   一条路径，先落一条日志再退，否则前端整屏 key 而日志无痕。
-    let strings = match serde_json::from_str(crate::i18n::raw_pack(locale)) {
-        Ok(v) => v,
-        Err(e) => {
-            crate::standard_log!("[i18n] get_locale_pack 包解析失败，退回 Null：{}", e);
-            serde_json::Value::Null
-        }
-    };
     LocalePack {
         locale: locale.as_str().to_string(),
-        strings,
+        strings: parsed_pack(locale).clone(),
+    }
+}
+
+/// 整包解析缓存：每枚语言至多一次 `from_str`，槽位按语言分持。
+/// ✓ 缓存键必须是 `Locale` 本身、不是调用次序：切语言后取到的必须是新语言的包
+///   （`pack_cache_is_per_locale_not_call_ordered` 钉这一点）。
+/// 依据：包原文是 `include_str!` 静态串、运行期不变 ⇒ OnceLock 一次填充恒等于原文；
+///   解析点留在命令侧的口径见 `i18n::raw_pack` 头注释，✗ `lan_control` 侧不得另存第二份。
+/// ⚠ 坏包形态与 `i18n::load` 同口径：先落一条日志再缓存 Null——现状本就是每次重解析
+///   每次 Null，缓存把重复日志收敛成一条，失败面没有扩大。
+fn parsed_pack(locale: crate::i18n::Locale) -> &'static serde_json::Value {
+    static ZH: OnceLock<serde_json::Value> = OnceLock::new();
+    static EN: OnceLock<serde_json::Value> = OnceLock::new();
+    match locale {
+        crate::i18n::Locale::ZhCn => ZH.get_or_init(|| parse_whole_pack(locale)),
+        crate::i18n::Locale::EnUs => EN.get_or_init(|| parse_whole_pack(locale)),
+    }
+}
+
+fn parse_whole_pack(locale: crate::i18n::Locale) -> serde_json::Value {
+    match serde_json::from_str(crate::i18n::raw_pack(locale)) {
+        Ok(v) => v,
+        // ✗ 解析失败不得静默退 Null：包是编译期内嵌的，走到这里只剩「发布件损坏」
+        //   一条路径，先落一条日志再退，否则前端整屏 key 而日志无痕。
+        Err(e) => {
+            standard_log!("[i18n] get_locale_pack 包解析失败，退回 Null：{}", e);
+            serde_json::Value::Null
+        }
     }
 }
 
@@ -389,8 +410,15 @@ pub fn update_config(app: tauri::AppHandle, base: Option<Config>, mut new_config
     let retention_before = config::with_config(|c| c.log_retention);
     let lang_before = config::with_config(|c| c.language.clone());
     let applied = config::with_config_mut(|c| match base.as_ref() {
-        Some(base) => Some(config::merge_config(c, base, &new_config)),
+        Some(base) => {
+            // 局域网三字段的唯一写入口是 `set_lan_control_options`，先把 patch 回填成
+            // 后端真值再算差异 ⇒ 页面快照里的 LAN 值永不进落盘集（判据见 `guard_lan_fields`）。
+            guard_lan_fields(&mut new_config, c);
+            Some(config::merge_config(c, base, &new_config))
+        }
         None => {
+            // 整体覆盖分支同样回填：兼容腿也不得把服务关掉或留活。
+            guard_lan_fields(&mut new_config, c);
             *c = new_config.clone();
             None
         }
@@ -437,6 +465,18 @@ pub fn update_config(app: tauri::AppHandle, base: Option<Config>, mut new_config
     if retention_changed {
         process::clean_old_logs();
     }
+}
+
+/// 把 Config 的局域网三字段回填成后端当前真值（`update_config` 两条分支共用）。
+/// ✓ 三字段的唯一写入口是 `set_lan_control_options`，且落盘只在 actor 成功绑/成功关门后
+///   经 `AppSink::commit_intent` 发生（唯一写入点在 `lan_control::runtime`，本函数只回填
+///   ✗ 不开第二处写入口）。
+/// 依据：不回填则设置页每次保存都把「页面加载时」的三字段写回——加载后服务从别处
+///   （远端页面或开机恢复）被开启，这次保存会静默把它关掉；反向同理。
+fn guard_lan_fields(merged: &mut Config, current: &Config) {
+    merged.lan_control_enabled = current.lan_control_enabled;
+    merged.lan_control_port = current.lan_control_port;
+    merged.lan_control_interface = current.lan_control_interface.clone();
 }
 
 /// 清除被多个设备共用的快捷键（保留各设备的名称，仅清空 shortcut）
@@ -666,7 +706,8 @@ pub async fn open_24g_device_file() -> Result<(), String> {
     .await?
 }
 
-const TRAY_DEVICE_LIMIT: usize = 4;
+/// 「添加到托盘」的设备数上限。`lan_control::dispatch` 的执行期预检复用同一枚取值。
+pub(crate) const TRAY_DEVICE_LIMIT: usize = 4;
 
 /// 切换「托盘设备」列表中的某个设备：存在则移除，不存在则加入（受上限保护）。
 ///
@@ -734,7 +775,8 @@ pub async fn toggle_device_tray(app: tauri::AppHandle, name: String) -> Result<(
 /// 为什么必须有上限：`device_identity::group_taskbar_devices` 末尾会对每条固定项
 /// **反向补建**一个占位条目（设备不在场也要占位显示），故固定项数量**直接**等于
 /// 界面行数；没有上限的话，一份被改坏的 `config.toml` 就能让窗口长出几十行。
-const PINNED_TASKBAR_LIMIT: usize = 8;
+/// `lan_control::dispatch` 的执行期预检复用同一枚取值。
+pub(crate) const PINNED_TASKBAR_LIMIT: usize = 8;
 
 /// 把前端传来的可空字符串归一化：去空白后为空 ⇒ `None`。
 ///
@@ -1461,14 +1503,377 @@ pub fn check_material_support(material: String) -> Result<bool, String> {
     Ok(crate::window_material::check_material_support(&material))
 }
 
+// ── 远程音乐控制 ──────────────────────────────────────────
+
+/// 局域网手机端底部音乐条的最小投影快照。
+/// ✓ 只外发展示与判定所需的六键，✗ 不外发 `MusicSnapshot` 原结构（内含 `session_pid`、AUMID
+///   与裸 u64），也不外发 `session_index`——界面既不显示序号，回弹判定也只关心「有没有得切」。
+/// 依据：JS `Number` 只有 53 位精度，64 位 FNV-1a 哈希必须编码为 16 位小写十六进制串（无封面为空串），
+///   否则前端回传 `get_music_cover` 时低位丢失、永远匹配不到缓存。
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+pub struct RemoteMusicState {
+    pub available: bool,
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+    pub session_count: usize,
+    pub cover_hash: String,
+}
+
+impl RemoteMusicState {
+    fn empty() -> Self {
+        Self {
+            available: false,
+            title: String::new(),
+            artist: String::new(),
+            playing: false,
+            session_count: 0,
+            cover_hash: String::new(),
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn project_remote_music_state(snap: &crate::taskbar_music::MusicSnapshot) -> RemoteMusicState {
+    let Some(cur) = snap.current_session() else {
+        return RemoteMusicState::empty();
+    };
+    let cover_hash = if snap.cover_hash == 0 {
+        String::new()
+    } else {
+        format!("{:016x}", snap.cover_hash)
+    };
+    RemoteMusicState {
+        available: true,
+        title: cur.title.clone(),
+        artist: cur.artist.clone(),
+        playing: cur.playing,
+        session_count: snap.sessions.len(),
+        cover_hash,
+    }
+}
+
+/// 读当前媒体会话投影（纯内存读缓存快照，零 COM 阻塞）。
+pub fn get_music_state() -> RemoteMusicState {
+    #[cfg(target_os = "windows")]
+    {
+        let snap = crate::taskbar_music::snapshot();
+        project_remote_music_state(&snap)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        RemoteMusicState::empty()
+    }
+}
+
+/// 取当前播放曲目的 JPEG base64 封面；仅当 `hash` 仍等于快照当前封面键时才出图。
+/// ✓ 判据：只回「当前快照正在显示的封面」，✗ 不得按任意 `hash` 从 LRU 缓存出图
+///   （防枚举历史封面或跨会话串图）。
+/// ✓ 判据：JPEG 编码经 `run_blocking` 在锁外完成，不阻塞 tokio 工作线程也不持缓存锁。
+pub async fn get_music_cover(hash: u64) -> Result<Option<String>, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let current_hash = crate::taskbar_music::snapshot().cover_hash;
+        if hash == 0 || current_hash != hash {
+            return Ok(None);
+        }
+        let Some(cover) = crate::taskbar_music::cover(hash) else {
+            return Ok(None);
+        };
+        let encoded =
+            run_blocking(move || crate::taskbar_music::encode_cover_jpeg_base64(&cover)).await?;
+        Ok(encoded)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = hash;
+        Ok(None)
+    }
+}
+
+/// 远程媒体控制（全部 fire-and-forget 入队，零阻塞；worker 执行后自动刷新快照）。
+pub fn music_previous() {
+    #[cfg(target_os = "windows")]
+    crate::taskbar_music::cmd_previous();
+}
+
+pub fn music_play_pause() {
+    #[cfg(target_os = "windows")]
+    crate::taskbar_music::cmd_play_pause();
+}
+
+pub fn music_next() {
+    #[cfg(target_os = "windows")]
+    crate::taskbar_music::cmd_next();
+}
+
+/// 滑动切换媒体会话（`next = true` 往后、`false` 往前；单会话回环到自己）。
+pub fn music_switch_session(next: bool) {
+    #[cfg(target_os = "windows")]
+    crate::taskbar_music::cycle_session(next);
+}
+
+// ── 局域网控制（本机管理面）─────────────────────────────
+
+use crate::lan_control::auth;
+use crate::lan_control::code_store;
+use crate::lan_control::model::{
+    LanControlOptions, LanError, LanInterface, LanPhase, LanStatus, MAX_LAN_PORT, MIN_LAN_PORT,
+};
+use crate::lan_control::network;
+use crate::lan_control::runtime::Supervisor;
+
+/// 服务状态读取：设置页状态卡首屏与事件（`lan-control-status-changed`）兜底刷新共用。
+/// ✓ 默认纯内存读 ⇒ 允许同步命令（口径同 `get_config`）：`Supervisor::status` 锁内只克隆
+///   内存字段，不碰 Win32 / 磁盘 / await，不属纪律 6 的主线程重活；唯一例外是 `Inner::peek`
+///   的 actor 对账支——它补写一次状态并播一次广播，仍不触 Win32 / await / 磁盘
+///   （日志腿 `append_log` 是内存入队，不同步落盘）；
+///   ✗ 不得据此推成「LAN 命令一律同步」——下面两条含阻塞腿的都必须是 async。
+/// ✓ 未装配（`lan_control::install` 未跑）时返回 `LanStatus::stopped(desired)`，
+///   ✗ 不得报错——装配失败态设置页也要渲染「未开启」；`desired` 现读配置快照，
+///   与装配腿同源（`config::with_config(LanControlOptions::from_config)`）。
+#[tauri::command]
+pub fn get_lan_control_status(app: tauri::AppHandle) -> LanStatus {
+    if let Some(sup) = app.try_state::<std::sync::Arc<Supervisor>>() {
+        return sup.status();
+    }
+    let desired = config::with_config(LanControlOptions::from_config);
+    LanStatus::stopped(desired)
+}
+
+/// 候选网卡清单：设置页「指定网卡」下拉的数据源。
+/// ✓ `GetAdaptersAddresses` 没有超时参数 ⇒ 枚举腿必须离主线程（纪律 6），
+///   形态是 `#[tauri::command(async)]` + `run_blocking`。
+/// ✓ 命令透传 `LanError`（前端按 `error.lan.*` 键取文案），
+/// ✗ 不得为迁就
+///   `run_blocking` 的 `String` 错误型把签名降级成 `Result<_, String>`。
+/// 依据：`run_blocking` 的 Err 臂是 `JoinError`（阻塞任务被取消 / panic），枚举并未
+///   跑完 ⇒ 归 `interface-enum-failed`（与 `network::enumerate` 自身的失败档同码）。
+#[tauri::command(async)]
+pub async fn get_lan_control_interfaces() -> Result<Vec<LanInterface>, LanError> {
+    match run_blocking(network::enumerate).await {
+        Ok(res) => res,
+        Err(_) => Err(LanError::new("interface-enum-failed")),
+    }
+}
+
+/// 局域网三字段的唯一写入口：校验后把意图交给 actor 队列，返回值是落定后的整份状态。
+/// ✓ 端口落在 `MIN_LAN_PORT..=MAX_LAN_PORT` 之外 ⇒ 拒绝（`bad-argument`），
+/// ✗ 不得归一——
+///   归一会把用户的输入错误静默变成 17890；持久化脏值走 `config::normalize_config`
+///   兜回 `DEFAULT_LAN_PORT`，两套口径对两类面（本机请求 = 有用户在等反馈，脏持久化 =
+///   无人可反馈），✗ 不得合成一处。
+/// ✓ 命令层不写 `CONFIG`：落盘唯一发生在 actor 成功腿的 `AppSink::commit_intent`，
+///   命令层再写一份就是第二处写入口 ⇒「绑定失败但配置已改」的分裂态。
+/// ✗ 不得在本函数再包一层 `tokio::time::timeout`：`Supervisor::apply` 的 `request`
+///   腿已含通道 + oneshot + `Limits::COMMAND_TIMEOUT_MS` 一档超时（第二份超时口径必改一半）。
+/// 依据：未装配时没有 actor 承接意图，返回失败而非假装成功（纪律 4：失败路径不得
+///   留成功态）；装配腿对关闭态也建 actor，本臂只覆盖装配未跑完的窗口。
+#[tauri::command(async)]
+pub async fn set_lan_control_options(
+    app: tauri::AppHandle,
+    options: LanControlOptions,
+) -> Result<LanStatus, LanError> {
+    if !(MIN_LAN_PORT..=MAX_LAN_PORT).contains(&options.port) {
+        return Err(LanError::new("bad-argument"));
+    }
+    let Some(sup) = app.try_state::<std::sync::Arc<Supervisor>>() else {
+        return Err(LanError::new("unsupported"));
+    };
+    sup.apply(options).await
+}
+
+/// 访问码读取：设置页展示 / 复制 / 填写框的数据源，**同时是档位的唯一对外读数**。
+/// ✓ 两档顺序：运行中的生效码 ⇒ 原样返回（纯内存，无磁盘腿）；拿不到（未起服务 / 未装配 /
+///   无码档 / 随机源不可用的兜底腿）⇒ `run_blocking` 读一次 `data/lan_code.txt` 里记住的码；
+///   两腿都空 ⇒ `Ok(String::new())`。
+/// ✓ 空串 = 不需要访问码、非空 = 要码（口径见 `code_store` 文件头）。✗ 不得另开一枚档位命令
+///   把同一件事说第二遍，也不得为此新增错误码——档位在两腿下都是这枚串。
+/// ✓ 本命令必须是 async 命令：无码那一档含一次磁盘读（纪律 6），✗ 不得退回同步命令——
+///   原来的「纯内存读 ⇒ 允许同步」在记住码之后不再成立。
+/// 依据：用户可以在服务关闭时先把自定义码设好，停止态界面也要能把那枚码填进框里，
+///   否则「记住」只剩一半（每次重启都要重输）。
+/// ✓ 读命令不得报错：磁盘读失败与「没记住过」同一档回空串（设置页按空串渲染「无访问码」），
+///   ✗ 不得为它新增错误码；失败腿只记一行**不带取值**的说明。
+/// ✗ 码值不得进日志 / 事件载荷 / 错误对象（判据全文见 `lan_control::code_store` 文件头）。
+#[tauri::command(async)]
+pub async fn get_lan_control_access_code(app: tauri::AppHandle) -> Result<String, LanError> {
+    if let Some(sup) = app.try_state::<std::sync::Arc<Supervisor>>() {
+        if let Some(code) = sup.access_code() {
+            return Ok(code);
+        }
+    }
+    Ok(read_stored_code()
+        .await
+        .code()
+        .unwrap_or_default()
+        .to_string())
+}
+
+/// 判据：本机侧读「记住的访问码」的唯一腿——磁盘 IO 一律走 `run_blocking`（纪律 6）。
+/// ✓ 阻塞任务本身失败（`JoinError`：取消 / panic）⇒ `Stored::Open` + 一行不带取值的说明，
+///   与 `code_store::load_at` 对「读不到」的折档同一口径（✗ 不得在此另引一档）。
+/// ✓ 本腿交出磁盘形态本身，投影由调用方做（`.code()`），✗ 不得在此提前折成 `Option<String>`。
+/// 位置：`get_lan_control_access_code` 的磁盘腿；启停腿的同形态读在
+///   `runtime.rs::read_stored_code`（两侧都是「一次读盘 ⇒ 一次折成无码档」，
+///   ✗ 不得合成一处共用调用线程模型）。
+async fn read_stored_code() -> code_store::Stored {
+    let file = code_store::path();
+    match run_blocking(move || code_store::load_at(&file)).await {
+        Ok(stored) => stored,
+        Err(_) => {
+            verbose_log!("[cmd] 局域网访问码读盘任务未完成，按不需要访问码处理");
+            code_store::Stored::Open
+        }
+    }
+}
+
+/// 设定 / 清除「记住的访问码」：本机管理面唯一写 `data/lan_code.txt` 的命令。
+/// ✓ 顺序判据：**文件先落、内存后改**（本函数是唯一实现点）。
+/// 依据：反向顺序在写盘失败时留下「内存已换、重启回旧码」的分裂态；先落盘则任一步失败都停在
+///   「文件与即将生效的码一致」——未运行时磁盘态就是下次启动的生效态，无残留秘密。
+/// ⚠ 残余窗口（已知、未收口）：两腿之间**没有串行化**，并发写码时各自的「落盘 → 装配」可交错，
+///   内存那腿可能装配成先发出的旧值。成立条件是**两条写码命令并发**——`set_lan_control_access_code`
+///   与 `reset_lan_control_access_code` 交叉同样成立，不必连点同一个按钮；而这两支都是
+///   **本机专属**（`dispatch.rs` 的白名单外用例把两者都列在 LAN 拒绝侧，手机页打不到）。
+///   与 `reconcile_stored_code` 那条对账腿无关（单条写命令落在对账窗口里不会装回旧值：
+///   对账只在 `disk != installed` 时才落，而文件先落 ⇒ 对账读到的新盘值正是刚装的那枚，
+///   最坏是重复装同档）。
+///   唯一收口 = 把落盘与装配并进同一趟临界区（或给写码命令上单飞锁）。
+///   位置：本段是残余窗口的唯一记录点，`reset_lan_control_access_code` 与 `runtime.rs`
+///   的对账腿都只指到这里，✗ 不得各自再抄一份。
+/// ✗ 不得为消掉这一窗口新增第二条状态位或第二个写手：档位已由文件承载，
+///   再叠一枚标志只是多一处可能与盘上不一致的地方。
+/// ✓ 空串（trim 后）= 不需要访问码档：写入**空文件** → 成功再摘内存门禁；非空 = 记住模式。
+///   两档口径下「留空」与「文件缺席」同形（`load_at` 把两者都读成无码档），
+///   ✗ 不得为清空另开一条删文件的腿——那是第三种档位，界面无从表达。
+/// ✓ 非空但未过 `code_store::is_valid_code` ⇒ `bad-argument`，✗ 不得归一 / 不得截断
+///   （口径同 `set_lan_control_options` 的端口档：本机请求有用户在等反馈）。
+/// ✓ 落盘失败 ⇒ `save-failed` 且内存一律不动（纪律 4：写命令失败腿不得回 `Ok`）。
+/// ✓ 未起服务时两档都仍回 `Ok`：磁盘态即生效态，这正是「记住」的语义；
+///   ✗ 不得投成 `busy`——那会让用户以为没存上而重输一遍。
+///   ⚠ 与 `reset_lan_control_access_code` 的未起服档相反：重置的用户意图是「立刻换掉正在生效的
+///   码」，服务没在跑就没有可换的东西，那一档保持既有 `busy` 契约。
+/// ✓ 无码腿不判内存切换的结果：拿不到认证器句柄（未起服 / 未装配）时文件已经是空档，
+///   下次起服务必然装配成无码档——用户要的「别再问我要码」已经成立，界面无需据此改口。
+/// ✗ 码值不进日志 / 不进错误对象，成功腿只记「已记住 / 已改为不需要访问码」。
+#[tauri::command(async)]
+pub async fn set_lan_control_access_code(
+    app: tauri::AppHandle,
+    code: String,
+) -> Result<String, LanError> {
+    let want = code.trim().to_string();
+    if want.is_empty() {
+        let file = code_store::path();
+        let saved = run_blocking(move || code_store::save_at(&file, "")).await;
+        if !matches!(saved, Ok(Ok(()))) {
+            standard_log!("[cmd] 局域网访问码未能改为不需要访问码");
+            return Err(LanError::new("save-failed"));
+        }
+        if let Some(sup) = app.try_state::<std::sync::Arc<Supervisor>>() {
+            sup.set_open();
+        }
+        standard_log!("[cmd] 局域网访问码已改为不需要访问码");
+        return Ok(String::new());
+    }
+    if !code_store::is_valid_code(&want) {
+        return Err(LanError::new("bad-argument"));
+    }
+    let file = code_store::path();
+    let to_save = want.clone();
+    let saved = run_blocking(move || code_store::save_at(&file, &to_save)).await;
+    if !matches!(saved, Ok(Ok(()))) {
+        standard_log!("[cmd] 局域网访问码未能保存");
+        return Err(LanError::new("save-failed"));
+    }
+    if let Some(sup) = app.try_state::<std::sync::Arc<Supervisor>>() {
+        sup.set_access_code(want.clone());
+    }
+    standard_log!("[cmd] 局域网访问码已记住");
+    Ok(want)
+}
+
+/// 访问码重置（设置页那枚「随机」）：现发一枚随机码 → 落盘记住 → 装进正在运行的认证器并撤销全部会话。
+/// ✓ 顺序 = 判装配 → 判运行态 → 发码 → 落盘 → 交内存（后三步的「文件先落、内存后改」判据写在
+///   `set_lan_control_access_code`，✗ 本处不抄第二份）。
+/// ✓ 未装配 ⇒ `Err(unsupported)`、未起服务 ⇒ `Err(busy)`，且两档都在碰磁盘之前判完——
+///   失败腿一个字节都不写（纪律 4：失败路径不得留下成功状态）。两档的既有错误码契约不变
+///   （验收脚本 `tools/local/verify-lan-routes.mjs` 的 R8–R10 依赖它）。
+/// 依据：「重置」只有一档语义 = 换一枚**记住**的码。✗ 不得写成「文件已存在才原位覆写」——无码档
+///   点一次重置就会得到「内存里有码、盘上没码」的分裂态，界面按盘上的空串说「不需要访问码」，
+///   重启后门却又自动松开。
+/// ✓ 随机源发不出码 ⇒ `Err(busy)` 且磁盘与内存都不动：既有码与既有会话都还在生效，
+///   ✗ 不得把「发不出新码」报成重置已完成。
+/// ⚠ 判完运行态到装码之间服务被关掉：文件已是新码 ⇒ 下次起服生效，与界面读数一致，
+///   本命令仍回 `Ok`（磁盘态就是档位，那一趟没有失败可报）。
+/// ✗ 访问码 / CSRF / 会话 token 一律不进错误对象、日志与事件载荷（成功腿只回传给调用方）。
+#[tauri::command(async)]
+pub async fn reset_lan_control_access_code(app: tauri::AppHandle) -> Result<String, LanError> {
+    let Some(sup) = app.try_state::<std::sync::Arc<Supervisor>>() else {
+        return Err(LanError::new("unsupported"));
+    };
+    if sup.status().phase != LanPhase::Running {
+        return Err(LanError::new("busy"));
+    }
+    let Some(fresh) = auth::new_access_code() else {
+        return Err(LanError::new("busy"));
+    };
+    let file = code_store::path();
+    let to_write = fresh.clone();
+    let saved = run_blocking(move || code_store::save_at(&file, &to_write)).await;
+    if !matches!(saved, Ok(Ok(()))) {
+        standard_log!("[cmd] 局域网访问码重置未能写入新码");
+        return Err(LanError::new("save-failed"));
+    }
+    sup.set_access_code(fresh.clone());
+    standard_log!("[cmd] 局域网访问码已重置");
+    Ok(fresh)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        devices_for_taskbar_with, is_allowed_open_url, pinned_taskbar_entry,
-        resolve_pin_key_by_name, rollback_device_shortcut, try_toggle_pinned_taskbar_device,
-        try_toggle_tray_device, PINNED_TASKBAR_LIMIT, TRAY_DEVICE_LIMIT,
+        devices_for_taskbar_with, get_locale_pack, guard_lan_fields, is_allowed_open_url,
+        parsed_pack, pinned_taskbar_entry, resolve_pin_key_by_name, rollback_device_shortcut,
+        try_toggle_pinned_taskbar_device, try_toggle_tray_device, PINNED_TASKBAR_LIMIT,
+        TRAY_DEVICE_LIMIT,
     };
     use crate::config::{matches_pinned_taskbar, Config, DeviceShortcut, PinnedDevice};
+    use crate::i18n::{self, Locale};
+    use crate::lan_control::model::DEFAULT_LAN_PORT;
+
+    /// 判据：整包解析缓存按语言分持、不按调用次序——两语言槽必须各是各的（共槽 = 切语言后
+    ///   仍取旧语言的包），且 `get_locale_pack` 跟随 `current()`（测试期无人改 `CURRENT`，
+    ///   编译期默认 en-US）。
+    /// 依据：本仓测试纪律禁止为测试改写 `CURRENT` 全局（`i18n::t_in` 头判据：并行用例会
+    ///   互翻语言），故「切换即时生效」拆成两个机械点合盖：「槽位按 `Locale` 分持」+
+    ///   「选择器每次现读」；`set` 本身是 `AtomicU8::store`，归 `i18n` 结构评审兜。
+    /// 可证伪：把 `parsed_pack` 两槽合成一枚（后取的语言返回先填的缓存）⇒ `assert_ne!`
+    ///   转红；把 `get_locale_pack` 的语言参数写死 zh-CN ⇒ 「locale 字面 = en-US」与
+    ///   「strings = 英文包」两条同批转红。⚠ 方向性只到此为止：写死 `EnUs` 与编译期默认值
+    ///   同形，这两条测不到；那一向靠「选择器每次现读」的行结构（`current()` 就在函数第一
+    ///   行）与「测试期禁翻 `CURRENT`」的纪律兜，✗ 不得声称「写死任一语言即红」。
+    #[test]
+    fn pack_cache_is_per_locale_not_call_ordered() {
+        let zh = parsed_pack(Locale::ZhCn);
+        let en = parsed_pack(Locale::EnUs);
+        // 身份键选 `app.name`：两包该键取值不同（双包对账表核实）。
+        assert!(zh.get("app.name").is_some() && en.get("app.name").is_some());
+        assert_ne!(
+            zh.get("app.name"),
+            en.get("app.name"),
+            "两枚语言槽共用了同一份解析结果"
+        );
+        let raw_zh: serde_json::Value =
+            serde_json::from_str(i18n::raw_pack(Locale::ZhCn)).expect("内嵌包必须是合法 JSON");
+        assert_eq!(zh, &raw_zh, "缓存内容必须等于包原文");
+        let got = get_locale_pack();
+        assert_eq!(
+            got.locale, "en-US",
+            "选择器必须跟随 current()（编译期默认 en-US）"
+        );
+        assert_eq!(&got.strings, en);
+    }
 
     /// 可证伪：聚合的保留规则滤掉了手机（无电量、无输出端点、未钉住），
     /// 回落到原始设备列表必须能解析出身份键。删掉 `resolve_pin_key_by_name`
@@ -2183,5 +2588,486 @@ mod tests {
         })
         .expect_err("现查失败必须返回 Err");
         assert_eq!(err, "WMI 不可信");
+    }
+
+    /// 判据：整份覆盖路径（base=None）与差异合并路径都要把 LAN 三字段回填成后端真值，
+    ///   否则设置页任何一次保存都会把服务关掉（或反过来「以为关了其实还开着」）。
+    /// 可证伪：删掉 `guard_lan_fields` 的任一字段回填 ⇒ 对应断言转红；
+    ///   回填顺手覆盖非 LAN 字段 ⇒ `auto_start` 断言转红。
+    #[test]
+    fn update_config_preserves_lan_fields_from_the_backend() {
+        let current = Config {
+            lan_control_enabled: true,
+            lan_control_port: 18000,
+            lan_control_interface: "eth-1".into(),
+            ..Config::default()
+        };
+        // 前端送来的整包：LAN 三字段还是页面加载时的旧值（真实场景：加载后从别处开了服务）
+        let mut merged = Config {
+            lan_control_enabled: false,
+            lan_control_port: DEFAULT_LAN_PORT,
+            ..Config::default()
+        };
+        guard_lan_fields(&mut merged, &current);
+        assert!(merged.lan_control_enabled);
+        assert_eq!(merged.lan_control_port, 18000);
+        assert_eq!(merged.lan_control_interface, "eth-1");
+        // 另钉一条：非 LAN 字段不受影响（回填不能顺手覆盖用户刚改的开关）
+        let mut patch = Config {
+            auto_start: true,
+            ..Config::default()
+        };
+        guard_lan_fields(&mut patch, &current);
+        assert!(patch.auto_start);
+    }
+
+    /// 判据：「局域网控制（本机管理面）」段内（分区线到 `#[cfg(test)]`）不得出现任何配置
+    ///   写入口——三字段落盘的唯一实现点是 actor 成功腿的 `AppSink::commit_intent`
+    ///   （`lan_control::runtime`），段内任何一处再写一份就是第二处写入口 ⇒
+    ///   「绑定失败但配置已改」的分裂态；切片按**整段**而不是单函数，写入口挪到段内
+    ///   另四条命令或被调 helper 同样转红。
+    /// 依据：命令需要真 `AppHandle`，本仓没有 `tauri::test` 缝 ⇒ 只能钉调用点文本
+    ///   （同手法见 `lan_control/events.rs` 的 `listener_callback_body_stays_bounded`）；
+    ///   切片起终点按文本定位 = 分区线与其后首个 `#[cfg(test)]`，任一找不到当场 panic 说明原因。
+    /// ✗ 不得用行号常量——插一行就静默失焦。
+    /// ✗ 不得按用户可见文案定位——文案改词即静默失焦。
+    /// ⚠ `save_config` 全仓当前不存在，禁令是「防将来出现」的前瞻项，
+    /// ✗ 不是对现存符号的断言。
+    /// 可证伪（注入实测）：在段内另一条命令 `get_lan_control_status` 体开头插 `Config`
+    ///   字段赋值 `probe.lan_control_port = 0;` 或 `probe.lan_control_interface =
+    ///   String::new();` ⇒ 两档分别单独转红（禁令按词命中，切片覆盖全段）。
+    #[test]
+    fn lan_admin_section_has_no_command_layer_config_write() {
+        let src = include_str!("commands.rs");
+        let seg_start = src
+            .find("// ── 局域网控制（本机管理面）")
+            .expect("找不到本机管理面分区线：形状断言的切片起点失效");
+        let seg_end = seg_start
+            + src[seg_start..]
+                .find("#[cfg(test)]")
+                .expect("分区之后找不到 #[cfg(test)]：形状断言的切片终点失效");
+        let body = &src[seg_start..seg_end];
+        for banned in [
+            "with_config_mut",
+            "save_config",
+            "lan_control_enabled =",
+            "lan_control_port =",
+            "lan_control_interface =",
+        ] {
+            assert!(
+                !body.contains(banned),
+                "段内出现禁令串 {banned}：配置落盘只许走 actor 成功腿的 commit_intent"
+            );
+        }
+    }
+
+    /// 判据：设置页与本机 LAN 命令之间的字段名必须逐字同形（snake_case）；远程页面那套
+    ///   驼峰（`dispatch.rs` 的参数体）与本面口径相反，✗ 不得互推、也不得据本面改远程面。
+    /// 依据：`LanControlOptions` 带 `deny_unknown_fields`，`LanControlOptions` / `LanStatus`
+    ///   两个结构都无 `rename_all`（`lan_control::model`）⇒ JS 写成驼峰时命令整体反序列化
+    ///   失败、状态字段读成 `undefined`，运行时既不报错也不进闸门（JS 字面量无人比对），
+    ///   本用例是这一接缝唯一的机械防线。
+    /// ✓ 两个方向都要测：`from_value` 是命令真正走的腿，只测 `to_value` 方向对参数体失明。
+    /// 可证伪：给 `LanControlOptions` 加 `#[serde(rename_all = "camelCase")]` ⇒ ①② 同时转红；
+    ///   把 `settings-lan.js` 里的 `interface_id` 写成 `interfaceId` ⇒ ④ 转红。
+    #[test]
+    fn settings_side_options_wire_keeps_snake_case() {
+        use crate::lan_control::model::{LanControlOptions, LanStatus};
+
+        // ① snake_case 三字段必须解析成功且逐字段落位
+        let ok: LanControlOptions = serde_json::from_value(serde_json::json!({
+            "enabled": true,
+            "port": 5777,
+            "interface_id": "eth-1",
+        }))
+        .expect("`interface_id` 是本机命令真正接受的字段名");
+        assert!(ok.enabled);
+        assert_eq!(ok.port, 5777);
+        assert_eq!(ok.interface_id, "eth-1");
+
+        // ② 拒绝档：驼峰写法必须失败，✗ 不得为迁就前端把 `deny_unknown_fields` 摘掉
+        let camel = serde_json::from_value::<LanControlOptions>(serde_json::json!({
+            "enabled": true,
+            "port": 5777,
+            "interfaceId": "eth-1",
+        }));
+        assert!(
+            camel.is_err(),
+            "驼峰键必须被拒：静默忽略会让界面把已选网卡显示成「自动选择」"
+        );
+
+        // ③ 回程状态的键名同样保持 snake_case（设置页按名取值）
+        let value = serde_json::to_value(LanStatus::stopped(LanControlOptions {
+            enabled: true,
+            port: 5777,
+            interface_id: "eth-1".to_string(),
+        }))
+        .expect("LanStatus 必须可序列化");
+        let map = value.as_object().expect("状态载荷必须是对象");
+        assert!(
+            map.contains_key("client_count") && !map.contains_key("clientCount"),
+            "在线数应读 `client_count`"
+        );
+        assert_eq!(
+            map.get("phase").and_then(|v| v.as_str()),
+            Some("stopped"),
+            "phase 取小写串，✗ 既不是变体名 `Running` 也不是序号"
+        );
+        assert_eq!(
+            map.get("desired")
+                .and_then(|d| d.get("interface_id"))
+                .and_then(|v| v.as_str()),
+            Some("eth-1"),
+            "嵌套的 `desired` 内部字段名不因层级而变"
+        );
+
+        // ④ 钉调用点文本：JS 侧的字段名只能从这里对账，浏览器外没有第二个观察者
+        let js = include_str!("../dist/scripts/settings-lan.js");
+        for banned in ["interfaceId", "clientCount", "prefixLen"] {
+            assert!(
+                !js.contains(banned),
+                "settings-lan.js 出现驼峰字段 {banned}：本机管理面是 snake_case 口径"
+            );
+        }
+        for required in ["interface_id", "client_count", "set_lan_control_options"] {
+            assert!(
+                js.contains(required),
+                "settings-lan.js 未出现应有字段 {required}：对账锚点已失效"
+            );
+        }
+    }
+
+    /// 判据：`set_lan_control_access_code` 的判定表 = 命令层 `bad-argument` 档的期望表，
+    ///   长度档 5/6/16/17 与字符档（空格 / `+` / `=` / 非 ASCII）逐格钉死。
+    /// 依据：口径本体的数字推导在唯一实现点 `code_store::is_valid_code`，本表不复述推导，
+    ///   只钉「命令层引用的就是这一份」——设置页的本地粗筛与此表必须同进同退，
+    ///   两侧任一处放宽长度上界都会让另一侧静默拒绝。
+    /// 可证伪（注入实测）：把 `is_valid_code` 的上界 16 改成 15 ⇒ 16 字符格转红；
+    ///   把字符集放宽成「非空白即可」⇒ 空格 / `+` / `=` 三格转红。
+    #[test]
+    fn lan_access_code_boundary_table() {
+        use crate::lan_control::code_store::is_valid_code;
+        let five = "abcde";
+        let sixteen = "a-_9".repeat(4);
+        let seventeen = format!("{}x", sixteen);
+        for code in ["abcdef", "123456", "Ab3_-9", sixteen.as_str()] {
+            assert!(is_valid_code(code), "合法码被拒：长度与字符集档位应接受");
+        }
+        for code in [
+            "",
+            five,
+            seventeen.as_str(),
+            "abc def",
+            "Ab3+9x",
+            "Ab3=9x",
+            "访问码abcdef",
+        ] {
+            assert!(!is_valid_code(code), "越界长度或非法字符应落 bad-argument");
+        }
+    }
+
+    /// 判据：访问码两条写命令体内一律 **文件先落、内存后改**，记住档的校验先于碰盘，
+    ///   重置档的运行态判定先于碰盘；全文件 ✗ 不得再出现删盘的腿。
+    ///   ① 记住档：`bad-argument` < `save_at(&file, &to_save)` < `sup.set_access_code(`；
+    ///   ② 无码档：`save_at(&file, "")` < `sup.set_open()`；
+    ///   ③ 重置档：`LanPhase::Running` < `auth::new_access_code` < `save_at(&file, &to_write)`
+    ///     < `sup.set_access_code(`；
+    ///   ④ 两支写命令都走 `save_at`，✗ 不得出现 `code_store::delete_at` /
+    ///     `update_if_present_at`——两档口径下「撤掉记住」= 写空串，原位覆写会造出
+    ///     「内存有码、盘上没码」的分裂态。
+    ///   ⑤ 每档「落盘 needle → 交内存 needle」的片段内必须有 ≥1 枚失败出口（三档合计 ≥2）。
+    ///     依据：顺序断言只比两处 needle 的先后，把 `if !matches!(saved, Ok(Ok(())))` 整段守卫
+    ///     删光后先后关系依然成立 ⇒ 只有顺序锁的批次对「盘没落成也照改内存」完全失明；
+    ///     计数按**片段**而不是按函数体总数——记住档之前还有 `bad-argument` 那枚早退，
+    ///     按整体数会让「删掉落盘守卫」被无关早退补平。
+    /// 依据：命令需要真 `AppHandle` 而本仓没有 `tauri::test` 缝 ⇒ 只能钉调用点文本
+    ///   （同手法见本文件 `lan_admin_section_has_no_command_layer_config_write`）；
+    ///   判据全文在各函数头注释（唯一实现点），本用例是把那些判据接进机械防线。
+    /// ✗ 不得用行号常量——插一行就静默失焦，故按符号名定位再比先后。
+    /// 可证伪（注入实测）：把任一腿的落盘挪到内存动作之后 ⇒ 对应那一格转红；把运行态判定
+    ///   挪到落盘之后 ⇒ ③ 的第一格转红；给无码腿写回 `delete_at` ⇒ ④ 转红；删掉任一档失败支
+    ///   的 `return Err` ⇒ ⑤ 以该档计数为 0 转红（三档一起删也红，消息逐档报计数）。
+    #[test]
+    fn access_code_commands_land_file_before_memory() {
+        let src = include_str!("commands.rs");
+        let at = |body: &str, needle: &str| -> usize {
+            body.find(needle)
+                .unwrap_or_else(|| panic!("命令体内找不到 {needle}：接线已挪走，顺序断言失去意义"))
+        };
+        // ✓ 按「函数头 → 首个顶格右花括号」切一支函数体：按下一支函数名切会把后一支的文档注释
+        //   一起卷进来（那些注释里会出现被断言的符号名，判定就不是在测这一支了）。
+        let one = |head: &str| -> &str {
+            let start = at(src, head);
+            let end = start
+                + src[start..]
+                    .find("\n}")
+                    .unwrap_or_else(|| panic!("{head} 找不到函数结尾：形状断言失焦"));
+            &src[start..end]
+        };
+        let set = one("pub async fn set_lan_control_access_code(");
+        let reset = one("pub async fn reset_lan_control_access_code(");
+        let open_write = at(set, "code_store::save_at(&file, \"\")");
+        let set_open = at(set, "sup.set_open()");
+        let invalid = at(set, "bad-argument");
+        let custom_save = at(set, "code_store::save_at(&file, &to_save)");
+        let apply_set = at(set, "sup.set_access_code(");
+        assert!(
+            open_write < set_open,
+            "无码档必须先写出空文件，再摘内存门禁"
+        );
+        assert!(
+            invalid < custom_save && custom_save < apply_set,
+            "记住档必须先校验、再落盘、最后交内存"
+        );
+        let running = at(reset, "LanPhase::Running");
+        let mint = at(reset, "auth::new_access_code");
+        let reset_save = at(reset, "code_store::save_at(&file, &to_write)");
+        let apply_reset = at(reset, "sup.set_access_code(");
+        assert!(
+            running < mint && mint < reset_save && reset_save < apply_reset,
+            "重置档必须先判运行态、再发码、落盘成功才交内存（失败路径不留成功状态）"
+        );
+        // ⑤ 顺序成立不等于失败路径存在：数「落盘 needle → 交内存 needle」片段里的上抛形态，
+        //   `return Err` 与 `?;` 两种写法同一档语义。
+        let exits = |body: &str, from: usize, to: usize| -> usize {
+            let span = &body[from..to];
+            span.matches("return Err").count() + span.matches("?;").count()
+        };
+        let open_leg = exits(set, open_write, set_open);
+        let remember_leg = exits(set, custom_save, apply_set);
+        let reset_leg = exits(reset, reset_save, apply_reset);
+        assert!(
+            open_leg >= 1 && remember_leg >= 1 && reset_leg >= 1,
+            "落盘与交内存之间缺失败出口（无码档 {open_leg} / 记住档 {remember_leg} / 重置档 {reset_leg}，每档须 ≥1）：\
+             守卫被删光时磁盘失败也照样改内存，而先后关系仍然成立"
+        );
+        // ✓ 禁令按「本机管理面整段」命中而不是按单支函数体：写腿挪到段内另一处同样转红
+        //   （切片手法同 `lan_admin_section_has_no_command_layer_config_write`）。
+        let seg_start = at(src, "// ── 局域网控制（本机管理面）");
+        let section = &src[seg_start
+            ..seg_start
+                + src[seg_start..]
+                    .find("#[cfg(test)]")
+                    .expect("分区之后找不到 #[cfg(test)]：形状断言的切片终点失效")];
+        assert!(
+            !section.contains("code_store::delete_at") && !section.contains("update_if_present_at"),
+            "两档口径下没有第三种磁盘形态：撤掉记住只许写空串，✗ 不得删文件 / 原位覆写"
+        );
+    }
+
+    /// 判据：`RemoteMusicState` 的外发键集合必须恰为六键，✗ 不得带 `MusicSnapshot` 的任何原字段
+    ///   （`session_pid` / 会话 id 即 AUMID / 裸 u64 哈希 / 会话下标一类），且 64 位封面哈希的
+    ///   外发形态必须是 16 位小写十六进制**串**，无封面 = 空串。
+    /// 依据：JS `Number` 只有 53 位精度，数值形会把高位截掉，前端回传 `get_music_cover` 时
+    ///   永远匹配不到缓存；FNV-1a 满值域里 >2^53 是常态而非边角，故取一枚真实满宽度值
+    ///   `0xFFFF_FFFF_FFFF_FFF1` 而不是随手的小数。
+    /// 位置：键清单在 `RemoteMusicState` 定义处，十六进制形态在 `project_remote_music_state`
+    ///   的 `{:016x}` 一处——两侧此前只有函数头散文，本用例是这两处唯一的机械防线
+    ///   （同手法先例见 `lan_control::model` 的 `remote_config_exposes_only_popup_needed_fields`）。
+    /// 可证伪（注入实测）：给 `RemoteMusicState` 多带一枚字段 ⇒ 键集合等值转红；把 `{:016x}`
+    ///   写成 `{:x}` ⇒ 补零那格转红；把 `cover_hash` 改成数值字段 ⇒ 取不到字符串转红。
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn remote_music_state_wire_is_six_keys_with_hex_string_cover() {
+        use crate::taskbar_music::{MusicSnapshot, SessionInfo};
+        let snap_with = |cover_hash: u64| MusicSnapshot {
+            sessions: vec![
+                SessionInfo {
+                    id: "aumid-a".into(),
+                    title: "甲".into(),
+                    artist: "歌手甲".into(),
+                    ..Default::default()
+                },
+                SessionInfo {
+                    id: "aumid-b".into(),
+                    title: "乙".into(),
+                    artist: "歌手乙".into(),
+                    playing: true,
+                    ..Default::default()
+                },
+            ],
+            current: 1,
+            cover_hash,
+            cover_size: 4096,
+            session_pid: Some(4321),
+            ..Default::default()
+        };
+        let cover_of = |hash: u64| {
+            serde_json::to_value(super::project_remote_music_state(&snap_with(hash)))
+                .expect("投影必须可序列化")["cover_hash"]
+                .as_str()
+                .expect("cover_hash 必须是字符串：数值形经 JS Number 丢高位")
+                .to_string()
+        };
+        let json = serde_json::to_value(super::project_remote_music_state(&snap_with(
+            0xFFFF_FFFF_FFFF_FFF1,
+        )))
+        .expect("投影必须可序列化");
+        let map = json.as_object().expect("投影是对象");
+        // ✓ 集合等值而不是裸基数：「删一个 + 加一个」的基数不变，只有整表比对挡得住。
+        let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "artist",
+                "available",
+                "cover_hash",
+                "playing",
+                "session_count",
+                "title"
+            ],
+            "外发键集合必须恰为 RemoteMusicState 的六键清单"
+        );
+        // ⚠ 上面的等值已覆盖本名单；这一环单独钉「泄漏代价最高的几枚」，等值断言若被放宽成
+        //   「包含」判形，禁含名单仍单独挡住外泄。
+        for forbidden in [
+            "session_pid",
+            "id",
+            "aumid",
+            "sessions",
+            "current",
+            "cover_size",
+            "session_volume",
+            "pinned_session_id",
+            "session_index",
+            "can_next",
+            "can_prev",
+            "can_play_pause",
+        ] {
+            assert!(
+                !map.contains_key(forbidden),
+                "本机字段不得出现在远程投影: {forbidden}"
+            );
+        }
+        // ✓ 字段值必须真从入参搬过来：投影取的是 `current_session()`，写成 `sessions[0]` 在此转红
+        assert_eq!(json["title"], "乙");
+        assert_eq!(json["artist"], "歌手乙");
+        assert_eq!(json["playing"], true);
+        assert_eq!(json["available"], true);
+        assert_eq!(json["session_count"], 2);
+        // 满宽度值：16 位小写十六进制，低位一位不少
+        assert_eq!(cover_of(0xFFFF_FFFF_FFFF_FFF1), "fffffffffffffff1");
+        assert_eq!(cover_of(0x1f), "000000000000001f");
+        assert_eq!(cover_of(0), "");
+    }
+
+    /// 判据：「局域网控制（本机管理面）」段内 ✗ 不得出现裸 `std::fs::`；出现
+    ///   `code_store::save_at` / `code_store::load_at` / `network::enumerate` 的调用点必须紧贴
+    ///   `run_blocking(` 前缀；含上述任一腿、或含段内磁盘读腿 `read_stored_code(` 的**命令**，
+    ///   属性必须是 `#[tauri::command(async)]`。
+    /// 依据：架构纪律 6（同步命令不得做 COM / Shell / 文件 IO）在本段此前只有函数头散文
+    ///   （`get_lan_control_status` 与 `get_lan_control_access_code` 各一条），下一支 LAN 命令
+    ///   被写成同步属性 + 直接摸盘时闸门全绿。封装名 `read_stored_code(` 只进「必须 async」
+    ///   那一档：它是本段对 `code_store::load_at` 的调用面，只钉裸调用会漏掉「命令里 await
+    ///   一枚磁盘 helper」的变形，而它自身已经是 `run_blocking` 的调用者。
+    ///   ⚠ 段内 `get_lan_control_status` 是**刻意的同步**命令（只从锁里搬 `LanStatus`，无 IO），
+    ///   故判据挂在「含阻塞腿」上，✗ 不能写成「段内每支都必须 async」。
+    /// 位置：切片与切块手法沿用本文件 `lan_admin_section_has_no_command_layer_config_write`
+    ///   （分区线 → 首个 `#[cfg(test)]`；函数体 = 函数头 → 首个顶格 `}`）；属性只认顶格整行，
+    ///   散文里引用的那串字样不算命令声明。
+    /// 可证伪（注入实测）：三处注入合并一趟跑，末条断言逐条列出违规——把
+    ///   `get_lan_control_access_code` 的属性改成顶格 `#[tauri::command]` ⇒ 红；把重置档的
+    ///   `run_blocking(move || code_store::save_at(..))` 拆成裸调用 ⇒ 红；段内塞一句
+    ///   `std::fs::read_to_string` ⇒ 红。
+    #[test]
+    fn lan_admin_blocking_legs_stay_wrapped_and_async() {
+        let src = include_str!("commands.rs");
+        let seg_start = src
+            .find("// ── 局域网控制（本机管理面）")
+            .expect("找不到本机管理面分区线：形状断言的切片起点失效");
+        let seg_end = seg_start
+            + src[seg_start..]
+                .find("#[cfg(test)]")
+                .expect("分区之后找不到 #[cfg(test)]：形状断言的切片终点失效");
+        let seg = &src[seg_start..seg_end];
+        let name_of = |head_text: &str| -> String {
+            let after = head_text.find("fn ").map(|p| p + 3).unwrap_or(0);
+            head_text[after..]
+                .split(['(', '<', ' ', '\n'])
+                .next()
+                .unwrap_or("?")
+                .to_string()
+        };
+        // ✓ 违规逐条收集、末尾一次断言：三档注入在同一趟里各自可见，✗ 不得首条即 panic
+        let mut bad: Vec<String> = Vec::new();
+        if seg.contains("std::fs::") {
+            bad.push("段内出现裸 std::fs::：磁盘读写只许经 code_store 收 &Path 的面".to_string());
+        }
+        let mut heads: Vec<usize> = Vec::new();
+        for marker in ["\npub async fn ", "\npub fn ", "\nasync fn ", "\nfn "] {
+            let mut base = 0usize;
+            while let Some(p) = seg[base..].find(marker) {
+                heads.push(base + p + 1);
+                base = base + p + marker.len();
+            }
+        }
+        heads.sort_unstable();
+        assert!(
+            !heads.is_empty(),
+            "段内一支函数都没扫到：函数头标记清单或分区线已失效"
+        );
+        let io_calls = [
+            "code_store::save_at",
+            "code_store::load_at",
+            "network::enumerate",
+        ];
+        let blocking_leg = "read_stored_code(";
+        let wrappers = ["run_blocking(move || ", "run_blocking("];
+        let mut paired = 0usize;
+        for h in &heads {
+            let tail = &seg[*h..];
+            let close = tail
+                .find("\n}")
+                .unwrap_or_else(|| panic!("函数 {} 找不到顶格收尾：形状断言失焦", name_of(tail)));
+            let body = &tail[..close];
+            let prelude_start = seg[..*h].rfind("\n}").map(|p| p + 2).unwrap_or(0);
+            let last_line = seg[prelude_start..*h]
+                .trim_end()
+                .lines()
+                .last()
+                .unwrap_or("")
+                .trim();
+            let attr = if last_line.starts_with("#[tauri::command") {
+                last_line
+            } else {
+                ""
+            };
+            if !attr.is_empty() {
+                paired += 1;
+            }
+            for call in io_calls.iter() {
+                let mut base = 0usize;
+                while let Some(p) = body[base..].find(call) {
+                    let at = base + p;
+                    if !wrappers.iter().any(|w| body[..at].ends_with(w)) {
+                        bad.push(format!(
+                            "函数 {} 里的 {call} 未裹在 run_blocking( 内",
+                            name_of(body)
+                        ));
+                    }
+                    base = at + call.len();
+                }
+            }
+            let has_blocking_leg =
+                body.contains(blocking_leg) || io_calls.iter().any(|c| body.contains(c));
+            if !attr.is_empty() && !attr.contains("(async)") && has_blocking_leg {
+                bad.push(format!(
+                    "含阻塞腿的命令 {} 的属性必须是 #[tauri::command(async)]",
+                    name_of(body)
+                ));
+            }
+        }
+        // ✓ 自钉扫描面：配对到的命令数必须等于段内顶格属性行数——函数头改了形态（如
+        //   `pub(crate) fn`）会让上面整循环静默漏扫，那时本条先红。
+        let attr_lines = seg
+            .lines()
+            .filter(|l| l.trim_start().starts_with("#[tauri::command"))
+            .count();
+        assert_eq!(
+            paired, attr_lines,
+            "扫到的命令数与段内属性行数不等：函数头标记清单漏了一种形态，断言已失焦"
+        );
+        assert!(bad.is_empty(), "本机管理面存在同步阻塞腿: {bad:?}");
     }
 }

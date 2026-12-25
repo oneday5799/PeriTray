@@ -1,5 +1,5 @@
 /* popup.js — 主窗口·入口：导航指示条/tab 切换动画/按钮与 focus 刷新/托盘联动与语言切换重刷
- * 加载序 5/5（i18n → common → popup-audio → popup-devices → 本文件）
+ * 加载序 8/8（i18n → lan-transport → common → popup-lan → popup-music → popup-audio → popup-devices → 本文件）
  * 提供：（入口，无跨文件函数；switchToTab 为内部，由 switch-tab 事件/#volume 哈希驱动）；focus 处理器写入 popup-devices.js 的域缓存变量（同页全局作用域）
  * 依赖：common.js(initTheme/getInvoke/onTauriEvent) / popup-audio.js(loadAudioDevices/loadAudioSessions) /
  *       popup-devices.js(loadDevices/renderDevices)
@@ -35,6 +35,10 @@ document.getElementById("btn-refresh").addEventListener("click", async () => {
 });
 
 document.getElementById("btn-settings").addEventListener("click", async () => {
+  // ✓ 判据：设置窗口是主机专属入口，局域网侧提示并早退，
+  // ✗ 不得让主机静默弹一个没人看的窗口。
+  // 依据：`open_settings` 不在远程命令白名单里，远端发出去只会拿到一条拒绝。
+  if (window.isLanRuntime()) { window.showLanHostOnlyToast(); return; }
   const invoke = getInvoke();
   if (invoke) {
     try { await invoke("open_settings"); } catch (e) { console.error(e); }

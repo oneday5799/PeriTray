@@ -1,0 +1,458 @@
+/* lan.css — 局域网控制外观：登录壳 + popup 的连接状态条与断线只读态
+ * 目录：登录壳 → LAN 状态条 → 断线只读态
+ * 依赖：base.css 的主题令牌（本文件只引令牌名，不引它的组件类名）
+ * 提供：.lan-login 一族（login.html）、.lan-status-bar 一族与 .lan-readonly（popup.html 的 LAN 档）
+ * ✓ 颜色一律取 base.css 的真实令牌名且不带回退值：令牌名不在任何闸门里，写错就是静默无色，
+ *   回退值会把这种失败伪装成设计选择。深色态由 base.css 的 html[data-theme="dark"] 整块换值 ⇒
+ *   ✗ 不得在本文件另写第二份深色色值。
+ * ✓ 触控控件取 44px 高度：本页面唯一的读者是手机与平板浏览器，桌面 32px 那一档够不到手指。
+ *   作用面 = 登录壳的输入框与按钮、状态条按钮、卡片菜单按钮、底栏操作按钮、二级菜单条目。 */
+
+/* ── 登录壳 ─────────────────────────────────────────── */
+.lan-login {
+  /* ✓ 判据：这两行是一对兜底而不是重复声明，口径见「手机框架高度」段。
+   * 位置：本类只出现在登录页（`login.html` 不经桌面窗口）⇒ 无需运行时限定。 */
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 16px;
+  padding: 24px;
+  background: var(--page-bg);
+  color: var(--text-primary);
+  font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+}
+
+.lan-login-title {
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.lan-login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lan-code-input {
+  box-sizing: border-box;
+  height: 44px;
+  padding: 0 12px;
+  font-size: 16px; /* 移动端低于 16px 会在聚焦时自动放大页面 */
+  letter-spacing: 2px;
+  border: 1px solid var(--field-border);
+  border-bottom-color: var(--field-border-strong);
+  border-radius: 6px;
+  background: var(--field-bg);
+  color: var(--field-text);
+  outline: none;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.lan-code-input:focus {
+  border-color: var(--field-border-strong);
+  background: var(--field-bg-focus);
+}
+
+.lan-submit {
+  height: 44px;
+  padding: 0 16px;
+  border: none;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--text-on-accent);
+  font-family: inherit;
+  font-size: 15px;
+  cursor: pointer;
+  transition: background 0.167s var(--ease-standard);
+}
+
+.lan-submit:hover {
+  background: var(--accent-hover);
+}
+
+.lan-submit:disabled {
+  opacity: .5;
+  cursor: default;
+}
+
+/* 失败提示恒占一行：出现与消失都不推动下面的说明文字移位 */
+.lan-error-text {
+  color: var(--danger);
+  font-size: 13px;
+  min-height: 18px;
+}
+
+.lan-note {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* 只给读屏与输入法留可访问名，视觉上不占位（同页文案仍走 data-i18n） */
+.lan-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* ── LAN 状态条 ─────────────────────────────────────── */
+.lan-status-bar {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--panel-border);
+  background: var(--page-bg);
+  color: var(--text-secondary);
+}
+
+.lan-status-bar.show {
+  display: flex;
+}
+
+.lan-status-bar--offline {
+  color: var(--danger);
+}
+
+.lan-status-bar button {
+  /* ✓ 判据：状态条里的按钮同样是触控靶，取本文件的 44px 下限（口径见文件头）。
+   * 依据：断线后「重连」是页面上唯一的手动出路，28px 是桌面弹窗的密度档、够不到手指。 */
+  height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--field-border);
+  border-radius: 4px;
+  background: var(--control-bg);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.lan-status-bar button:hover {
+  background: var(--control-bg-hover);
+}
+
+/* ── 断线只读态 ─────────────────────────────────────── */
+/* ✓ 判据：断线期间只让这三类按钮不可点。
+ * ✗ 不得扩成整页 `pointer-events: none`——音量滑块在局域网下仍然可用。
+ * 依据：`.connect-btn` 由 `popup-devices.js:353` 生成、`.mute-btn` 由 `popup-audio.js:819` 与
+ *   `:1029` 生成，`.lan-music-btn` 为底部音乐控制四枚按钮；定位一律用类名。
+ * ✗ 不得改成 id 选择器。
+ * 位置：`.lan-readonly` 整页类由 popup 侧的连接状态施加，本文件只管呈现。 */
+.lan-readonly .connect-btn,
+.lan-readonly .mute-btn,
+.lan-readonly .lan-music-btn {
+  pointer-events: none;
+  opacity: .55;
+}
+
+/* ── 卡片菜单按钮 ───────────────────────────────────── */
+/* ✓ 判据：常态透明底、44px 见方的触摸靶、图标居中，反馈只做 `:hover` / `:active` 两层。
+ * 依据：44px 是本文件既有的触摸下限（登录壳同源），卡片里其余靶只有 28px（`.mute-btn`）；
+ *   节点仅由 popup-lan.js 的 appendLanMenuButton 在局域网运行时构造 ⇒ 桌面窗口取不到此类名。
+ * 位置：构造点唯一在 popup-lan.js，本族是它唯一的呈现口径。 */
+.lan-menu-btn {
+  flex: 0 0 auto;
+  /* ✓ 判据：`order` 让按钮恒在行尾。
+   * 依据：设备卡的 `.card-actions` 会被 syncActionsEl 整块 remove 再 append，
+   *   复用卡的 DOM 顺序会把按钮挤到操作按钮左边。 */
+  order: 1;
+  box-sizing: border-box;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--icon-color);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.lan-menu-btn:hover {
+  background: var(--hover-overlay);
+  color: var(--icon-hover-color);
+}
+
+.lan-menu-btn:active {
+  background: var(--active-overlay);
+  color: var(--pressed-text);
+}
+
+.lan-menu-icon {
+  display: block;
+}
+
+/* ⚠ 触屏没有真正的悬停：点过一次后 `:hover` 会粘在按钮上，这里只把它重置回常态。
+ * ✓ 判据：本段只复位底色与字色。
+ * ✗ 不得改 display / opacity——靠悬停才现身的入口在手机上永远点不到。
+ * ✓ 判据：复位选择器必须写成 `:hover:not(:active)`。
+ * 依据：`:hover` 与 `:active` 特异度同为 (0,2,0)，按下瞬间两者同时命中 ⇒ 裸 `:hover`
+ *   按源码序盖掉写在它之前的 `:active`，按压反馈在触屏上归零；`:not(:active)`
+ *   让两条规则互斥，不依赖书写顺序。 */
+@media (hover: none) {
+  .lan-menu-btn:hover:not(:active) {
+    background: transparent;
+    color: var(--icon-color);
+  }
+}
+
+/* ── 底部常驻音乐控制 ───────────────────────────────── */
+/* ✓ 判据：整段必须限定在 `body[data-runtime="lan"]` 之下，且凡声明了 `display` 的节点
+ *   都必须配 `[hidden] { display: none; }`（author 级 display 会盖过 UA 的 [hidden]）。
+ * ✓ 判据：三枚操作按钮维持 44px 触控靶下限；底栏作为 `.popup-container` flex 列的末尾
+ *   兄弟节点自然让出高度，✗ 不得改成 `position: fixed` 加魔法 padding 压盖列表末项。
+ * ✓ 判据：会话切换不设按钮，靠底栏左右滑动手势（实现见 popup-music.js 的滑动手势段），
+ *   ✗ 不得为「看得见的入口」再补一枚控件——窄屏（360–412 DIP）三枚 44px 靶已占满操作区。
+ * 位置：宿主节点在 popup.html，行为在 popup-music.js，id 接缝由 events.rs 组 5 钉住。 */
+body[data-runtime="lan"] .lan-music-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--panel-border);
+  background: var(--page-bg);
+  color: var(--text-primary);
+  /* ✓ 判据：底栏取 `pan-y`——把水平方向让给页面做切换手势。
+   * 依据：Android Chrome 在屏幕下缘起的横向拖动可能被「横向滑动 = 前进/后退」导航手势吃掉，
+   *   `pan-y` 声明「这条只允许浏览器做纵向平移」，横向位移就归 touchstart/touchend 判读。
+   * ⚠ 不写 `none`：那会连浏览器对纵向手势的常规处理一并取消，收益为零、风险不明。 */
+  touch-action: pan-y;
+}
+
+body[data-runtime="lan"] .lan-music-bar[hidden],
+body[data-runtime="lan"] .lan-music-cover-img[hidden],
+body[data-runtime="lan"] .lan-music-cover-placeholder[hidden],
+body[data-runtime="lan"] .lan-music-artist[hidden] {
+  display: none;
+}
+
+body[data-runtime="lan"] .lan-music-cover {
+  flex: 0 0 40px;
+  width: 40px;
+  height: 40px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--control-bg);
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+body[data-runtime="lan"] .lan-music-cover-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+body[data-runtime="lan"] .lan-music-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+body[data-runtime="lan"] .lan-music-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+body[data-runtime="lan"] .lan-music-bar--empty .lan-music-title {
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+body[data-runtime="lan"] .lan-music-artist {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+body[data-runtime="lan"] .lan-music-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+body[data-runtime="lan"] .lan-music-btn {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  min-width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--icon-color);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-family: inherit;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body[data-runtime="lan"] .lan-music-btn:hover {
+  background: var(--hover-overlay);
+  color: var(--icon-hover-color);
+}
+
+body[data-runtime="lan"] .lan-music-btn:active {
+  background: var(--active-overlay);
+  color: var(--pressed-text);
+}
+
+body[data-runtime="lan"] .lan-music-btn .icon-pause {
+  display: none;
+}
+
+body[data-runtime="lan"] .lan-music-btn.is-playing .icon-play {
+  display: none;
+}
+
+body[data-runtime="lan"] .lan-music-btn.is-playing .icon-pause {
+  display: block;
+}
+
+/* ✓ 判据：滑动反馈一律走「挂类名 → animationend 摘类」，方向由类名本身给出，
+ *   ✗ 不得改回用内联 style 写 transform 或自定义属性。
+ * 依据：远程页 CSP 是 `style-src 'self'`，被拦的是标记里的 style 属性文本与 `setAttribute("style")`
+ *   （连 `<style>` 块一起），CSSOM 的单属性赋值不拦——同目录 `popup-audio.js` 的滑轨配色就靠它；
+ *   走类名是为了动画可复用、并让下面的 `prefers-reduced-motion` 段一处收口。
+ *   时长同档：进场 150ms 取 popup.css 的导航过渡，回弹 220ms 刻意更长——「弹回来了」要看得清，
+ *   太快与「按了没反应」同形，而这条动画存在的全部理由就是区分「没得切」与「没响应」。 */
+@keyframes LanMusicSwapFromRight {
+  from { opacity: 0; transform: translateX(14px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes LanMusicSwapFromLeft {
+  from { opacity: 0; transform: translateX(-14px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes LanMusicNudgeLeft {
+  0% { transform: none; }
+  35% { transform: translateX(-12px); }
+  100% { transform: none; }
+}
+
+@keyframes LanMusicNudgeRight {
+  0% { transform: none; }
+  35% { transform: translateX(12px); }
+  100% { transform: none; }
+}
+
+body[data-runtime="lan"] .lan-music-meta.lan-swap--from-right,
+body[data-runtime="lan"] .lan-music-cover.lan-swap--from-right {
+  animation: LanMusicSwapFromRight 150ms var(--ease-decel) both;
+}
+
+body[data-runtime="lan"] .lan-music-meta.lan-swap--from-left,
+body[data-runtime="lan"] .lan-music-cover.lan-swap--from-left {
+  animation: LanMusicSwapFromLeft 150ms var(--ease-decel) both;
+}
+
+body[data-runtime="lan"] .lan-music-bar.lan-nudge--left {
+  animation: LanMusicNudgeLeft 220ms var(--ease-standard) both;
+}
+
+body[data-runtime="lan"] .lan-music-bar.lan-nudge--right {
+  animation: LanMusicNudgeRight 220ms var(--ease-standard) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body[data-runtime="lan"] .lan-music-meta.lan-swap--from-right,
+  body[data-runtime="lan"] .lan-music-meta.lan-swap--from-left,
+  body[data-runtime="lan"] .lan-music-cover.lan-swap--from-right,
+  body[data-runtime="lan"] .lan-music-cover.lan-swap--from-left {
+    animation-duration: 1ms;
+  }
+
+  body[data-runtime="lan"] .lan-music-bar.lan-nudge--left,
+  body[data-runtime="lan"] .lan-music-bar.lan-nudge--right {
+    animation: none;
+  }
+}
+
+@media (hover: none) {
+  body[data-runtime="lan"] .lan-music-btn:hover:not(:active) {
+    background: transparent;
+    color: var(--icon-color);
+  }
+}
+
+/* ── 手机框架高度 ───────────────────────────────────── */
+/* ✓ 判据：局域网运行时的框架高度必须以 `100dvh` 收尾，`100vh` 那行只留作旧内核兜底。
+ * ✗ 不得改回单行 `100vh`，也不得把这条写进 popup.css 去动桌面窗口。
+ * 依据：移动浏览器的 `100vh` 是**工具栏收起后**的大视口，比页面实际可见区高出顶栏 + 底栏那一截；
+ *   本页文档层被 base.css 钉成 `body{overflow:hidden}`（同源探针实测：把
+ *   `document.scrollingElement.scrollTop` 写成 400，读回仍是 0），唯一的滚动区是 popup.css 里
+ *   绝对定位的 `.tab-content` ⇒ 框架高于可见区时，高出那一截既看不见也滑不到；内容不足一屏时
+ *   连滚动区自己都不产生可滚量（412x915 探针实测内容 623 < 滚动区 817）。`dvh` 取当前动态视口，
+ *   框架不再高于可见区。
+ * 位置：`data-runtime="lan"` 由 `assets.rs::render_popup_html` 注入，磁盘副本无标记 ⇒ 桌面弹窗
+ *   恒取 popup.css 的定高；特异度 (0,2,0) 对 (0,1,0) 天然压过它，✗ 不用 `!important`。 */
+body[data-runtime="lan"] .popup-container {
+  height: 100vh;
+  height: 100dvh;
+}
+
+/* ── 二级菜单条目触控靶 ─────────────────────────────── */
+/* ✓ 判据：局域网档把菜单条目抬到 44px 下限，✗ 桌面档保持 base.css 的 32px（弹窗要保密度）。
+ * 依据：触屏没有右键，`appendLanMenuButton` 是设备/音频/会话卡二级动作的唯一入口，条目本身
+ *   就是那条动作的靶；特异度 (0,2,1) 天然压过 `.context-menu-item` 的 (0,1,0)，✗ 不用 `!important`。
+ * 位置：只加长高度，字号与内边距仍取 base.css 那一档。 */
+body[data-runtime="lan"] .context-menu-item {
+  min-height: 44px;
+}
+
+/* ── 窄屏菜单避让 ───────────────────────────────────── */
+/* ✓ 判据：整段必须限定在 `body[data-runtime="lan"]` 之下。
+ * 依据：桌面弹窗的三档宽度是 300 / 360 / 420 DIP，全部落在 560 以内 ⇒ 少了运行时限定，
+ *   这段会连本机窗口的右键菜单一起改掉（`popup.rs` 的 popup_size_dims）。 */
+@media (max-width: 560px) {
+  /* ✓ 判据：菜单限高 60vh 并自带滚动。
+   * ✗ 不得靠把条目缩小去凑。
+   * 依据：条目高度由 `.context-menu-item` 的下限决定（桌面 32px、局域网档 44px），手机上十几条
+   *   一列就会顶出视口；钳到 60vh 后 clampMenuPosition 量到的 offsetHeight 恒在视口内，上下都不出界。 */
+  body[data-runtime="lan"] .context-menu {
+    max-height: 60vh;
+    overflow-y: auto;
+  }
+
+  /* ✓ 判据：二级子菜单改为同层展开（`position: static`）。
+   * ✗ 不再侧向弹出。
+   * 依据：createSubmenuShell 的 finish() 把 submenu 追加在自己的父菜单节点里 ⇒ static 之后
+   *   它落在同一列的末尾；脚本写的 inline left/top 对 static 元素无效，✗ 不需要 !important 覆盖。
+   * ⚠ 条目多于屏幕时子菜单出现在列表末尾，需滚动才看到——真机观感未验。 */
+  body[data-runtime="lan"] .context-submenu {
+    position: static;
+    max-height: none;
+  }
+}

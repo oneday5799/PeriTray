@@ -1,10 +1,10 @@
 /* settings.js — 设置页·入口框架：init 装配/导航与 tab 切换/ComboBox 装配薄壳/更新检测横切流程/
  *            NumberBox 焦点装配/材质浮层背景/config-changed 与 locale-changed 与 settings-tab 监听/自绘标题栏装配
- * 加载序 9/9（最后执行，调用各分区脚本提供的 init 系列与刷新函数）
+ * 加载序 10/10（最后执行，调用各分区脚本提供的 init 系列与刷新函数）
  * 提供：saveConfig/createCheckableMenu/bindToggle/createToggle/createExpandableCard/
  *       initComboBox/runUpdateCheck/copyToClipboard/showUpdateErrorFlyout/renderUpdateInfobar/
  *       updateFlyoutBackdrop 等框架级共享函数
- * 依赖：common.js 全局 API + 各分区脚本(settings-general/shortcut/devices/audio/taskbar/about) */
+ * 依赖：common.js 全局 API + 各分区脚本(settings-lan/general/shortcut/devices/audio/taskbar/about) */
 let config = null;
 // 「基线副本」= 本页**上次从后端收到的整份快照**。
 // saveConfig() 会把它随请求一起发回，后端据此算出用户真正改了哪些字段，
@@ -263,10 +263,14 @@ function createExpandableCard(items, arrow) {
 // ComboBox 行为核心已上移 common.js（bindComboBox/createComboBox）——弹窗「修改信息」
 // 对话框与设置页共用同一份开合/定位/动画实现，✗ 两页不许各写一份。
 // 本页只剩按 id 装配的薄壳（静态标记在 settings.html）。
+/// 判据：本函数必须把 `bindComboBox` 的句柄回给调用方；不需要句柄的调用方忽略返回值即可。
+/// 依据：要「由模型反向同步选中项」的调用方（局域网网卡下拉）拿不到句柄就只能自己切
+///   `.selected` 类——那是把闭包私有的 `currentValue` 抄成第二份，下一次开合浮层就被旧值顶回去。
+/// 位置：唯一的句柄消费点在 settings-lan.js::lanLoadInterfaces，同步动作见同文件::lanRenderAddress。
 function initComboBox(comboId, selectedValue, onChange) {
   const combo = document.getElementById(comboId);
-  if (!combo) return;
-  window.bindComboBox(combo, selectedValue, onChange);
+  if (!combo) return null;
+  return window.bindComboBox(combo, selectedValue, onChange);
 }
 
 function initNavigation() {
@@ -725,6 +729,7 @@ async function init() {
     acceptConfig(await invoke("get_config"), { keepLocalEdits: false });
 
     applyThemeMode(config.theme_mode || "follow_system");
+    initLanTab();
     initGeneralTab();
     initUpdateSettings();
     initLogSettings();
@@ -796,6 +801,11 @@ onTauriEvent("config-changed", async (event) => {
   //   否则用户停在任务栏 tab 上会一直看到旧名字。
   if (typeof window.refreshTaskbarWidgetCardList === "function") {
     window.refreshTaskbarWidgetCardList();
+  }
+  // LAN 卡片的三字段不在 `config` 的写入口里（`guard_lan_fields` 回填），
+  // 但服务可能在这趟广播前被别处启停 ⇒ 状态整份重读一次，口径同任务栏已添加清单。
+  if (typeof window.refreshLanStatus === "function") {
+    window.refreshLanStatus();
   }
   const listEl = document.getElementById("device-shortcut-list");
   if (listEl) initDeviceShortcutSettings();

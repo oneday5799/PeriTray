@@ -607,7 +607,8 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
 /* ── 图标按钮（共享基座） ────────────────────────── */
 .win-nav-icon-btn,
 .mute-btn,
-.shortcut-clear-btn {
+.shortcut-clear-btn,
+.lan-eye-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -629,12 +630,14 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
   color: var(--icon-color, #404040);
 }
 
-.win-nav-icon-btn:hover {
+.win-nav-icon-btn:hover,
+.lan-eye-btn:hover {
   background: var(--hover-overlay);
   color: var(--icon-hover-color, #1a1a1a);
 }
 
-.win-nav-icon-btn:active {
+.win-nav-icon-btn:active,
+.lan-eye-btn:active {
   background: var(--pressed-overlay);
   color: var(--pressed-text);
 }

@@ -1,9 +1,11 @@
-/* common.js — 共享基础层（popup/settings 两页最先加载）：Tauri invoke/主题与材质应用/
+/* common.js — 共享基础层（popup 页第 3 支、settings 页第 2 支加载，两页都只在 i18n.js 之后）：
+ *            Tauri invoke/主题与材质应用/
  *            右键菜单族（默认菜单屏蔽/注册/钳位/关闭/子菜单外壳 createSubmenuShell/勾选图标 createCheckIcon）/
  *            设备显示名解析（simplifyDeviceName/lookupDeviceAlias/formatDeviceName/getDisplayName）/
  *            对话框与 toast/快捷键录制器（码表为本文件内部实现细节，不对外）/
  *            共享数据（CATEGORIES 设备分类/A2DP_ACTIVE_STATES Sink 占用态/enumLabel 枚举显示名）
- * 加载序 2/N（i18n.js 之后）· 提供：window 全局 API —— CATEGORIES/A2DP_ACTIVE_STATES/enumLabel/enumOptions/initTheme/applyThemeMode/applyMaterialMode/
+ * 加载序 popup 3/8（i18n.js → lan-transport.js → 本文件）· settings 2/10（i18n.js → 本文件）
+ *             · 提供：window 全局 API —— CATEGORIES/A2DP_ACTIVE_STATES/enumLabel/enumOptions/initTheme/applyThemeMode/applyMaterialMode/
  *             getInvoke/getDisplayName/simplifyDeviceName/lookupDeviceAlias/formatDeviceName/
  *             attachTooltip/
  *             attachSessionTooltip/showSessionTip/hideSessionTip/reconcileCards/registerContextMenu/
@@ -11,7 +13,8 @@
  *             showDeviceInfoDialog/createComboBox/bindComboBox/
  *             createDialog/closeDialog/showToast/describeShortcutError/errDetail/
  *             bindShortcutRecorder
- * 依赖：window.__TAURI__（由 Tauri 运行时注入）；被两页全部脚本依赖
+ * 依赖：window.__TAURI__（由 Tauri 运行时注入）与 lan-transport.js 的传输入口（局域网页面才有）；
+ *       被两页全部脚本依赖
  *       ⚠ 本文件顶层的 `const invoke` 同时是 **settings 页全部脚本的 invoke 来源**
  *       （它们以裸 `invoke(...)` 跨脚本词法绑定使用，见下方注释） */
 //
@@ -31,7 +34,19 @@
 //     `ReferenceError: invoke is not defined`（词法 `const`——定义脚本执行前该全局
 //     绑定根本不存在，是 not defined 而非 TDZ）。两页取用形式的差异见 `AGENTS.md`
 //     「前端架构备忘」，**勿统一**。
+//
+// ── 传输选择（LAN 与 Tauri 的唯一分叉点）──────────────────
+// ✓ 判据：选通道只许发生在 `invoke` / `onTauriEvent` / `window.getInvoke` 这三个入口里，
+//   位置：本文件。✗ 任何调用点都不得再判 `isLanRuntime()` 自己选通道（两处判据必然分叉）。
+// 依据：局域网侧的实现点在 lan-transport.js，它排在 common.js 之前加载；settings 页不加载
+//   它 ⇒ 下面的 `typeof` 探测是必需的，不是装饰。运行时标记本身是 `<body data-runtime="lan">`
+//   而不是「有没有 `__TAURI__`」——普通浏览器直开 popup 也没有 Tauri，但那时不该去联网猜主机。
+const lanTransport = () => (typeof window.isLanRuntime === "function" && window.isLanRuntime()
+  && typeof window.lanInvoke === "function" ? window : null);
+
 const invoke = (...args) => {
+  const lan = lanTransport();
+  if (lan) return lan.lanInvoke(...args);
   const core = window.__TAURI__ && window.__TAURI__.core;
   if (!core || typeof core.invoke !== "function") {
     return Promise.reject(new Error(t("common.tauri-not-ready")));
@@ -40,7 +55,10 @@ const invoke = (...args) => {
 };
 
 // 顶层注册 Tauri 事件监听。用 `function` 声明以便被提升，文件内任意位置可用。
+// ✓ LAN 侧改由 `lanOn` 登记（帧内 `name` 分发），返回值语义不变：登记成功 true / 无传输 false。
 function onTauriEvent(name, handler) {
+  const lan = lanTransport();
+  if (lan) return lan.lanOn(name, handler);
   const ev = window.__TAURI__ && window.__TAURI__.event;
   if (!ev || typeof ev.listen !== "function") {
     return false;
@@ -95,7 +113,14 @@ window.attachTooltip = function (el, text, position) {
   el.appendChild(tip);
 };
 
+// ✓ 判据：本函数只回答「有没有取数能力」，
+// ✗ 不得把返回值当 Tauri 专属 API 用——
+//   LAN 侧返回的是 `lanInvoke`，签名同为 (command, args)。
+// 依据：popup.js 的 `if (getInvoke())` 首屏水合分支靠它判「运行时能不能取数」，
+//   返回值换成局域网实现后该分支自动覆盖两态，调用点不需要知道走的哪条通道。
 window.getInvoke = function () {
+  const lan = lanTransport();
+  if (lan) return window.lanInvoke;
   return window.__TAURI__ && window.__TAURI__.core
     ? window.__TAURI__.core.invoke
     : null;
@@ -111,6 +136,13 @@ window.applyThemeMode = function (mode) {
     (themeMode === "follow_system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
   html.setAttribute("data-theme", isDark ? "dark" : "light");
 
+  // ✓ 判据：`set_window_theme` 是主机窗口动作，局域网页面在此早退——网页改不了主机的标题栏配色。
+  // 依据：该命令不在 `dispatch::ALLOWED_COMMANDS` 里，发出去只会被拒成 403；深浅呈现由上面
+  //   那句 `data-theme` 已经完成，材质观感由 `data-material` 的 CSS 兜底。
+  // 位置：探测用本文件的 `lanTransport()`（它已含 `isLanRuntime` 的 `typeof` 判，settings 页
+  //   不加载 lan-transport.js，直写 `window.isLanRuntime()` 会在那页抛 TypeError）。
+  //   早退点在 `data-theme` 之后，✗ 不得提到函数开头（那会让远端页面恒浅色）。
+  if (lanTransport()) return;
   const invoke = getInvoke();
   if (invoke) {
     const theme = themeMode === "follow_system" ? "system" : isDark ? "dark" : "light";
@@ -154,8 +186,11 @@ onTauriEvent("config-changed", (event) => {
   if (cfg && typeof cfg.taskbar_widget_enabled === "boolean") {
     window.applyTaskbarWidgetEnabled(cfg);
   }
-  // ✓ 已钉名单：必须另发一次 invoke —— payload 里的 `pinned_taskbar_devices`
-  //   只有**身份键**（`DeviceKey`），**没有解析后的显示名**，构不出「钉到/移出」的文案。
+  // ✓ 已钉名单：必须另发一次 invoke —— 两档载荷都构不出它，但缺的原因不同：webview 档的
+  //   payload 是整份 `Config`，`pinned_taskbar_devices` 只有**身份键**（`PinnedDevice` 的
+  //   `key` / `fallback` 与用户自取的 `alias`），**没有解析后的显示名**；远程档的载荷被
+  //   `model.rs::RemoteConfig` 的字段清单筛过，**这一键根本不在里面**。
+  //   显示名要拿当下的设备快照去解析，两档都只有 invoke 那一条路。
   //
   //   触发形态：在**设置页**移除已钉设备 ⇒ popup 的名单
   //   陈旧 ⇒ 右键文案与真实状态相反；而 popup **重新打开并不会刷新**
@@ -362,7 +397,7 @@ window.clampMenuPosition = function (menu, x, y) {
 // ── 任务栏「已钉设备」名单（**设备页与音量页共用**）────────────────────
 //
 // ✓ 为什么放 `common.js` 而不是某个 tab 的脚本：两个 tab 的右键菜单都要读它，
-// 而 `popup-audio.js`（加载序 3/5）**先于** `popup-devices.js`（4/5）执行
+// 而 `popup-audio.js`（加载序 6/8）**先于** `popup-devices.js`（7/8）执行
 // ⇒ 放在 devices 里会让 audio 在定义时拿到 `undefined`。共用状态必须回到
 // 最先加载的公共层——这是加载序决定的，不是风格偏好。
 //
@@ -792,6 +827,12 @@ window.bindComboBox = function (combo, selectedValue, onChange) {
 
   return {
     getValue: () => currentValue,
+    // 判据：模型侧改了「选中值」时必须走本函数同步高亮，✗ 调用点不得自己切 `.selected` 类。
+    // 依据：`currentValue` 是本闭包的私有状态，条目点击是它唯一的改点；绕过本函数改类，
+    //   下一次开合浮层 `selectItem(currentValue)` 就把界面顶回旧值，两份选中口径必然漂移。
+    // 位置：唯一外部消费点 = settings-lan.js::lanRenderAddress（网卡下拉已撤下「自动」条目，
+    //   回档走描述行的链接，那条腿不经过条目点击）。
+    selectExternal: (value) => { selectItem(value); },
     // ✓ 宿主关闭时必须调用：开启浮层会把 flyout **搬到 document.body**、并挂上
     //   document 级 pointerdown / scroll / resize 监听 —— 对话框 remove 掉自身
     //   DOM 时够不到这些，不销毁就泄漏（设置页静态下拉与页面同寿命，无需调用）。
@@ -1381,6 +1422,12 @@ function showShortcutRegisterError(keys, durationMs) {
 // 不提示的话，用户只会看到「设置全变回默认」，容易误判成静默丢数据。
 // 两个页面都加载 common.js，故提示逻辑放在这里（非清除式，两个窗口都能看到）。
 window.addEventListener("DOMContentLoaded", async () => {
+  // ✓ 判据：本机专属告警整块早退，局域网页面不跑这三条腿。
+  // 依据：`get_config_load_error` / `get_shortcut_register_failed` / `frontend_log` 都不在
+  //   `dispatch::ALLOWED_COMMANDS` 里 ⇒ 不挡就是每次开页两发 403；而「配置文件解析失败」与
+  //   「快捷键注册失败」都是主机本机的事，远端访客看提示也无从处置。
+  // 位置：探测用本文件的 `lanTransport()`（口径同 applyThemeMode 的早退）。
+  if (lanTransport()) return;
   const invoke = getInvoke();
   if (!invoke) return;
   try {

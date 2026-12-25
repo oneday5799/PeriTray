@@ -2,21 +2,28 @@
 # 格式：<仓库根相对路径>	<允许的非日志中文串条数>
 # ✗ 手改数字一律无效：复跑全量校验时实际条数与表内任何方向不一致都会转红。
 #   翻译落地后跑 `node tools/check-i18n.mjs --budget-write` 收紧（后续翻译的棘轮方向只降不升）。
+src-tauri/dist/login.html	0
 src-tauri/dist/popup.html	0
 src-tauri/dist/scripts/common.js	2
 src-tauri/dist/scripts/i18n.js	0
+src-tauri/dist/scripts/lan-login.js	0
+src-tauri/dist/scripts/lan-transport.js	0
 src-tauri/dist/scripts/popup-audio.js	0
 src-tauri/dist/scripts/popup-devices.js	2
+src-tauri/dist/scripts/popup-lan.js	0
+src-tauri/dist/scripts/popup-music.js	0
 src-tauri/dist/scripts/popup.js	0
 src-tauri/dist/scripts/settings-about.js	0
 src-tauri/dist/scripts/settings-audio.js	0
 src-tauri/dist/scripts/settings-devices.js	0
 src-tauri/dist/scripts/settings-general.js	0
+src-tauri/dist/scripts/settings-lan.js	0
 src-tauri/dist/scripts/settings-shortcut.js	0
 src-tauri/dist/scripts/settings-taskbar.js	0
 src-tauri/dist/scripts/settings.js	1
 src-tauri/dist/settings.html	1
 src-tauri/dist/styles/base.css	0
+src-tauri/dist/styles/lan.css	0
 src-tauri/dist/styles/popup.css	0
 src-tauri/dist/styles/settings.css	0
 src-tauri/src/a2dp_sink.rs	1
@@ -36,6 +43,16 @@ src-tauri/src/device.rs	2
 src-tauri/src/device_data.rs	0
 src-tauri/src/device_identity.rs	2
 src-tauri/src/i18n.rs	0
+src-tauri/src/lan_control/assets.rs	0
+src-tauri/src/lan_control/auth.rs	0
+src-tauri/src/lan_control/code_store.rs	0
+src-tauri/src/lan_control/dispatch.rs	0
+src-tauri/src/lan_control/events.rs	1
+src-tauri/src/lan_control/mod.rs	0
+src-tauri/src/lan_control/model.rs	0
+src-tauri/src/lan_control/network.rs	0
+src-tauri/src/lan_control/runtime.rs	8
+src-tauri/src/lan_control/server.rs	7
 src-tauri/src/main.rs	8
 src-tauri/src/media_activate.rs	0
 src-tauri/src/popup.rs	0

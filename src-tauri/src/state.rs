@@ -12,13 +12,14 @@
 //!
 //! ⇒ 下面是**白名单**：**不在白名单里的「持 A 取 B」一律按缺陷处理**。
 //!
-//! ## 一、允许的嵌套边（白名单，当前仅此三条）
+//! ## 一、允许的嵌套边（白名单，当前仅此四条）
 //!
 //! | # | 边（持 → 取） | 现存实例 | 为什么允许 |
 //! |---|---|---|---|
 //! | 1 | `DEVICES_CACHE` → `CONFIG` | `tray.rs::build_tooltip_text` | 两条临界区内都只剩纯内存操作（`format!` / 字段读）。落盘已被 移出配置锁、移出调用线程 |
 //! | 2 | `PERSIST_LOCK` → `LAST_CONFIG_CONTENT` | `config.rs::persist_now` | 只在 `peritray-config` 写线程（或队列满时的同步兜底）上执行，不与 UI 线程争抢 |
 //! | 3 | `BT_LOCK` → `BLE_CONN` | `bluetooth.rs::bt_action` → `bt_ble::ble_connect` / `ble_disconnect` | `BT_LOCK` 是蓝牙操作的串行锁，`BLE_CONN` 是连接表。两条临界区内都只剩纯内存操作（查表/摘表/换表）——持锁的 WinRT 调用与日志 I/O 都已收敛到锁外，见「四」 |
+//! | 4 | `LAN_EVENT_TABLE` → tokio 通道内部锁 | `lan_control/events.rs::EventBus::{publish, subscribe, close_session, detach}` | `mpsc::Sender` 的 `try_send` 与析构都要摸通道自己的锁，绕不开。临界区内只剩一次**有界**入队（无 IO、无 await、满了立即返回）；反向路径不存在——通道实现里永远不会回调本仓代码 |
 //!
 //! ## 二、禁止的反向边（一旦出现即构成 AB/BA 死锁条件）
 //!
@@ -27,6 +28,9 @@
 //! | `CONFIG` → `DEVICES_CACHE` | **不存在** | 与白名单第 1 条反向。全仓 66 处 `with_config` / `with_config_mut` 调用点（复核）目前都是纯字段读写；只要有一处在闭包里取设备缓存锁，死锁条件立刻齐备 |
 //! | `LAST_CONFIG_CONTENT` → `PERSIST_LOCK` | **不存在** | 与白名单第 2 条反向 |
 //! | `BLE_CONN` → `BT_LOCK` | **不存在** | 与白名单第 3 条反向 |
+//! | `CONFIG` → 任一 LAN 锁 | **不存在** | 局域网那几把锁只许**单独取**。配置锁的临界区一旦跨进会话表 / 订阅表，就把「本机改配置」的持锁时长交给了一条远端连接的排队状态 |
+//! | 任一 LAN 锁 → `CONFIG` | **不存在** | 反向同判：事件桥的投影只吃**载荷**（`events.rs::publish_config_filtered` 走 `from_value::<RemoteConfig>`），✗ 不得回查 `with_config` 取真值——监听回调跑在 `app.emit` 的调用线程上，而 `CONFIG` 不可重入，同线程再取即自死锁（无栈、看门狗救不回）；启停层的落盘腿同一判据（`AppSink::commit_intent` 只在 `LAN_RUNTIME` **之外**调，挪进锁里即成新边） |
+//! | `LAN_RUNTIME` → 其余 LAN 锁 | **不存在** | 反向同判：actor 的起 / 停 / 复核三条腿与状态读腿都是「取一把、出临界区、再取下一把」（`stop_current` 五步、`peek` 的名额数在出锁后补、`Supervisor::{access_code, set_access_code}` 出锁后才摸 `LAN_AUTH`）。依据：摸 `LAN_RUNTIME` 的只有 actor 与装配腿，`LAN_AUTH` / `LAN_FRESH_SLOT` / `LAN_EVENT_TABLE` / `LAN_SUB_RX` 由远端连接线程摸、`LAN_EVENT_SLOT` 由本机监听腿与 actor 的换代腿摸；嵌一次就等于把 actor 的临界区跨进远端在跑的锁里，状态读腿一接入即凑齐 AB/BA 条件 |
 //!
 //! ## 三、锁清单
 //!
@@ -68,6 +72,27 @@
 //! | `CACHED_REGEX` | `wmi_query.rs` | 过滤正则缓存 |
 //! | `force_mute_prev_volume()` | `audio.rs` | 强制静音前的音量 |
 //! | `ANIM_TEST_LOCK` | 本文件（`#[cfg(test)]`） | 串行化动画相关用例 |
+//!
+//! ### 局域网服务的实例锁
+//!
+//! ⚠ 这一组不是 `static`：除 `LAN_RUNTIME` 随装配常驻（挂在 `Supervisor` 上）外，其余都挂在
+//! `AppState` / `EventBus` 上随服务代际生灭。两类的**纪律与全局锁同档**——同一把锁会同时被
+//! 本机线程与远端连接线程摸到。
+//! ✓ `LAN_RUNTIME` 只存 `LAN_AUTH` 与订阅表的 `Arc` 句柄：
+//! ✗ 不得持着本锁去摸它们（边在「二」）。
+//! ✓ 判据：一律**单独取**，
+//! ✗ 不得与 `CONFIG` 嵌套（两个方向都在「二」里），彼此之间也不得
+//!   成对持有（`LAN_RUNTIME` 与其余几把的边同样在「二」里）；唯一允许的再嵌套是 tokio 通道
+//!   内部锁（「一」第 4 条）。
+//!
+//! | 符号 | 定义处 | 说明 |
+//! |---|---|---|
+//! | `LAN_RUNTIME` | `lan_control/runtime.rs::Inner::runtime` | 生命周期 actor 的代际状态位与收尾把手（`Runtime`）。✓ 锁内只搬字段、`take()` 走句柄，以及对**已持有**句柄的 `is_finished()`（只读任务头的一位原子量、不取第二把锁 ⇒ 不入锁序表）；绑定、枚举网卡、await、落盘、广播五类动作一律在锁外——把手留在锁里 await 会让状态读腿卡在整个关停窗口上 |
+//! | `LAN_AUTH` | `lan_control/runtime.rs::Inner::start` 构造，`server.rs::AppState::auth` 与 `runtime::Runtime::auth` 共持同一枚（包 `auth::AuthManager`） | 会话表 + 失败预算 + 访问码。锁内只做查表/建会话/撤销（纯内存），Cookie 比对与期限判定都在里面，无 IO |
+//! | `LAN_FRESH_SLOT` | `lan_control/server.rs::Admission::fresh_slot` | 强制现查的单飞登记槽。锁内只搬 `Arc`（换槽/摘槽/比对指针），等待者靠 `Notify` 在锁外被唤醒 |
+//! | `LAN_EVENT_TABLE` | `lan_control/events.rs::Shared::table` | SSE 订阅表（键是会话 token）。锁内只有克隆载荷 + 有界 `try_send` + 置原子标志，✗ 不得写日志 |
+//! | `LAN_EVENT_SLOT` | `lan_control/events.rs::EventBusSlot::current` | 事件总线的代际槽。✓ 取句柄与释放守卫在**同一语句**内完成，回调 `f` 在锁外跑——否则它与订阅表平白多出一条边 |
+//! | `LAN_SUB_RX` | `lan_control/events.rs::Slot::rx` | 单条订阅的接收端槽（`Option<Receiver>`）。只有「流取走接收端」与测试侧取件两条路，取件后一律 `None` |
 //!
 //! ## 四、持锁做 I/O：三处禁例与其判据
 //!

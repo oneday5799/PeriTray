@@ -333,17 +333,18 @@ pub fn start_music(app: &tauri::AppHandle) {
 
 /// 音乐后台线程**是否需要启动**（纯函数，判据的唯一实现点）。
 ///
-/// ✗ **判据就是「音乐开关开没开」**：音乐开关关着 ⇒ 音乐**永不是候选**
-///   ⇒ 显示层根本不需要知道有没有会话 ⇒ 那条 SMTC 线程与全部 WinRT
-///   会话对象没有存在的理由。
-/// ✗ **不得加「∨ 记住的是音乐」**：那种组合下音乐同样永不是候选，
+/// ✓ **判据 = 「任务栏音乐开关开 ∨ 局域网控制开启」**：
+///   · 两者都关 ⇒ 音乐永不是任何面的候选 ⇒ 不白建 SMTC 线程与 WinRT 会话对象；
+///   · 局域网控制开 ⇒ 手机页底部音乐控制常驻显示，哪怕桌面任务栏音乐开关关着也必须有数据源。
+/// ✗ **不得加「∨ 记住的是音乐」**：两个开关都关时音乐永不是候选，
 ///   记住值不改变显示结果（判据依据见 `config::taskbar_panel_candidates`）。
+/// ⚠ 代价：只要开启局域网控制，那条 SMTC 线程与上限 1MB 的封面缓存即常驻进程。
 #[cfg(target_os = "windows")]
 fn music_worker_needed(c: &crate::config::Config) -> bool {
-    c.taskbar_music_enabled
+    c.taskbar_music_enabled || c.lan_control_enabled
 }
 
-/// 音乐后台线程**按需启动**（幂等：`taskbar_music::start` 自带 `WORKER_STARTED`）。
+/// 音乐后台线程**按需启动**（幂等：`taskbar_music::start` 自带 `WORKER_GEN` 单飞）。
 ///
 /// ✓ 为什么按需：实测两个组件都关时，进程驻留与开关开着**没有区别**
 ///   （Private 16.0 vs 15.9 MB，落在噪声内）—— 但那条 SMTC 线程 + 全部 WinRT
@@ -8258,8 +8259,9 @@ fn refresh_async_with(force: bool) {
 
 /// 维护循环的 tick 间隔（秒）。
 ///
-/// ✓ 取 **2**：与参考实现 的「约 2 秒维护重贴 Z 序」同量级。
-///   ✗ 但这个 tick **只做廉价动作**（`IsWindow` + `FindWindowW` + 一次 `GetWindow`），
+/// ✓ 取 **2**：量级取自外部参考实现的「约 2 秒维护重贴 Z 序」。
+/// ✗ 这个 tick **只做廉价动作**：`IsWindow` + `FindWindowW` + 一次 `GetWindow`、
+///   `LAST_TASKBAR_SIG` 一次内存比较、换向时一次 `clear_cached_probe`。
 ///   **绝不做 WMI 取数** —— 那由 `REFRESH_EVERY_TICKS` 单独控制（30s 一次）。
 #[cfg(target_os = "windows")]
 const MAINTENANCE_TICK_SECS: u64 = 2;
@@ -8281,17 +8283,41 @@ struct TickPlan {
     refresh: bool,
     /// 尝试重新挂载。
     remount: bool,
+    /// 补起音乐后台线程（只在调用方原子读到「没人在跑」时为真）。
+    ///
+    /// ✓ 判据必须留在这一格里：这一臂的失效方式是**零日志零报错**
+    ///   的「线程自灭后面板退化成无会话空态，直到用户下一次按键」，只有纯数据臂能被用例钉住。
+    /// ✗ 不得把这条判据挪进循环体的 `if`——挪过去就退化成用例钉不住的形态。
+    /// ⚠ 线程**卡住**（`WORKER_GEN` 非 0、无超时等 WinRT）不是本臂的现场：`music_alive` 恒真
+    ///   ⇒ 本臂恒假，且 `send_cmd` 的 `send` 会成功入队（队列没人取），两腿同时失明；
+    ///   那一档要的是带超时的 worker 心跳（AGENTS 纪律 9 未收的正是这一档）。
+    /// ✓ 补起节拍必须搭 `REFRESH_EVERY_TICKS`（30s）。
+    /// ✗ 不得每拍（2s）补起。
+    ///   依据：线程「起了就退」时 `WORKER_GEN` 随即复位 ⇒ `!music_alive` 恒真，每拍补一次
+    ///   = 每 2s 建一条线程，且一次「起了就退」落**四行**标准级日志（`start` 的「已启动」/
+    ///   `music_worker_loop` 取管理器失败那行 / 线程体出口的「已退出」/ `ensure_music_worker`
+    ///   的「按需启动」）⇒ 120 行/分，搭 30s 节拍降到 8 行/分，且正面撞
+    ///   `MAINTENANCE_TICK_SECS` 头那条「tick 只做廉价动作」。
+    ///   ⚠ `log_level` 默认 `off`（`config::default_log_level`）时四行一条都不写，
+    ///   该档下真代价只剩线程 churn。
+    ///   搭慢节拍仍算自愈：即时恢复另有两条腿在事件上（`send_cmd` 的补投复活、
+    ///   `apply_from_config` 的按需启动），本臂只兜「无人操作且线程一直起不来」这一档，
+    ///   代价上界 = 无会话空态多留 30s，与面板自身的数据刷新节拍同量级。
+    /// 位置：节拍口径的唯一实现在本臂，循环体只消费 `plan.revive_music`。
+    revive_music: bool,
 }
 
-/// 决策函数：**纯函数**，可单测（不读任何全局状态）。
+/// 决策函数：**纯函数**，可单测（不读任何全局状态——`music_alive` 由调用方以原子读取好后传入）。
 ///
 /// ✗ 为什么值得抽出来单测：这里的失效方式**全是静默的** ——
 ///   · `raise` 写漏 ⇒ Z 序被后来者压住后**永不恢复**（窗口还在、只是看不见）；
 ///   · `remount` 判据写反 ⇒ 要么 Explorer 重建后空等 30s，要么**每 2s 挂一次**
-///     （反复操作任务栏会触发「越试越糟」的环境效应，→ Wiki 15 §6.3）。
-///   两者都不报错、不崩溃，只能靠用例钉住。
+///     （反复操作任务栏会触发「越试越糟」的环境效应，→ Wiki 15 §6.3）；
+///   · `revive_music` 写反 ⇒ 音乐线程自灭后无人补起（四个调用点里只有本臂在定时循环上）；
+///     写成每拍补 ⇒ 线程起不来时刷出无上限的线程与日志。
+///   三者都不报错、不崩溃，只能靠用例钉住。
 #[cfg(target_os = "windows")]
-fn plan_tick(alive: bool, taskbar_changed: bool, tick: u64) -> TickPlan {
+fn plan_tick(alive: bool, taskbar_changed: bool, music_alive: bool, tick: u64) -> TickPlan {
     let due = tick.is_multiple_of(REFRESH_EVERY_TICKS);
     if !alive {
         return TickPlan {
@@ -8300,12 +8326,18 @@ fn plan_tick(alive: bool, taskbar_changed: bool, tick: u64) -> TickPlan {
             // ✓ 任务栏换了 = Explorer 重建 ⇒ 立刻重建（不等慢节拍）。
             //    否则只有 30s 节拍才重试 —— 那正是「反复挂载」的源头，必须靠节拍隔开。
             remount: taskbar_changed || due,
+            // ✓ 与 `remount` 无关：挂载腿只在 `should_show()` 时才走 `apply_from_config`，
+            //   而「局域网开着、任务栏面板不显示」正是不该显示却需要音乐线程的一档
+            //   （判据见 `music_worker_needed`）⇒ 两臂各自独立。
+            //   ✓ 但节拍与 `refresh` 同档（只落在 `due`）：见 `revive_music` 字段的判据。
+            revive_music: !music_alive && due,
         };
     }
     TickPlan {
         raise: true,
         refresh: due,
         remount: false,
+        revive_music: !music_alive && due,
     }
 }
 
@@ -8506,6 +8538,12 @@ pub fn start_refresh_loop(app: &tauri::AppHandle) {
                 // ✓ 「任务栏换了」= Explorer 重建。**这是唯一能立刻重建的触发条件**；
                 //    同一个任务栏上挂不上只能等 30s 节拍（见 `plan_tick`）。
                 let changed = taskbar != MOUNTED_TASKBAR.load(Ordering::SeqCst);
+                // ✓ 音乐线程只问一次**原子读**，把结果当参数交给 `plan_tick`：
+                //   健康路径每拍只多一次 `Ordering::Acquire`（线程在跑 ⇔ 代际非 0）。
+                //   ✗ 不得在本行就地调 `ensure_music_worker`——它自己要拿配置锁读两个开关，
+                //   那等于把「本 tick 只做廉价动作」这条判据（见 `MAINTENANCE_TICK_SECS` 头）抹掉。
+                //   ✓ 调用点唯一：下面的 `revive_music` 臂（节拍判据见 `TickPlan` 同名字段）。
+                let music_alive = crate::taskbar_music::worker_started();
                 // ── 矩形签名轮询兜底（钩子装不上 / 被环境拦截时仍能重排）──────
                 // ✓ 判据：签名变了 ⇒ 置 `FORCE_REPAINT` + `mark_slot_stale` + `refresh_async`。
                 //   与 `notify_render_params_changed` 的组合不同：那条只有 `FORCE_REPAINT` +
@@ -8542,7 +8580,7 @@ pub fn start_refresh_loop(app: &tauri::AppHandle) {
                         refresh_async();
                     }
                 }
-                let plan = plan_tick(alive, changed, tick);
+                let plan = plan_tick(alive, changed, music_alive, tick);
 
                 if plan.raise {
                     let hwnd = WIDGET_HWND.load(Ordering::SeqCst) as *mut core::ffi::c_void;
@@ -8586,6 +8624,16 @@ pub fn start_refresh_loop(app: &tauri::AppHandle) {
                         ));
                         apply_from_config(&app);
                     }
+                }
+                if plan.revive_music {
+                    // ── 音乐后台线程兜底补起（30s 节拍）─────────────────────
+                    // ✓ 这一格只由 `plan_tick` 的臂决定，循环体不再加任何条件：臂里已同时
+                    //   装了「原子读到没人在跑」与「搭 `REFRESH_EVERY_TICKS` 节拍」两道闸。
+                    //   幂等性由 `spawn_worker` 的 CAS 早退保证：「原子读到假 → 别处刚抢注」
+                    //   这一竞态最多多一次配置读 + 一次 CAS 失败，既不会双装通道也不会起第二条线程。
+                    // 依据：调用点共四处、只有本臂在定时循环上；失效方式与节拍取舍的唯一记录点
+                    //   在 `TickPlan::revive_music`，此处 ✗ 不得再抄一份。
+                    ensure_music_worker(&app);
                 }
                 std::thread::sleep(std::time::Duration::from_secs(MAINTENANCE_TICK_SECS));
             }
@@ -12492,7 +12540,7 @@ mod tests {
     #[test]
     fn plan_tick_raises_on_every_tick_while_alive() {
         for tick in 1..=40u64 {
-            let p = plan_tick(true, false, tick);
+            let p = plan_tick(true, false, true, tick);
             assert!(p.raise, "tick={tick}：存活时必须重申 Z 序");
             assert!(!p.remount, "tick={tick}：已挂载就不该再挂");
         }
@@ -12504,7 +12552,7 @@ mod tests {
     #[test]
     fn plan_tick_refreshes_only_on_the_thirty_second_boundary() {
         let refreshed: Vec<u64> = (1..=45u64)
-            .filter(|&t| plan_tick(true, false, t).refresh)
+            .filter(|&t| plan_tick(true, false, true, t).refresh)
             .collect();
         assert_eq!(
             refreshed,
@@ -12523,7 +12571,7 @@ mod tests {
     /// （用户会盯着空任务栏等满 30s）。
     #[test]
     fn plan_tick_remounts_immediately_when_taskbar_handle_changed() {
-        let p = plan_tick(false, true, 1);
+        let p = plan_tick(false, true, true, 1);
         assert!(p.remount, "任务栏换了 ⇒ 立刻重建，不受 30s 节拍限制");
         assert!(!p.raise, "窗口都不在了，重申 Z 序没有意义");
         assert!(!p.refresh, "重建走挂载路径，不需要先取数");
@@ -12536,7 +12584,7 @@ mod tests {
     #[test]
     fn plan_tick_does_not_storm_remount_on_the_same_taskbar() {
         let attempts = (1..=45u64)
-            .filter(|&t| plan_tick(false, false, t).remount)
+            .filter(|&t| plan_tick(false, false, true, t).remount)
             .count();
         assert_eq!(
             attempts, 3,
@@ -12549,9 +12597,47 @@ mod tests {
     fn plan_tick_never_raises_while_not_alive() {
         for tick in 1..=40u64 {
             assert!(
-                !plan_tick(false, false, tick).raise && !plan_tick(false, true, tick).raise,
+                !plan_tick(false, false, true, tick).raise
+                    && !plan_tick(false, true, true, tick).raise,
                 "tick={tick}：窗口不在时不该重申 Z 序"
             );
+        }
+    }
+
+    /// ✓ 线程在跑时音乐臂恒假：任何 tick、任何窗口状态下都不得置真。
+    ///
+    /// 依据：`ensure_music_worker` 要拿配置锁读两个开关 ⇒ 臂写错成恒真，就等于把配置锁
+    ///   拉进每 2s 一拍，正面撞 `MAINTENANCE_TICK_SECS` 头那条「tick 只做廉价动作」。
+    /// 可证伪：把两处的 `!music_alive` 删掉（臂只剩 `due`）⇒ 本条转红。
+    #[test]
+    fn plan_tick_never_revives_music_while_the_worker_runs() {
+        for tick in 1..=40u64 {
+            assert!(
+                !plan_tick(true, false, true, tick).revive_music
+                    && !plan_tick(false, false, true, tick).revive_music
+                    && !plan_tick(false, true, true, tick).revive_music,
+                "tick={tick}：线程在跑时不得再抢配置锁"
+            );
+        }
+    }
+
+    /// ✓ 线程缺席时音乐臂**恰好等于 30s 节拍**，与窗口挂载状态无关。
+    ///
+    /// 依据：线程「起了就退」时 `!music_alive` 恒真，节拍太密就退化成每 2s 建一条线程与随之
+    ///   而起的日志洪水（数字与取舍见 `TickPlan::revive_music`）；整臂写假则线程自灭后面板
+    ///   退化成无会话空态，直到用户下一次按键才由命令通道自愈（零日志）。
+    /// 可证伪：删掉 `&& due` ⇒ 非节拍拍多置真；把臂写成 `false` ⇒ 节拍拍漏置真。
+    #[test]
+    fn plan_tick_revives_absent_worker_only_on_the_refresh_beat() {
+        for tick in 1..=3 * REFRESH_EVERY_TICKS {
+            let due = tick.is_multiple_of(REFRESH_EVERY_TICKS);
+            for (alive, changed) in [(true, false), (true, true), (false, false), (false, true)] {
+                assert_eq!(
+                    plan_tick(alive, changed, false, tick).revive_music,
+                    due,
+                    "tick={tick}（窗口 alive={alive} / 换栏={changed}）：缺席补起只许落在节拍上"
+                );
+            }
         }
     }
 
@@ -12734,47 +12820,63 @@ mod tests {
         use super::music_worker_needed;
         use crate::config::{Config, TaskbarPanel};
 
-        // ① 两个开关都关 ⇒ 不起（这才是「按需」省下的那一格）
+        // ① 两个任务栏组件开关与局域网控制都关 ⇒ 不起（这才是「按需」省下的那一格）
         let idle = Config {
             taskbar_widget_enabled: false,
             taskbar_music_enabled: false,
+            lan_control_enabled: false,
             taskbar_panel: TaskbarPanel::Devices,
             ..Default::default()
         };
         assert!(
             !music_worker_needed(&idle),
-            "两个组件都关 ⇒ 不该起 SMTC 线程"
+            "任务栏音乐与局域网控制都关 ⇒ 不该起 SMTC 线程"
         );
 
         // ② 音乐开关开 ⇒ 起（哪怕记住的是设备面板、哪怕此刻还没有会话：
         //   「有没有会话」正是这条线程要回答的问题）
         let on = Config {
             taskbar_music_enabled: true,
+            lan_control_enabled: false,
             taskbar_panel: TaskbarPanel::Devices,
             ..Default::default()
         };
         assert!(music_worker_needed(&on), "音乐开关开着 ⇒ 必须起");
 
-        // ③ ✗ **开关关 + 记住的是音乐** ⇒ **不起**（本判据的核心格：
-        //   那种组合下音乐永不是候选，白建线程与会话对象））
+        // ③ ✗ **开关都关 + 记住的是音乐** ⇒ **不起**（本判据的核心格：
+        //   那种组合下音乐永不是候选，白建线程与会话对象）
         let remembered_music = Config {
             taskbar_widget_enabled: true,
             taskbar_music_enabled: false,
+            lan_control_enabled: false,
             taskbar_panel: TaskbarPanel::Music,
             ..Default::default()
         };
         assert!(
             !music_worker_needed(&remembered_music),
-            "音乐开关已关 ⇒ 永不可能显示音乐 ⇒ 不该为它建线程与会话对象"
+            "任务栏音乐与局域网控制都关 ⇒ 永不可能显示音乐 ⇒ 不该为它建线程与会话对象"
         );
 
         // ④ 两个都开 ⇒ 起
         assert!(music_worker_needed(&Config {
             taskbar_widget_enabled: true,
             taskbar_music_enabled: true,
+            lan_control_enabled: false,
             taskbar_panel: TaskbarPanel::Music,
             ..Default::default()
         }));
+
+        // ⑤ 任务栏音乐开关关 + 局域网控制开 ⇒ 必须起（手机页底部音乐控制常驻）
+        assert!(
+            music_worker_needed(&Config {
+                taskbar_widget_enabled: false,
+                taskbar_music_enabled: false,
+                lan_control_enabled: true,
+                taskbar_panel: TaskbarPanel::Devices,
+                ..Default::default()
+            }),
+            "局域网控制开启 ⇒ 即使任务栏音乐开关关着也必须起 SMTC 线程"
+        );
     }
 
     /// ✓ **两个组件开关都关 ⇒ 整个组件不显示**（实测）。

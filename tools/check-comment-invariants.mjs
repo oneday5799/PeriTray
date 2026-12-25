@@ -56,7 +56,7 @@ const SYMBOL_FILES = ["tools/pre-commit"];
 
 const MOD_RE = /^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z0-9_]+)/;
 const FN_RE = /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+|static\s+)?fn\s+([A-Za-z0-9_]+)/;
-const CONST_RE = /^\s*(?:pub\s+)?(?:const|static)\s+([A-Z][A-Z0-9_]*)\s*:/;
+const CONST_RE = /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const|static)\s+([A-Z][A-Z0-9_]*)\s*:/;
 const IMPL_RE = /^\s*impl\s/;
 // ── 注释识别：块注释状态机（✗ 不是行首正则）──────────────────────
 // ✓ 每行的注释文本必须由**逐字符状态机**给出：行首近似（`/^\s*(\/\/|\/\*|\*|<!--)/`）
@@ -427,6 +427,13 @@ function scanFile(abs) {
   const commentByLine = new Map(commentLinesOf(src, lex).map((c) => [c.no, c.text]));
   const marks = new Map();
   const commentLines = [];
+  // ⚠ 两种合成锚按名字检索源码都会落空，语义各自如下：
+  //   `<file>` = 该注释位于本文件**第一条被识别符号声明行之前**，同文件后面照样可以有
+  //     具名锚（账本里 `events.rs` 既有 `<file>` 两行、也有 `const FORWARDED_EVENTS` 等）；
+  //   `X impl` = 上一条被识别符号 `X` 之后出现过 impl 行，`X` 与该 impl **不必有隶属关系**
+  //     （账本里 `model.rs` 的 `const REMOTE_PROTOCOL_VERSION impl`：常量在文件级，
+  //     紧接的 impl 是 `impl LanError`），块内有名字的项会另起锚。
+  // ✗ 不得据此判「这条判据本来没登记」。
   let anchor = "<file>";
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i];
@@ -651,8 +658,12 @@ if (fs.existsSync(WIKI_DIR)) {
 // ✓ 判据：注释里只许 ✓ / ✗ / ⚠（承重与事实）与 ↔（排版箭头，与 → ⇒ 同类的
 //   文字字形，非 emoji 呈现），其余 Extended_Pictographic 一律拦。
 //   变体选择符 U+FE0F 也拦——带 VS16 的 ⚠ 是 emoji 呈现，裸字符是唯一合规形态。
-//   同一符号双写、或 ✓ 与 ✗ 同行混排（含仅隔空格的形态）一律拦：一行只写一条判据，
+//   同一符号双写、或 ✓ 与 ✗ 相邻连用（含仅隔空格的形态）拦：一行只写一条判据，
 //   同行多符号会让「按行锚定的登记表」与判据条目对不上号。
+//   ⚠ `STACK_RE` 只命中紧邻形态——被正文隔开的同行多判据不会转红，那一档靠评审兜；
+//   加宽正则会把存量一次刷红，等于把评审禁则硬接成闸门，故禁则宽于闸门；
+//   ⚠ 加宽还会命中本文件解释连用的那几行（它们自己就是两种符号同形）⇒ 真要加宽
+//     须同批给闸门文件加豁免。
 // ✓ 本条走 `SYMBOL_DIRS` 口径（含 `src-tauri/dist` 的 `.js`/`.html`/`.css` 与
 //   `tools/local/*.py`）——它与锚点无关，多覆盖一处只会多报，
 //   不会像登记表那样把粒度稀释成 `<file>`。

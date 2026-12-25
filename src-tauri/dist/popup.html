@@ -6,6 +6,7 @@
   <title data-i18n="popup.title">外设信息</title>
   <link rel="stylesheet" href="styles/base.css">
   <link rel="stylesheet" href="styles/popup.css">
+  <link rel="stylesheet" href="styles/lan.css">
 </head>
 <body>
   <div class="popup-container">
@@ -36,6 +37,13 @@
       </div>
     </nav>
 
+    <!-- 局域网连接状态条：宿主节点，样式已预置在 lan.css（默认 display:none）；
+         显示与只读态由 popup-lan.js 按传输层状态切类名，本机窗口永不触发 -->
+    <div class="lan-status-bar" id="lan-status-bar" role="status">
+      <span id="lan-status-text" data-i18n="popup.lan.offline">与主机的连接已断开</span>
+      <button type="button" id="lan-reconnect" data-i18n="popup.lan.reconnect">重连</button>
+    </div>
+
     <!-- 标签视口（WinUI NavigationView 内容区） -->
     <div class="tab-viewport">
       <!-- Device list (tab 1) -->
@@ -63,10 +71,53 @@
         </div>
       </div>
     </div>
+
+    <!-- 局域网手机页底部常驻音乐控制条：宿主节点默认 hidden 且样式限定在局域网运行时，
+         桌面弹窗恒不展示；位于 .tab-viewport 之后自动参与 flex 列排布，不压盖列表末项 -->
+    <section class="lan-music-bar lan-music-bar--empty" id="lan-music-bar" aria-label="音乐控制" data-i18n-aria-label="popup.music.bar-label" hidden>
+      <div class="lan-music-cover">
+        <img class="lan-music-cover-img" id="lan-music-cover-img" alt="" hidden>
+        <svg class="lan-music-cover-placeholder" id="lan-music-cover-placeholder" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M9 18V5l12-2v13"/>
+          <circle cx="6" cy="18" r="3"/>
+          <circle cx="18" cy="16" r="3"/>
+        </svg>
+      </div>
+      <div class="lan-music-meta">
+        <div class="lan-music-title" id="lan-music-title" data-i18n="popup.music.empty">未在播放</div>
+        <div class="lan-music-artist" id="lan-music-artist" hidden></div>
+      </div>
+      <div class="lan-music-actions">
+        <button type="button" class="lan-music-btn" id="lan-music-prev" aria-label="上一首" data-i18n-aria-label="popup.music.prev">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <rect x="4" y="5" width="2.5" height="14" rx="1"/>
+            <path d="M19 5.5v13a.8.8 0 0 1-1.26.65l-9.2-6.5a.8.8 0 0 1 0-1.3l9.2-6.5A.8.8 0 0 1 19 5.5z"/>
+          </svg>
+        </button>
+        <button type="button" class="lan-music-btn lan-music-btn--primary" id="lan-music-play" aria-label="播放" data-i18n-aria-label="popup.music.play">
+          <svg class="icon-play" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M7 5.2v13.6a.9.9 0 0 0 1.38.76l10.8-6.8a.9.9 0 0 0 0-1.52l-10.8-6.8A.9.9 0 0 0 7 5.2z"/>
+          </svg>
+          <svg class="icon-pause" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <rect x="6" y="5" width="4" height="14" rx="1.2"/>
+            <rect x="14" y="5" width="4" height="14" rx="1.2"/>
+          </svg>
+        </button>
+        <button type="button" class="lan-music-btn" id="lan-music-next" aria-label="下一首" data-i18n-aria-label="popup.music.next">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <rect x="17.5" y="5" width="2.5" height="14" rx="1"/>
+            <path d="M5 5.5v13a.8.8 0 0 0 1.26.65l9.2-6.5a.8.8 0 0 0 0-1.3l-9.2-6.5A.8.8 0 0 0 5 5.5z"/>
+          </svg>
+        </button>
+      </div>
+    </section>
   </div>
 
   <script src="scripts/i18n.js"></script>
+  <script src="scripts/lan-transport.js"></script>
   <script src="scripts/common.js"></script>
+  <script src="scripts/popup-lan.js"></script>
+  <script src="scripts/popup-music.js"></script>
   <script src="scripts/popup-audio.js"></script>
   <script src="scripts/popup-devices.js"></script>
   <script src="scripts/popup.js"></script>

@@ -1,6 +1,6 @@
 [package]
 name = "PeriTray"
-version = "1.4.5"
+version = "1.4.6"
 edition = "2021"
 
 [dependencies]
@@ -13,12 +13,19 @@ tauri-winrt-notification = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = { version = "1", features = ["serde"] }
-tokio = { version = "1", features = ["rt", "time"] }
+tokio = { version = "1", features = ["rt", "time", "net", "sync"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+tokio-stream = { version = "0.1", default-features = false }
 regex = "1"
 wmi = "0.18"
 image = "0.25"
 lru = "0.18"
 base64 = "0.23"
+# 认证秘密（访问码 / 会话 token / CSRF）的唯一随机源：Windows 上走 ProcessPrng（系统 CSPRNG，
+# 调用即返回，不需要后台线程喂熵）。✗ 不得改用 `rand` 的默认链或 `SystemTime` 派生值。
+# 版本与锁内既有的 0.3.4 对齐（`cargo tree -e normal` 实测该版本已由 tauri 侧在图里，
+# 直接引用不新增构建产物）。
+getrandom = "0.3"
 ntapi = "0.4"
 hidapi = "2"
 windows-core = "0.62"
@@ -48,6 +55,12 @@ windows-sys = { version = "0.61.2", features = [
     # 与文本渲染（CreateFontW/DrawTextW/SET_TEXT_COLOR）都需要。
     "Win32_Graphics_Gdi",
     "Win32_Networking_WinHttp",
+    # 局域网控制枚举网卡（lan_control/network.rs）：GetAdaptersAddresses 与它签名引用的
+    # IP_ADAPTER_ADDRESSES_LH / SOCKET_ADDRESS 分别落在 IpHelper / Ndis / WinSock 三个模块，
+    # 少任一枚，该文件同时缺函数与类型直接编译失败（IF_OPER_STATUS 只在 Ndis 里导出）。
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
     "Win32_System_Com",
     # 原生崩溃自取证：EXCEPTION_POINTERS/CONTEXT/MiniDumpWriteDump（Debug）依赖
     # Kernel / Storage_FileSystem / Memory feature；ProcessStatus 提供出错模块定位
@@ -113,6 +126,17 @@ features = [
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ]
+
+[dev-dependencies]
+# tokio 的 macros feature 只服务 #[tokio::test]（rt + time 供不了宏）；test-util 只服务
+# #[tokio::test(start_paused = true)] 与 tokio::time::advance（命令期限用例快进虚拟时钟）。
+# macros 已由 axum 的 tokio feature 连带打开（axum-0.8.9 的 tokio feature 明文含
+# "tokio/macros"）⇒ 本条 dev 化不减少生产编译图，属声明侧卫生；test-util 不同，
+# 放进生产会把时钟插桩与 pause 分支带进发布编译图（tokio-1.53.1 的
+# test-util = ["rt", "sync", "time"]），故两者一律只进 dev。
+tokio = { version = "1", features = ["macros", "test-util"] }
+# axum 路由测试用 `tower::ServiceExt::oneshot`（不起 TCP 也能打路由），只在测试侧出现。
+tower = "0.5"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
