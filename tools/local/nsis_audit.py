@@ -11,6 +11,7 @@
   python tools/local/nsis_audit.py --exe <样本.exe> --out <目录> [--prefix audit]
       [--mode installer|uninstaller] [--decoy <诱饵.exe>] [--guard] [--check-data]
       [--kill-fail] [--no-shots] [--close-at welcome|installing|done|failed] [--args "/NS"]
+      [--gone <安装目录>]（卸载器正常结束后该目录必须消失）
 
 退出码：0 全部通过；2 有失败项；1 流程没走通（找不到窗口 / 没到完成页）。
 
@@ -85,6 +86,9 @@ SelectObject = _proto(gdi32.SelectObject, wt.HGDIOBJ, wt.HDC, wt.HGDIOBJ)
 DeleteObject = _proto(gdi32.DeleteObject, wt.BOOL, wt.HGDIOBJ)
 BitBlt = _proto(gdi32.BitBlt, wt.BOOL, wt.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
                 wt.HDC, ctypes.c_int, ctypes.c_int, wt.DWORD)
+GetSystemMetrics = _proto(user32.GetSystemMetrics, ctypes.c_int, ctypes.c_int)
+SetWindowPos = _proto(user32.SetWindowPos, wt.BOOL, wt.HWND, ctypes.c_void_p,
+                     ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint)
 OpenProcess = _proto(kernel32.OpenProcess, wt.HANDLE, wt.DWORD, wt.BOOL, wt.DWORD)
 CloseHandle = _proto(kernel32.CloseHandle, wt.BOOL, wt.HANDLE)
 TerminateProcess = _proto(kernel32.TerminateProcess, wt.BOOL, wt.HANDLE, wt.UINT)
@@ -255,12 +259,16 @@ def main_visible(pid):
 
 
 def message_box_of(pid, main):
-    """进程里除主窗口外可见的 #32770（宽度不足主窗口量级的那个）= 冒出来的对话框。"""
+    """进程里除主窗口外可见的 #32770（宽度明显小于主窗口的那个）= 冒出来的对话框。
+    ✓ 宽度门限必须相对主窗口取：本进程 PM-aware 而安装器 Unaware，内核 A/R/I 框逻辑宽 445
+      物理虚报成 556，旧的固定 <520 门限在 125% 缩放下恰好把它滤掉。"""
+    mr = window_rect(main)
+    mw = mr.right - mr.left
     for h in top_level(pid):
         if h == main or not IsWindowVisible(h) or class_name(h) != "#32770":
             continue
         r = window_rect(h)
-        if (r.right - r.left) < 520:
+        if (r.right - r.left) < mw * 0.85:
             return h
     return None
 
@@ -363,7 +371,7 @@ def read_layout():
     # ✓ 允许行首缩进：PT_WIN_W 一类带 !ifndef 守卫的写在块内
     defs = {k: int(v) for k, v in re.findall(r"^[ \t]*!define\s+(PT_[A-Z_0-9]+)\s+(\d+)\s*$", UI_NSH.read_text(encoding="utf-8"), re.M)}
     need = ["PT_WIN_W", "PT_ICON", "PT_Y_ICON", "PT_Y_TITLE", "PT_H_TITLE", "PT_Y_SUB", "PT_H_SUB", "PT_Y_NOTE",
-            "PT_H_NOTE", "PT_W_BTN", "PT_H_BTN", "PT_Y_ROW5", "PT_H_ROW5", "PT_Y_ROW6", "PT_H_ROW6"]
+            "PT_H_NOTE", "PT_W_BTN", "PT_H_BTN", "PT_Y_ROW5", "PT_H_ROW5", "PT_Y_ROW6", "PT_H_ROW6", "PT_Y_LOG"]
     missing = [n for n in need if n not in defs]
     if missing:
         sys.exit(f"installer-ui.nsh 里缺少版式常量：{missing}")
@@ -387,6 +395,44 @@ class Layout:
     def __getattr__(self, name):
         # PT_W_BTN → self.px(318)：按 UI 文件的逻辑值换算成物理像素
         return self.px(self.c[name])
+
+
+# ✓ 判据色值一律从 installer-ui.nsh 的 !define 派生，✗ 不得在脚本里另抄一份 RGB：
+#   调色板改了而审计阈值没改 = 拿旧口径验新界面（黑条事故当时的判据同样会放行走完版式面）
+_HEXES = re.findall(r'!define\s+(PT_Color\w+)\s+"0x([0-9A-Fa-f]{6})"', UI_NSH.read_text(encoding="utf-8"))
+COLORS = {k: (int(v[0:2], 16), int(v[2:4], 16), int(v[4:6], 16)) for k, v in _HEXES}
+for _k in ("PT_ColorTitle", "PT_ColorMuted", "PT_ColorError", "PT_ColorFill", "PT_ColorTrack", "PT_ColorTrackFailed"):
+    if _k not in COLORS:
+        sys.exit(f"installer-ui.nsh 里缺少颜色常量定义：{_k}")
+_TITLE, _MUTED, _ERR, _FILL, _TRACK, _FAILTRACK = (COLORS[k] for k in
+    ("PT_ColorTitle", "PT_ColorMuted", "PT_ColorError", "PT_ColorFill", "PT_ColorTrack", "PT_ColorTrackFailed"))
+
+
+def is_dark(p):
+    return all(p[i] <= _TITLE[i] + 30 for i in range(3))
+
+
+def is_muted(p):
+    return all(abs(p[i] - _MUTED[i]) <= 20 for i in range(3))
+
+
+def is_err(p):
+    # 错误红字：R 对 G/B 双通道压制（AA 混向浅色底仍保持）
+    return p[0] - p[1] >= 80 and p[0] - p[2] >= 80 and p[0] >= _ERR[0] - 60
+
+
+def is_fill(p):
+    # 品牌蓝填充：B 高 R 低；✗ 橙色（换序回归形态 R>B）与浅蓝轨道（R=220）都过不了 R<= 这一支
+    return p[2] >= _FILL[2] - 70 and p[0] <= _FILL[0] + 70
+
+
+def is_track(p):
+    return all(abs(p[i] - _TRACK[i]) <= 24 for i in range(3))
+
+
+def is_failred(p):
+    # 失败轨道底色：偏红（R>B）；正常浅蓝轨道 B>R 必不过
+    return p[0] > p[2] + 10
 
 
 class Ctl:
@@ -480,7 +526,13 @@ def close_key(s):
 fails = []
 any_box = False
 shot_screen = False
+shot_tries = 0
+shot_screen_hits = 0
 no_shots = False
+expect_kernel_box = False
+kernel_box_hits = 0
+kernel_box_dismissed = None  # 已点过 Ignore 的框句柄——忽略生效前框还在，不得重复计数
+topmost_hwnd = None  # 场景期间被置 TOPMOST 的主窗，收尾必须还原（见 run 内设置点判据）
 
 
 def fail(msg):
@@ -504,27 +556,31 @@ def expect_exit(where, want, timeout_ms, proc):
 
 
 def save_shot(h, path, pid):
-    """按窗口矩形读屏；中心点被别的窗口盖住时改走 PrintWindow。返回 Shot（--no-shots 时为 None）。"""
-    global shot_screen
+    """按窗口矩形读屏；中心点被别的窗口盖住时改走 PrintWindow。返回 Shot（--no-shots 时为 None）。
+    ✓ 两条通道都拍不到必须判失败：静默返回 None 会让 render / pill 判据整体空转，
+      「截图通道挂了」和「界面没问题」就再也分不开。"""
+    global shot_screen, shot_tries, shot_screen_hits
     if no_shots:
         return None
+    shot_tries += 1
     r = window_rect(h)
     cx, cy = (r.left + r.right) // 2, (r.top + r.bottom) // 2
     deadline = time.time() + 2.5
     while not point_ours(cx, cy, pid) and time.time() < deadline:
         time.sleep(0.1)
-    if point_ours(cx, cy, pid):
-        data = shot_from_screen(r)
-        shot = Shot(r.right - r.left, r.bottom - r.top, data) if data else None
-        shot_screen = bool(data)
-    else:
+    data = shot_from_screen(r) if point_ours(cx, cy, pid) else None
+    via_screen = data is not None
+    if data is None:
         data = shot_print_window(h, r)
-        shot = Shot(r.right - r.left, r.bottom - r.top, data) if data else None
-        shot_screen = False
-        print(f"pw-shot: {os.path.basename(path)}（窗口被遮挡，不作判据）")
-    if shot is None:
-        print(f"skip-shot: {os.path.basename(path)}（截图通道失败，render 判据跳过）")
+    if data is None:
+        fail(f"shot: {os.path.basename(path)} 读屏与 PrintWindow 都拍不到")
         return None
+    shot_screen = via_screen
+    if via_screen:
+        shot_screen_hits += 1
+    else:
+        print(f"pw-shot: {os.path.basename(path)}（窗口被遮挡，不作判据）")
+    shot = Shot(r.right - r.left, r.bottom - r.top, data)
     shot.save_png(path)
     return shot
 
@@ -536,10 +592,13 @@ def ctl_shot(shot, c, step=2):
             yield shot.px(x, y)
 
 
-def check_render(where, s, shot):
+def check_render(where, s, shot, retry=None):
     """页头渲染判据（只对读屏截图）：标题矩形里近黑像素（标题色 #141414）占比须在 0.5%~40% 之间，
     小字矩形里灰色像素（小字色 #767676）占比 >= 0.2% 且近黑 <= 5%。
     控件矩形审计看不见这类问题：色值经 $ 变量传给 SetCtlColors 时整行变黑条，而矩形与文字都还对。
+    ✓ 「没画出来」下界 miss 须隔 200ms 重拍复检（retry 回传新截图）后才判红：状态靠控件文本认出，
+      Static 重绘晚一帧 ⇒ 单次采样落在擦除/重绘间隙即假红（实测 zh-fail 腿偶发、复跑即绿）；
+      黑条一类上界 miss 是稳定的换序缺陷，✗ 不重试。
     """
     if shot is None or not shot_screen:
         print(f"skip   render[{where}]: 未读屏")
@@ -549,13 +608,21 @@ def check_render(where, s, shot):
     if not title or not sub:
         fail(f"render[{where}]: 缺标题 / 小字控件")
         return
-    dark = lambda p: p[0] <= 30 and p[1] <= 30 and p[2] <= 30
-    grey = lambda p: abs(p[0] - p[1]) <= 12 and abs(p[1] - p[2]) <= 12 and 90 <= p[0] <= 150
-    tp = list(ctl_shot(shot, title))
-    sp = list(ctl_shot(shot, sub))
-    tn, tt = sum(map(dark, tp)), len(tp)
-    sn, sg, st = sum(map(dark, sp)), sum(map(grey, sp)), len(sp)
-    tr, sr, snr = tn / tt, sg / st, sn / st
+    dark = is_dark
+    grey = is_muted
+    for attempt in range(3):
+        tp = list(ctl_shot(shot, title))
+        sp = list(ctl_shot(shot, sub))
+        tn, tt = sum(map(dark, tp)), len(tp)
+        sn, sg, st = sum(map(dark, sp)), sum(map(grey, sp)), len(sp)
+        tr, sr, snr = tn / tt, sg / st, sn / st
+        if (tr >= 0.005 and sr >= 0.002) or retry is None or attempt == 2:
+            break
+        time.sleep(0.2)
+        fresh = retry()
+        if fresh is None:
+            break
+        shot = fresh
     if tr < 0.005:
         fail(f"render[{where}]: 标题矩形没有深色像素，标题没画出来？（近黑占比 {tr:.2%}）")
     elif tr > 0.40:
@@ -570,10 +637,90 @@ def check_render(where, s, shot):
         ok(f"render[{where}]: 小字灰占比 {sr:.1%}")
 
 
-def check_box(where, pid, root, out_dir, prefix):
-    global any_box
-    mb = message_box_of(pid, root)
-    if mb is None:
+def pill_band(shot, c, x0, x1):
+    """胶囊矩形内、纵向居中 ±6、横向 [x0,x1) 的像素序列（避开圆角、居中文题与描边）。"""
+    my = (c.t + c.b) // 2
+    for y in range(max(0, my - 6), min(shot.h, my + 7)):
+        for x in range(max(0, x0), min(shot.w, x1)):
+            yield shot.px(x, y)
+
+
+def check_pill(where, s, shot, mode):
+    """胶囊底色判据（只对读屏截图）：色值换序（0xRRGGBB 喂成 0x00BBGGRR）会把蓝画成橙，
+    控件矩形审计完全看不出来——这里按底色谓词逐段采样兜住。
+    mode: primary = 整颗品牌蓝；progress = 左段品牌蓝 + 右段浅蓝轨道；failed = 偏红失败轨道。
+    """
+    if shot is None or not shot_screen:
+        print(f"skip   pill[{where}]: 未读屏")
+        return
+    c = next((x for x in vis(s) if is_pill(x, L)), None)
+    if c is None:
+        fail(f"pill[{where}]: 找不到胶囊控件")
+        return
+
+    def ratio(pred, x0, x1):
+        px = list(pill_band(shot, c, x0, x1))
+        return (sum(1 for p in px if pred(p)) / len(px)) if px else 0.0
+
+    if mode == "primary":
+        for tag, x0, x1 in (("左", c.l + 6, c.l + 14), ("右", c.r - 14, c.r - 6)):
+            rt = ratio(is_fill, x0, x1)
+            if rt < 0.7:
+                fail(f"pill[{where}]: 胶囊{tag}段品牌蓝占比 {rt:.0%}（期望 >=70%，底色换序回归形态）")
+            else:
+                ok(f"pill[{where}]: 胶囊{tag}段品牌蓝占比 {rt:.0%}")
+        return
+    if mode == "progress":
+        m = next((re.search(r"(\d+)%", x.text or "") for x in vis(s) if re.search(r"(\d+)%", x.text or "")), None)
+        if m is None:
+            print(f"skip   pill[{where}]: 读不到进度百分比")
+            return
+        pct = int(m.group(1))
+        fill_w = c.w * pct // 100
+        if fill_w < 24:
+            print(f"skip   pill[{where}]: 进度 {pct}% 填充宽 {fill_w}px 不足采样带，未检")
+            return
+        rt = ratio(is_fill, c.l + 6, c.l + 14)
+        if rt < 0.7:
+            fail(f"pill[{where}]: 填充段品牌蓝占比 {rt:.0%}（进度 {pct}%，底色换序回归形态）")
+        else:
+            ok(f"pill[{where}]: 填充段品牌蓝占比 {rt:.0%}（进度 {pct}%）")
+        if pct >= 95:
+            print(f"skip   pill[{where}]: 进度 {pct}% 已满，轨道段未检")
+        else:
+            rt = ratio(is_track, c.r - 14, c.r - 6)
+            if rt < 0.7:
+                fail(f"pill[{where}]: 轨道段浅蓝占比 {rt:.0%}（期望 >=70%）")
+            else:
+                ok(f"pill[{where}]: 轨道段浅蓝占比 {rt:.0%}")
+        return
+    # failed：整颗是失败轨道底色，两段都必须偏红且不蓝
+    for tag, x0, x1 in (("左", c.l + 6, c.l + 14), ("右", c.r - 14, c.r - 6)):
+        rt = ratio(is_failred, x0, x1)
+        if rt < 0.7:
+            fail(f"pill[{where}]: 胶囊{tag}段偏红底色占比 {rt:.0%}（期望 >=70%，失败态没换图？）")
+        else:
+            ok(f"pill[{where}]: 胶囊{tag}段偏红底色占比 {rt:.0%}")
+
+
+def handle_box(mb, pid, out_dir, prefix, where):
+    """接住冒出来的对话框。✓ fail-write 腿的内核写失败框（Abort/Retry/Ignore 三键）是预期形态：
+      点 Ignore 交回 PT_CHK_FILE 显式 Abort——测的正是这条接线，✗ 不点 Retry（会循环弹框）。
+      其余任何框都按「不应出现确认框」判红。"""
+    global any_box, kernel_box_hits, kernel_box_dismissed
+    if kernel_box_dismissed == mb and IsWindowVisible(mb):
+        return  # Ignore 已投递、框还没消失的窗口期
+    btns = [text(h) for h in children(mb) if class_name(h) == "Button"]
+    named = sum(1 for b in btns if any(k in b for k in ("Abort", "Retry", "Ignore", "中止", "重试", "忽略")))
+    if expect_kernel_box and named >= 3:
+        kernel_box_hits += 1
+        if kernel_box_hits > 1:
+            fail(f"{where}: 内核写失败框第二次冒出（{kernel_box_hits} 次）——Ignore 没有生效")
+            return
+        ok(f"{where}: 内核写失败框出现（Abort/Retry/Ignore 三键齐全），点 Ignore 交回 PT_CHK_FILE")
+        save_shot(mb, os.path.join(out_dir, f"{prefix}-kernelbox.png"), pid)
+        kernel_box_dismissed = mb
+        PostMessage(mb, WM_COMMAND, 5, 0)
         return
     any_box = True
     items = " | ".join(t for t in (text(h) for h in children(mb)) if t)
@@ -582,11 +729,22 @@ def check_box(where, pid, root, out_dir, prefix):
     PostMessage(mb, WM_COMMAND, 1, 0)
 
 
-def wait_state(names, timeout_ms, root, proc, seen):
+def check_box(where, pid, root, out_dir, prefix):
+    mb = message_box_of(pid, root)
+    if mb is not None:
+        handle_box(mb, pid, out_dir, prefix, where)
+
+
+def wait_state(names, timeout_ms, root, proc, seen, out_dir, prefix):
+    """轮询等状态迁移。✓ 等待期间冒出的框必须当场接住：此前只在固定检查点采样，
+      BADWRITE 的内核写失败框恰好只在 wait 里存在 ⇒「全程没有对话框」被假绿顶掉。"""
     deadline = time.time() + timeout_ms / 1000
     while time.time() < deadline:
         if proc.exited():
             return "exited"
+        mb = message_box_of(proc.pid, root)
+        if mb is not None:
+            handle_box(mb, proc.pid, out_dir, prefix, "wait")
         st = state_of(snap(root), seen)
         if st in names:
             return st
@@ -616,11 +774,13 @@ class Watchdog:
         self.thread.join(5)
         if self.thread.is_alive() and self.last is not None:
             self.last.kill()
+
 # ── 主流程 ───────────────────────────────────────────────────────────────────
 def parse_args():
     ap = argparse.ArgumentParser(description="NSIS 单页安装器 / 卸载器的本机验收")
-    ap.add_argument("--exe", required=True)
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--exe")
+    ap.add_argument("--out")
+    ap.add_argument("--preflight", action="store_true", help="只探测读屏通道是否可用（全黑=锁屏/显示关闭，exit 3）")
     ap.add_argument("--prefix", default="audit")
     ap.add_argument("--mode", choices=["installer", "uninstaller"], default="installer")
     ap.add_argument("--decoy", default="")
@@ -631,7 +791,21 @@ def parse_args():
     ap.add_argument("--no-shots", action="store_true")
     ap.add_argument("--close-at", choices=["welcome", "installing", "done", "failed"], default="")
     ap.add_argument("--args", default="", help="样本的额外启动参数，如 /NS")
-    return ap.parse_args()
+    ap.add_argument("--gone", default="", help="卸载正常结束后该目录必须消失（轮询至多 10s）")
+    ap.add_argument("--expect-kernel-box", action="store_true",
+                    help="fail-write 腿：允许内核 File 写失败 Abort/Retry/Ignore 框并点 Ignore 接住")
+    args = ap.parse_args()
+    if not args.preflight and (not args.exe or not args.out):
+        ap.error("--exe / --out 必填（--preflight 除外）")
+    return args
+
+
+def desktop_alive():
+    """桌面中心 64×64 采样有任一非零字节才算读屏可用。
+    ✓ 锁屏 / 显示关闭时 BitBlt 出全黑帧，render / pill 会整批假红——不如先判环境不可用退出。"""
+    cx, cy = GetSystemMetrics(0) // 2 - 32, GetSystemMetrics(1) // 2 - 32
+    data = _capture(64, 64, lambda mdc: BitBlt(mdc, 0, 0, 64, 64, GetWindowDC(None), cx, cy, SRCCOPY | CAPTUREBLT))
+    return data is not None and any(data)
 
 
 def newest_un_copy(exclude):
@@ -687,6 +861,13 @@ def run(args):
             print(f"no window（进程存活={alive}{' code=' + str(proc.exit_code()) if not alive else ''}）")
             return 1, False
 
+        # ✓ 主窗一律临时置 TOPMOST（NOACTIVATE，不抢焦点不挪鼠标）：
+        #   桌面被 IDE 大窗 / 残留系统对话框盖住时 WindowFromPoint 判遮挡，
+        #   读屏腿全灭、render / pill 判据静默空转；进程结束窗口自毁，收尾仍显式还原。
+        global topmost_hwnd
+        if SetWindowPos(root, ctypes.c_void_p(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10):
+            topmost_hwnd = root
+
         # ✓ 换算基准从主窗口物理宽度反推，✗ 不得用 GetDpiForWindow：
         #   依据：UI 尺寸由内核模板 DLU × 系统字体单位决定；混合 DPI 桌面（system 96 + 屏 120）
         #   下 GetDpiForWindow 给出屏幕值，而布局按系统值，期望全体错位。
@@ -702,7 +883,9 @@ def run(args):
         states[st] = s
         print(f"state  {st}")
         shot = save_shot(root, os.path.join(args.out, f"{args.prefix}-{st}.png"), pid)
-        check_render(st, s, shot)
+        check_render(st, s, shot, retry=lambda p=os.path.join(args.out, f"{args.prefix}-{st}.png"): save_shot(root, p, pid))
+        if st == "welcome":
+            check_pill("welcome", s, shot, "primary")
         check_box("welcome", pid, root, args.out, args.prefix)
 
         if args.close_at == "welcome":
@@ -751,10 +934,10 @@ def run(args):
             else:
                 ok(f"killfail: 提示行文字 = 「{n.text}」")
             shot1 = save_shot(root, os.path.join(args.out, f"{args.prefix}-killfail.png"), pid)
-            check_render("killfail", s1, shot1)
+            check_render("killfail", s1, shot1, retry=lambda p=os.path.join(args.out, f"{args.prefix}-killfail.png"): save_shot(root, p, pid))
             if n is not None and shot1 is not None and shot_screen:
-                # 红字判据：提示行矩形内必须有接近 PT_ColorError（#C42B1C）的像素
-                red = sum(1 for p in ctl_shot(shot1, n, 1) if p[0] >= 150 and p[1] <= 110 and p[2] <= 110)
+                # 红字判据：提示行矩形内必须有接近 PT_ColorError 的像素（谓词从 nsh 色值派生）
+                red = sum(1 for p in ctl_shot(shot1, n, 1) if is_err(p))
                 if red > 0:
                     ok(f"killfail: 提示行为红字（红色像素 {red} 个）")
                 else:
@@ -780,7 +963,7 @@ def run(args):
 
         click(btn.h)
         t0 = time.time()
-        st = wait_state(["installing", "done", "failed"], 4000, root, proc, seen)
+        st = wait_state(["installing", "done", "failed"], 4000, root, proc, seen, args.out, args.prefix)
         print(f"state  {st} (+{int((time.time() - t0) * 1000)}ms)")
         if st != "installing":
             fail(f"点击主按钮后没有经过安装中状态（state={st}）")
@@ -814,7 +997,8 @@ def run(args):
                     fail(f"guard: 注入后状态异常 state={state_of(snap(root), seen)}")
             check_box("installing", pid, root, args.out, args.prefix)
             shot = save_shot(root, os.path.join(args.out, f"{args.prefix}-installing.png"), pid)
-            check_render("installing", s, shot)
+            check_render("installing", s, shot, retry=lambda p=os.path.join(args.out, f"{args.prefix}-installing.png"): save_shot(root, p, pid))
+            check_pill("installing", s, shot, "progress")
 
         if args.close_at == "installing":
             x = close_key(snap(root))
@@ -826,14 +1010,18 @@ def run(args):
             else:
                 ok("close@installing: 点叉号后进程仍在运行")
 
-        st = wait_state(["done", "failed"], 15000, root, proc, seen)
+        st = wait_state(["done", "failed"], 15000, root, proc, seen, args.out, args.prefix)
         print(f"state  {st} (+{int((time.time() - t0) * 1000)}ms)")
         if st not in ("done", "failed"):
             fail(f"没有到达完成 / 失败页（state={st}）")
             return 1, False
         states[st] = snap(root)
         shot = save_shot(root, os.path.join(args.out, f"{args.prefix}-{st}.png"), pid)
-        check_render(st, states[st], shot)
+        check_render(st, states[st], shot, retry=lambda p=os.path.join(args.out, f"{args.prefix}-{st}.png"): save_shot(root, p, pid))
+        if st == "done":
+            check_pill("done", states[st], shot, "primary")
+        elif st == "failed":
+            check_pill("failed", states[st], shot, "failed")
         check_box(st, pid, root, args.out, args.prefix)
         x = close_key(states[st])
         if x is None:
@@ -894,14 +1082,14 @@ def run(args):
             else:
                 ok("失败页：内核状态行已隐藏")
             lv = next((c for c in vis(states["failed"]) if c.cls == "SysListView32"), None)
-            # ✓ 列表洞上沿钉值 522 = installer-ui.nsh 失败页 MoveWindow 的同名逻辑常量
-            #   （`${PT_Px} 522`）；洞区上沿 PT_Y_HOLE=496 在其上方，列表从 522 起填满洞。
+            # ✓ 列表洞上沿钉值 = installer-ui.nsh 的 PT_Y_LOG（失败页 MoveWindow 同一常量）；
+            #   洞区上沿 PT_Y_HOLE 在其上方，列表从 PT_Y_LOG 起填满洞。
             if lv is None:
                 fail("失败页：详情日志不见了")
-            elif lv.t == L.px(522):
+            elif lv.t == L.PT_Y_LOG:
                 ok(f"失败页：详情日志位置不变 {rect(lv)}")
             else:
-                fail(f"失败页：详情日志位置变了 {rect(lv)}（期望顶边 = {L.px(522)}）")
+                fail(f"失败页：详情日志位置变了 {rect(lv)}（期望顶边 = {L.PT_Y_LOG}）")
         if args.mode == "installer" and "installing" in states:
             a = ";".join(rect(c) for c in vis(states["welcome"]) if c.t == L.PT_Y_ROW6)
             b = ";".join(rect(c) for c in vis(states["installing"]) if c.t == L.PT_Y_ROW6)
@@ -947,6 +1135,16 @@ def run(args):
             click(x.h)
             # 失败页点叉号：安装 / 卸载段已中止，内核走 onInstFailed 后以 2 结束
             expect_exit("close@failed", 2, 6000, proc)
+        if args.gone:
+            # ✓ 卸载段末尾 RMDir "$INSTDIR" 只在目录清空时生效——目录消失同时证明
+            #   「文件删净」与「RMDir 被执行」；卸载器从 ~nsu 副本运行，不锁安装目录。
+            deadline = time.time() + 10
+            while os.path.isdir(args.gone) and time.time() < deadline:
+                time.sleep(0.2)
+            if os.path.isdir(args.gone):
+                fail(f"gone: 卸载结束后目录仍在 → {args.gone}")
+            else:
+                ok("gone: 安装目录已随卸载删除")
         return (2 if fails else 0), True
     finally:
         if watch is not None:
@@ -962,18 +1160,35 @@ def run(args):
 
 def main():
     args = parse_args()
-    global no_shots
+    if args.preflight:
+        if desktop_alive():
+            print("preflight: 读屏可用")
+            return 0
+        print("ENVFAIL: 桌面采样全黑——锁屏或显示关闭，像素判据不可跑（判据不是红，是环境不可用）")
+        return 3
+    global no_shots, expect_kernel_box
     no_shots = args.no_shots
+    expect_kernel_box = args.expect_kernel_box
     if args.kill_fail and not args.decoy:
         print("FAIL  --kill-fail 需要 --decoy")
         return 2
     os.makedirs(args.out, exist_ok=True)
     t_start = time.time()
     code, completed = run(args)
+    if topmost_hwnd is not None:
+        SetWindowPos(topmost_hwnd, ctypes.c_void_p(-3), 0, 0, 0, 0, 0x1 | 0x2 | 0x10)
     if any_box:
         fail("流程中出现过对话框")
+    elif expect_kernel_box:
+        if kernel_box_hits:
+            ok(f"内核写失败框按预期出现并被 Ignore 接住（{kernel_box_hits} 次）")
+        else:
+            fail("预期内核写失败框但全程未见——BADWRITE 注入失效或框形态变了（三键匹配失败）")
     else:
         ok("全程没有出现任何对话框")
+    # ✓ 截图覆盖断言：一次读屏都没有 ⇒ render / pill 判据全部空转，「没报红」不等于「没问题」
+    if not no_shots and shot_tries and not shot_screen_hits:
+        fail(f"截图覆盖：{shot_tries} 次截图没有一次走读屏，render / pill 判据均未生效")
     print(f"=== {args.prefix}：{len(fails)} 条失败（{time.time() - t_start:.1f}s）")
     return (2 if fails else 0) if completed else 1
 

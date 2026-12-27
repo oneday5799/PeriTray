@@ -130,6 +130,12 @@ const simInstallSection = [
   "  !ifdef PT_DRY_FAIL",
   '  Abort "无法写入文件: PeriTrayProto.exe"',
   "  !endif",
+  "  !ifdef PT_DRY_BADWRITE",
+  "  ; 真实 File 失败：目标名占成目录 ⇒ 置 Errors 并继续跑段（3.11 实测）⇒ PT_CHK_FILE 接线显式 Abort（测的是接线，不是模拟指令）",
+  '  CreateDirectory "${PT_DRY_DIR}\\blocked"',
+  '  File "/oname=${PT_DRY_DIR}\\blocked" "${MAINBINARYSRCPATH}"',
+  "  !insertmacro PT_CHK_FILE",
+  "  !endif",
   "  !insertmacro NSIS_HOOK_POSTINSTALL",
   "  !ifdef PT_DRY_UN",
   '  WriteUninstaller "${PT_DRY_DIR}\\uninstall.exe"',
@@ -183,6 +189,10 @@ function safetyGate(text, label) {
     '!define MAINBINARYNAME "PeriTray"',
     '!define MANUFACTURER "oneday5799"',
     "com.peri.tray",
+    // ✓ 关联 / 深链面当前配置下渲染为零；一旦配置出现，样本会往 Software\Classes 写
+    //   「PeriTrayProto.exe」的关联项——须先复核隔离性再接矩阵，✗ 不得静默放行
+    "Software\\Classes",
+    "APP_ASSOCIATE",
   ];
   for (const n of need) {
     if (!text.includes(n)) throw new Error(`安全闸：${label} 缺少 ${n}`);
@@ -192,7 +202,8 @@ function safetyGate(text, label) {
   }
 }
 
-// 钩子行替换要引用原文（define 在前、标记函数在后），故不走 Jobs 的函数式替换
+// 替换文本含 NSIS 的 $ 序列，一律走函数式替换（字符串替换会把 $9 一类当捕获组解释，
+// 当前锚点无分组侥幸无事，✗ 不得依赖）
 // simulate=false 时保留真实 Section Install / Uninstall（仅用于 --real 隔离样本），只换身份 + 清 WebView2
 function transformBase({ simulate = true, outfile = "PeriTrayProto-dryrun" } = {}) {
   let t = readNoBom(genScript);
@@ -216,7 +227,7 @@ function transformBase({ simulate = true, outfile = "PeriTrayProto-dryrun" } = {
   if (!m || t.split(m[0]).length !== 2) {
     throw new Error(`变换断言失败：锚点「界面-钩子接入点」命中 ${m ? 1 : 0} 次（期望 1）`);
   }
-  t = t.replace(m[0], dryDefines + "\n" + m[0] + "\n" + dryFuncs);
+  t = t.replace(m[0], () => dryDefines + "\n" + m[0] + "\n" + dryFuncs);
   return t;
 }
 
@@ -252,11 +263,12 @@ function writeEnSupportFiles() {
 }
 
 // ── 变体矩阵 ────────────────────────────────────────────────────────────────
-// 8 变体 = 基础 × {无, PT_DRY_FAIL} × {zh, en} × {无, PT_DRY_UN [+ PT_DRY_UN_FAIL]}；
+// 9 变体 = 基础 × {无, PT_DRY_FAIL, PT_DRY_BADWRITE}（zh 腿）× {zh, en} × {无, PT_DRY_UN [+ PT_DRY_UN_FAIL]}；
 // un-*-fail 用独立干跑目录（与成功版分目录，防卸载器样本互踩）
 const VARIANTS = [
   { exe: "PeriTrayProto-dryrun", lang: "zh", flags: [], dir: dryDirs[0] },
   { exe: "PeriTrayProto-fail", lang: "zh", flags: ["PT_DRY_FAIL"], dir: dryDirs[0] },
+  { exe: "PeriTrayProto-badwrite", lang: "zh", flags: ["PT_DRY_BADWRITE"], dir: dryDirs[0] },
   { exe: "PeriTrayProto-en", lang: "en", flags: [], dir: dryDirs[0] },
   { exe: "PeriTrayProto-en-fail", lang: "en", flags: ["PT_DRY_FAIL"], dir: dryDirs[0] },
   { exe: "PeriTrayProto-un", lang: "zh", flags: ["PT_DRY_UN"], dir: dryDirs[0] },
@@ -393,16 +405,19 @@ function genUnSamples(built, results) {
   }
 }
 
-// 矩阵 = 安装器 9（版式 / 失败停留 / 英文 / 诱饵 / 强杀失败 / 两个叉号出口）
-//      + 卸载器 10（同一套 + 数据勾选标记 + 被动路径未测项留给 --real）
+// 矩阵 = 安装器 10（版式 / 段内 Abort 失败 / 真实 File 写失败 / 英文 / 诱饵 / 强杀失败 / 两个叉号出口）
+//      + 卸载器 9（同一套 + 数据勾选标记；被动路径未测项留给 --real）；--audit 另跑 4 个 gen 场景
 function scenarioTable() {
   const decoy = path.join(decoyDir, decoyName);
   const exe = (n) => path.join(outDir, `${n}.exe`);
   const un = (n) => path.join(unDir, `${n}.exe`);
   return [
-    { prefix: "zh", src: "PeriTrayProto-dryrun", exe: exe("PeriTrayProto-dryrun"), extra: ["--guard"] },
+    // ✓ zh / en 两条成功腿正向断言完成页标记文件（pt-dry-*），证明 done 页两个动作真的被调用；
+    //   gen-* 只写 uninstall.exe 判据，不在此列
+    { prefix: "zh", src: "PeriTrayProto-dryrun", exe: exe("PeriTrayProto-dryrun"), extra: ["--guard"], expectMarkers: true },
     { prefix: "zh-fail", src: "PeriTrayProto-fail", exe: exe("PeriTrayProto-fail"), extra: ["--guard"] },
-    { prefix: "en", src: "PeriTrayProto-en", exe: exe("PeriTrayProto-en"), extra: ["--guard"] },
+    { prefix: "zh-fail-write", src: "PeriTrayProto-badwrite", exe: exe("PeriTrayProto-badwrite"), extra: ["--guard", "--expect-kernel-box"] },
+    { prefix: "en", src: "PeriTrayProto-en", exe: exe("PeriTrayProto-en"), extra: ["--guard"], expectMarkers: true },
     { prefix: "en-fail", src: "PeriTrayProto-en-fail", exe: exe("PeriTrayProto-en-fail"), extra: ["--guard"] },
     { prefix: "zh-running", src: "PeriTrayProto-dryrun", exe: exe("PeriTrayProto-dryrun"), extra: ["--decoy", decoy, "--guard"] },
     { prefix: "zh-killfail", src: "PeriTrayProto-dryrun", exe: exe("PeriTrayProto-dryrun"), extra: ["--decoy", decoy, "--kill-fail", "--guard"] },
@@ -432,6 +447,12 @@ function snapshotUnCopies() {
   return new Set(found);
 }
 
+// reg query 命中 = 键存在（用于「跑完之后必须一无所有」的隔离断言）
+function regKeyExists(key) {
+  const r = spawnSync("reg", ["query", key], { encoding: "utf8", windowsHide: true });
+  return r.status === 0;
+}
+
 // ✓ 按 PeriTrayProto* 通配收：样本进程名带变体后缀（PeriTrayProto-un.exe 等），只杀主名会漏
 function killStragglers() {
   spawnSync("taskkill", ["/F", "/IM", "PeriTrayProto*"], { encoding: "utf8", windowsHide: true });
@@ -454,22 +475,45 @@ function cleanup(beforeUn) {
   for (const m of markers) {
     if (fs.existsSync(path.join(tempDir, m))) left.push(`残留标记 ${m}`);
   }
-  for (const d of snapshotUnCopies()) left.push(`残留卸载器副本 ${d}`);
+  // ✓ 同样按快照差集判残留：用户自己历史的 ~nsu* 不算本次遗留（✗ 直接全数会误伤）
+  for (const d of snapshotUnCopies()) {
+    if (!beforeUn.has(d)) left.push(`残留卸载器副本 ${d}`);
+  }
+  // ✓ 隔离身份在收尾后必须一无所有（不区分是否跑了 --real：干跑腿也不许碰这些落点）
+  if (fs.existsSync(realInstallDir)) left.push(`残留安装目录 ${realInstallDir}`);
+  if (regValue(regUninstallKey, "DisplayName") !== null) left.push("残留注册表卸载键 PeriTrayProto");
+  if (regKeyExists(regManuKey)) left.push(`残留注册表键 ${regManuKey}`);
+  if (regKeyExists("HKCU\\Software\\ptproto")) left.push("残留注册表厂商键 HKCU\\Software\\ptproto");
+  if (fs.existsSync(startMenuLnk)) left.push(`残留开始菜单快捷方式 ${startMenuLnk}`);
+  if (fs.existsSync(path.join(process.env.USERPROFILE, "Desktop", "PeriTrayProto.lnk"))) left.push("残留桌面快捷方式");
   if (left.length) {
     console.log("残留检查：");
     for (const l of left) console.log("  FAIL " + l);
+    // ✓ 判红之外必须兜底清扫：失败腿留下的键 / 目录 / 快捷方式若不清，下次快照差集与断言全被污染
+    for (const k of [regUninstallKey, "HKCU\\Software\\ptproto"]) {
+      if (regKeyExists(k)) spawnSync("reg", ["delete", k, "/f"], { stdio: "ignore" });
+    }
+    for (const p of [realInstallDir, startMenuLnk, path.join(process.env.USERPROFILE, "Desktop", "PeriTrayProto.lnk")]) {
+      fs.rmSync(p, { recursive: true, force: true });
+    }
+    for (const d of snapshotUnCopies()) {
+      if (!beforeUn.has(d)) fs.rmSync(path.join(tempDir, d), { recursive: true, force: true });
+    }
+    console.log("  已兜底清扫隔离身份产物（判红保留）");
     return false;
   }
-  console.log("残留检查：全部清干净（进程 / 目录 / 标记 / 卸载器副本）");
+  console.log("残留检查：全部清干净（进程 / 目录 / 标记 / 卸载器副本 / 注册表 / 快捷方式）");
   return true;
 }
 
 // ── 真实安装段隔离样本（--real）───────────────────────────────────────────────
 // 保留真实 Section Install / Uninstall，装的是 ping.exe 改名的 PeriTrayProto.exe，
 // 身份全隔离（HKCU\Software\ptproto\PeriTrayProto + 卸载键 + %LOCALAPPDATA%\PeriTrayProto）。
-// 只跑无 UI 依赖的三条：/S 静默（验 A1）、/P 被动（验 A2）、旧版→新版升级（验 A4）。
+// 场景：/S 静默（A1）、/P 被动（A2）、旧版→新版升级（A4）、静默写入失败（PT_CHK_FILE 接线）、
+//       带 UI 完整流程（真实段 × 自绘页链）与卸载器 UI 流程。
 const realExe = () => path.join(outDir, "PeriTrayProto-real.exe");
 const oldExe = () => path.join(outDir, "PeriTrayProto-old.exe");
+const wfExe = () => path.join(outDir, "PeriTrayProto-real-wf.exe");
 const realInstallDir = path.join(process.env.LOCALAPPDATA, "PeriTrayProto");
 const regUninstallKey = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\PeriTrayProto";
 const regManuKey = "HKCU\\Software\\ptproto\\PeriTrayProto";
@@ -492,6 +536,14 @@ function realVersion() {
   return m[1];
 }
 
+// 单发替换 + 命中断言：锚点漂移必须报错，✗ 不得静默产出「没改成的旧版样本」
+function mustReplace(text, re, repl, label) {
+  const flags = re.flags.includes("g") ? re.flags : re.flags + "g";
+  const n = (text.match(new RegExp(re.source, flags)) || []).length;
+  if (n !== 1) throw new Error(`锚点「${label}」命中 ${n} 次（期望 1）`);
+  return text.replace(re, () => repl);
+}
+
 function buildRealSamples() {
   const mk = findMakensis();
   const real = transformBase({ simulate: false, outfile: "PeriTrayProto-real" });
@@ -502,14 +554,23 @@ function buildRealSamples() {
   if (!fs.existsSync(realExe())) throw new Error("real 编译成功但没产出 exe");
   console.log(`[real] PeriTrayProto-real.exe ${fs.statSync(realExe()).size.toLocaleString("zh-CN")} 字节`);
   // 旧版：把 VERSION / VERSIONWITHBUILD 钉成 0.9.0，供升级场景先装
-  const old = real
-    .replace(/^!define VERSION "[^"]*"/m, '!define VERSION "0.9.0"')
-    .replace(/^!define VERSIONWITHBUILD "[^"]*"/m, '!define VERSIONWITHBUILD "0.9.0.0"')
-    .replace(/^!define OUTFILE "[^"]*"/m, `!define OUTFILE "${outDir}\\PeriTrayProto-old.exe"`);
+  let old = mustReplace(real, /^!define VERSION "[^"]*"/m, '!define VERSION "0.9.0"', "real-旧版号");
+  old = mustReplace(old, /^!define VERSIONWITHBUILD "[^"]*"/m, '!define VERSIONWITHBUILD "0.9.0.0"', "real-旧版完整号");
+  old = mustReplace(old, /^!define OUTFILE "[^"]*"/m, `!define OUTFILE "${outDir}\\PeriTrayProto-old.exe"`, "real-旧版产物名");
   fs.writeFileSync(path.join(outDir, "build-PeriTrayProto-old.nsi"), "\uFEFF" + old, "utf8");
   rmRetry(oldExe());
   compile(mk, path.join(outDir, "build-PeriTrayProto-old.nsi"), [], path.join(logsDir, "PeriTrayProto-old.log"));
   console.log(`[real] PeriTrayProto-old.exe ${fs.statSync(oldExe()).size.toLocaleString("zh-CN")} 字节`);
+  // 写入失败样本：SetOutPath 后把主程序路径占成目录 ⇒ 真实 Section 的第一条 File 撞墙
+  // ⇒ PT_CHK_FILE（IfErrors→Abort）显式中止（验的是模板接线的真实链条，不是模拟指令）
+  let wf = mustReplace(real, /^!define OUTFILE "[^"]*"/m, `!define OUTFILE "${outDir}\\PeriTrayProto-real-wf.exe"`, "real-wf-产物名");
+  wf = mustReplace(wf, /^  SetOutPath \$INSTDIR$/m,
+    '  SetOutPath $INSTDIR\n  CreateDirectory "$INSTDIR\\PeriTrayProto.exe"', "real-wf-占目录注入");
+  fs.writeFileSync(path.join(outDir, "build-PeriTrayProto-real-wf.nsi"), "\uFEFF" + wf, "utf8");
+  rmRetry(wfExe());
+  compile(mk, path.join(outDir, "build-PeriTrayProto-real-wf.nsi"), [], path.join(logsDir, "PeriTrayProto-real-wf.log"));
+  if (!fs.existsSync(wfExe())) throw new Error("real-wf 编译成功但没产出 exe");
+  console.log(`[real] PeriTrayProto-real-wf.exe ${fs.statSync(wfExe()).size.toLocaleString("zh-CN")} 字节`);
 }
 
 function runInstaller(exe, args) {
@@ -587,9 +648,57 @@ function runRealScenarios(results) {
     if (!uninstallSilent()) fail("升级后静默卸载没清干净");
     purgeReal();
   });
+  // ④ 真实写入失败（静默）：主程序路径被占成目录 ⇒ PT_CHK_FILE 接线显式 Abort；
+  //    退出码 2（探针实测：接线后静默失败 = 2）、没写出卸载器、没有卸载登记 ⇒ 失败没有被当成成功
+  checkReal("real-writefail", results, (fail) => {
+    purgeReal();
+    const ec = runInstaller(wfExe(), ["/S", "/NS"]);
+    if (ec !== 2) fail(`写入失败样本静默安装退出码应为 2，实际 [${ec}]（0 = 失败被当成成功）`);
+    if (fs.existsSync(path.join(realInstallDir, "uninstall.exe"))) fail("失败安装写出了卸载器");
+    if (regValue(regUninstallKey, "DisplayName") !== null) fail("失败安装写了卸载登记");
+    purgeReal();
+  });
+  // ⑤ 带 UI 完整流程（/NS 避免动真实桌面）：真实段 + 自绘页链全程走通
+  checkReal("real-ui", results, (fail) => {
+    purgeReal();
+    if (!runAudit("real-ui", realExe(), ["--args", "/NS"])) fail("real-ui 审计未通过");
+    if (!fs.existsSync(path.join(realInstallDir, "PeriTrayProto.exe"))) fail("真实安装段没装出主程序");
+    if (!fs.existsSync(path.join(realInstallDir, "uninstall.exe"))) fail("真实安装段没写出卸载器");
+    if (regValue(regUninstallKey, "DisplayVersion") !== ver) fail(`真实安装段 DisplayVersion 应为 ${ver}`);
+  });
+  // ⑥ 卸载器带 UI 流程：吃 ⑤ 的装机，走完向导后安装目录必须消失、登记必须清掉
+  checkReal("real-un-ui", results, (fail) => {
+    const un = path.join(realInstallDir, "uninstall.exe");
+    if (!fs.existsSync(un)) {
+      fail("real-un-ui 前置缺失：安装目录里没有 uninstall.exe（⑤ 没装上）");
+    } else if (!runAudit("real-un-ui", un, ["--mode", "uninstaller", "--gone", realInstallDir])) {
+      fail("real-un-ui 审计未通过");
+    }
+    if (regValue(regUninstallKey, "DisplayName") !== null) fail("卸载向导后注册表卸载键仍在");
+    purgeReal();
+  });
 }
 
 // ── 主流程 ──────────────────────────────────────────────────────────────────
+// ✓ Ctrl+C / 异常退出也要走同一套清场（杀进程、删标记、删 dry 目录）；
+//   紧急路径拿不到起始快照时按「当前全是历史」处理——宁漏删本次副本，✗ 不误删用户数据
+let emergencyUn = null;
+let emergencyDone = false;
+function emergencyCleanup() {
+  if (emergencyDone) return;
+  emergencyDone = true;
+  try {
+    cleanup(emergencyUn ?? snapshotUnCopies());
+  } catch {
+    /* 尽力而为：紧急清理失败不再级联抛错 */
+  }
+}
+process.on("SIGINT", () => {
+  emergencyCleanup();
+  process.exit(130);
+});
+process.on("exit", emergencyCleanup);
+
 function main() {
   if (!tempDir) throw new Error("环境缺少 TEMP 变量：$TEMP 口径无法对齐");
   if (!fs.existsSync(genScript)) {
@@ -602,6 +711,10 @@ function main() {
   if (fs.statSync(path.join(nsisSrcDir, "installer.nsi")).mtimeMs > genM) {
     throw new Error("渲染脚本落后于 src-tauri/nsis/installer.nsi：先重跑 npm run tauri build -- --bundles nsis");
   }
+  // ✓ tauri.conf.json 的 bundle 段（安装器语言、图标、卸载数据勾选等）同样被烘进渲染产物
+  if (fs.statSync(path.join(repoRoot, "src-tauri", "tauri.conf.json")).mtimeMs > genM) {
+    throw new Error("渲染脚本落后于 src-tauri/tauri.conf.json：先重跑 npm run tauri build -- --bundles nsis");
+  }
   for (const d of [outDir, shotsDir, logsDir, decoyDir, unDir]) fs.mkdirSync(d, { recursive: true });
   // 诱饵：ping.exe 改名复制，参数由审计侧给 -n 120，跑完自己退或被抓走
   const decoyPath = path.join(decoyDir, decoyName);
@@ -610,6 +723,7 @@ function main() {
   }
 
   const beforeUn = snapshotUnCopies();
+  emergencyUn = beforeUn;
   const allScen = scenarioTable().filter((s) => !only || s.prefix.includes(only));
   const scenUn = new Set(allScen.filter((s) => s.sample).map((s) => s.sample));
   const scenExe = new Set(allScen.filter((s) => s.src).map((s) => s.src));
@@ -622,11 +736,33 @@ function main() {
   const results = [];
   let crashed = false;
   try {
+    // ✓ 像素腿跑前先探读屏：锁屏 / 显示关闭时 BitBlt 全黑，23 个场景会整批假红——判环境不可用直接收工
+    if (optAudit || optReal) {
+      const pf = spawnSync("python", ["-X", "utf8", auditPy, "--preflight"], { encoding: "utf8", timeout: 30000, cwd: repoRoot });
+      if (pf.status === 3) {
+        throw new Error(`读屏通道不可用：${String(pf.stdout || "").trim()}\n  解锁屏幕 / 唤醒显示后重跑`);
+      }
+      if (pf.status !== 0) throw new Error(`preflight 异常退出 ${pf.status}：${pf.stderr || pf.stdout}`);
+    }
     if (optAudit) {
       const built = buildSamples(needed);
       genUnSamples(built, results);
+      purgeReal();
       for (const s of allScen) {
-        results.push({ prefix: s.prefix, passed: runAudit(s.prefix, s.exe, s.extra) });
+        let passed = runAudit(s.prefix, s.exe, s.extra);
+        // ✓ 每场景收尾即 purge：干跑样本写的是真实卸载注册键，攒到终局只剩兜底清扫，
+        //   「残留未清干净」每次必红且场景间不再互相独立
+        purgeReal();
+        // ✓ 成功腿的正向断言：审计只证「界面链走通」，标记文件才证 done 页动作真的执行
+        if (passed && s.expectMarkers) {
+          for (const m of ["pt-dry-desktop.txt", "pt-dry-run.txt"]) {
+            if (!fs.existsSync(path.join(tempDir, m))) {
+              console.log(`${s.prefix}: FAIL done 页标记缺失 ${m}`);
+              passed = false;
+            }
+          }
+        }
+        results.push({ prefix: s.prefix, passed });
       }
     }
     if (optReal) {
@@ -642,6 +778,7 @@ function main() {
     console.error("中断：" + (e && e.message ? e.message : e));
   }
   const cleanOk = cleanup(beforeUn);
+  emergencyDone = true;
   const failed = results.filter((r) => !r.passed);
   console.log(`=== 汇总：${results.length} 个场景，失败 ${failed.length} 个${crashed ? "（流程中断）" : ""}${cleanOk ? "" : "（残留未清干净）"}`);
   for (const f of failed) console.log("  FAIL " + f.prefix);
