@@ -70,6 +70,10 @@
 !define PT_H_ROW6 24
 ; 失败态露出内核详情列表的洞：从第 6 行起开到底
 !define PT_Y_HOLE 496
+; 失败态露出的内核详情日志矩形（逻辑像素）：左 / 上边距、上沿、下边距
+!define PT_X_LOG 40
+!define PT_Y_LOG 522
+!define PT_H_LOGPAD 16
 
 ; ✓ SetCtlColors 的色值按 0xRRGGBB 书写：编译期 makensis 把它换成 COLORREF，内核原样交给 SetTextColor
 ;   （实测 0xC06700 画成橙色而不是蓝 #0067C0）；✗ 不得把 PBM_SETBARCOLOR 那套 0x00BBGGRR 抄到这里
@@ -85,9 +89,10 @@
 !define PT_ColorFill "0x0078D7"
 !define PT_ColorTrackFailed "0xF9DFDD"
 !define PT_ColorPillText "0x0067C0"
-; 主按钮悬停 / 禁用底色（原 btn-hover / btn-disabled 位图的实心色，改纯 GDI 现画后作为填充色常量）
-!define PT_ColorBtnHover "0xBE6E10"
-!define PT_ColorBtnDisabled "0xCCC7C5"
+; 主按钮悬停 / 禁用底色：✓ 与上一组同按 0xRRGGBB 书写——PT_MakePill 的入参契约就是 0xRRGGBB，
+;   内部换序成 COLORREF；✗ 按 0x00BBGGRR 抄进来会画成反色（实测悬停蓝画成橙色）
+!define PT_ColorBtnHover "0x106EBE"
+!define PT_ColorBtnDisabled "0xC5C7CC"
 ; 不透明底的控件取页面对话框的背景色。系统色只认数字索引（SYSCLR:15 = COLOR_BTNFACE）：
 ; 写颜色名不报错但落到索引 0（滚动条色，实测 #C8C8C8）
 !define PT_ColorBg "SYSCLR:15"
@@ -145,6 +150,23 @@ Var PT_mkRgn
 Var PT_mkFdc
 Var PT_mkFbmp
 Var PT_mkFold
+; PT_TextWidth 的暂存槽：✓ 同 PT_mk* 的理由（System::Call 破坏 $0-$9 / $R0-$R9）
+Var PT_twFont
+Var PT_twText
+Var PT_twDc
+Var PT_twOld
+Var PT_twLen
+Var PT_twSize
+Var PT_twW
+; PT_GuiInit 的暂存槽：✓ .r 捕获只认寄存器，取值经 .r0 + StrCpy 立即转存本组 Var
+Var PT_gW
+Var PT_gH
+Var PT_gMon
+Var PT_gDpi
+Var PT_gWinW
+Var PT_gWinH
+Var PT_gX
+Var PT_gY
 Var PT_hLoc
 Var PT_hChange
 Var PT_hLic
@@ -352,6 +374,8 @@ Var PT_PillH
   LangString PT_NewerInstalled ${LANG_SIMPCHINESE} "已安装更新的版本。"
   LangString PT_KillFailed    ${LANG_ENGLISH}     "Could not close ${PT_DisplayName}. Close it manually and try again."
   LangString PT_KillFailed    ${LANG_SIMPCHINESE} "无法关闭 ${PT_DisplayName}，请手动关闭后重试。"
+  LangString PT_WriteFailed   ${LANG_ENGLISH}     "Could not write files. Check disk space and permissions, then try again."
+  LangString PT_WriteFailed   ${LANG_SIMPCHINESE} "文件写入失败，请检查磁盘空间与权限后重试。"
 
   LangString PT_StgInstall    ${LANG_ENGLISH}     "Installing"
   LangString PT_StgInstall    ${LANG_SIMPCHINESE} "正在安装"
@@ -413,25 +437,29 @@ Var PT_PillH
   !define ${M}FitWidth '!insertmacro _PT_FitWidth "${P}" '
   !define ${M}SetProgress '!insertmacro _PT_SetProgress "${P}" '
 
+  ; 输入 $9 = 字体句柄，$8 = 文字；输出 $R0 = 文字像素宽。
+  ; ✓ System::Call 的 .r 捕获只认寄存器：`.rVar` / `.r$Var` 两种写法都静默不写、
+  ;   留空串（makensis 6001「never set」+ 同进程 .r0 取到 2048 / .rVar 取到空的对照探针），
+  ;   ✗ 不得直写命名 Var。跨 System::Call 存活的值走命名 Var，但必须经寄存器 + StrCpy 转存；
+  ;   指针字符串原样拷贝即可回传（p 参数按 System 的进制解析）。
   Function ${P}PT_TextWidth
-    Push $1
-    Push $2
-    Push $3
-    Push $4
-    System::Call 'user32::GetDC(p $HWNDPARENT) p .r1'
-    System::Call 'gdi32::SelectObject(p r1, p $9) p .r2'
-    StrLen $3 $8
-    System::Call '*(i 0, i 0) p .r4'
-    System::Call 'gdi32::GetTextExtentPoint32W(p r1, w r8, i r3, p r4)'
+    StrCpy $PT_twFont $9
+    StrCpy $PT_twText $8
+    System::Call 'user32::GetDC(p $HWNDPARENT) p .r0'
+    StrCpy $PT_twDc $0
+    System::Call 'gdi32::SelectObject(p $PT_twDc, p $PT_twFont) p .r0'
+    StrCpy $PT_twOld $0
+    StrLen $PT_twLen $PT_twText
+    System::Call '*(i 0, i 0) p .r0'
+    StrCpy $PT_twSize $0
+    System::Call 'gdi32::GetTextExtentPoint32W(p $PT_twDc, w "$PT_twText", i $PT_twLen, p $PT_twSize)'
     ; System 插件寄存器名区分大小写：.R0 写 $R0，.r0 写 $0（探针实测）
-    System::Call '*$4(i .R0)'
-    System::Call 'gdi32::SelectObject(p r1, p r2)'
-    System::Call 'user32::ReleaseDC(p $HWNDPARENT, p r1)'
-    System::Free $4
-    Pop $4
-    Pop $3
-    Pop $2
-    Pop $1
+    System::Call '*$PT_twSize(i .r0)'
+    StrCpy $PT_twW $0
+    System::Call 'gdi32::SelectObject(p $PT_twDc, p $PT_twOld)'
+    System::Call 'user32::ReleaseDC(p $HWNDPARENT, p $PT_twDc)'
+    System::Free $PT_twSize
+    StrCpy $R0 $PT_twW
   FunctionEnd
 
   !ifdef PT_DEBUG
@@ -451,11 +479,12 @@ Var PT_PillH
   !endif
 
   ; ── 窗口改造（共用部分） ──
-  ; 纯 GDI 现画一枚实心圆角胶囊位图（替代原 6 张 BMP，省掉 res/ 与运行期解压）。
-  ; 入 $R5=宽 $R4=高 $R6=填充色(BGR)；出 $R0=HBITMAP。$0-$9/$R1-$R3 内部占用，✗ 调用点不得复用这些槽。
-  ; ✓ 2× 画 + StretchBlt(HALFTONE) 降采样：复刻原位图 636×114→控制尺寸的抗锯齿边缘，
+  ; 纯 GDI 现画一枚实心圆角胶囊位图。
+  ; ✓ 2× 画 + StretchBlt(HALFTONE) 降采样：拿到抗锯齿圆角边，
   ;   ✗ 直接 1× FillRgn 圆角区域是硬边（无 GdiPlus 平滑）。
   ; ✓ 四角先按 GetSysColor(COLOR_BTNFACE) 铺底：位图无 alpha，角色须等于页面对话框底色才不露脏边。
+  ; ⚠ 不判 GDI 句柄空：GetDC / CreateBitmap 只在桌面窗口站资源耗尽时建不出来，届时整套界面都不可用，
+  ;   胶囊退化为无色块，✗ 不值得为它铺失败分支。
   Function ${P}PT_MakePill
     ; 入 $PT_mkW/$PT_mkH/$PT_mkC（调用点先写入，色为 0xRRGGBB）；出 $R0=HBITMAP。
     ; ✓ 先转 COLORREF：SetCtlColors 用 0xRRGGBB，GDI 画刷用 0x00BBGGRR（红蓝反序），
@@ -546,8 +575,32 @@ Var PT_PillH
       Return
     ${EndIf}
 
-    System::Call 'user32::GetDpiForWindow(p $HWNDPARENT) i .r0'
-    StrCpy $PT_Dpi $0
+    ; ✓ DPI 按「窗口最终落点」取：窗口居中到主屏，取数必须在移动之前，
+    ;   且不能用 GetDpiForWindow 的当前位置值——开发机多屏混合 DPI（主屏 96 + 副屏 120）实测，
+    ;   窗口被内核开在副屏时它返回 120，挪回主屏后整套版式仍是 120 的比例。
+    ;   依据：GetSystemMetrics(0/1) 返回主屏物理尺寸，主屏中心点经 MonitorFromPoint 必命中主屏。
+    ; shcore 仅 Win8.1+：取不到（失败留空串）回落 GetDpiForWindow，再取不到兜 96。
+    ; ✓ 捕获一律 .r0 + StrCpy 转命名 Var（.rVar 直写静默失效，判据见 PT_TextWidth）
+    System::Call 'user32::GetSystemMetrics(i 0) i .r0'
+    StrCpy $PT_gW $0
+    System::Call 'user32::GetSystemMetrics(i 1) i .r0'
+    StrCpy $PT_gH $0
+    IntOp $PT_gX $PT_gW / 2
+    IntOp $PT_gY $PT_gH / 2
+    ; MONITOR_DEFAULTTOPRIMARY = 1；POINT 按值入栈，✗ 不得传指针（PT_BtnHoverTimer 同一判据）
+    System::Call 'user32::MonitorFromPoint(i $PT_gX, i $PT_gY, i 1) p .r0'
+    StrCpy $PT_gMon $0
+    ; MDT_EFFECTIVE_DPI = 0
+    System::Call 'shcore::GetDpiForMonitor(p $PT_gMon, i 0, *i .r0, *i .r1)'
+    StrCpy $PT_gDpi $0
+    ${If} $PT_gDpi < 96
+      System::Call 'user32::GetDpiForWindow(p $HWNDPARENT) i .r0'
+      StrCpy $PT_gDpi $0
+    ${EndIf}
+    ${If} $PT_gDpi < 96
+      StrCpy $PT_gDpi 96
+    ${EndIf}
+    StrCpy $PT_Dpi $PT_gDpi
     ; ✓ 建胶囊位图必须在 $PT_Dpi 就位之后（PT_BuildImages 用 ${PT_Px} 换算尺寸）
     Call ${P}PT_BuildImages
 
@@ -560,16 +613,14 @@ Var PT_PillH
     IntOp $0 $0 & 0x7FFFFCFF
     System::Call 'user32::SetWindowLongW(p $HWNDPARENT, i -20, i r0)'
 
-    ; 新尺寸并居中
-    ${PT_Px} ${PT_WIN_W} $1
-    ${PT_Px} ${PT_WIN_H} $2
-    System::Call 'user32::GetSystemMetrics(i 0) i .r3'
-    System::Call 'user32::GetSystemMetrics(i 1) i .r4'
-    IntOp $3 $3 - $1
-    IntOp $3 $3 / 2
-    IntOp $4 $4 - $2
-    IntOp $4 $4 / 2
-    System::Call 'user32::SetWindowPos(p $HWNDPARENT, p 0, i r3, i r4, i r1, i r2, i 0x14)'
+    ; 新尺寸并居中到主屏：✓ 跨 SetWindowPos 的值走命名 Var（PT_gW/PT_gH 上面已读，不再重取）
+    ${PT_Px} ${PT_WIN_W} $PT_gWinW
+    ${PT_Px} ${PT_WIN_H} $PT_gWinH
+    IntOp $PT_gX $PT_gW - $PT_gWinW
+    IntOp $PT_gX $PT_gX / 2
+    IntOp $PT_gY $PT_gH - $PT_gWinH
+    IntOp $PT_gY $PT_gY / 2
+    System::Call 'user32::SetWindowPos(p $HWNDPARENT, p 0, i $PT_gX, i $PT_gY, i $PT_gWinW, i $PT_gWinH, i 0x14)'
 
     ; 客户区尺寸：各页共用，✗ 各页不得自行重算
     System::Call 'user32::GetClientRect(p $HWNDPARENT, @r0)'
@@ -658,8 +709,9 @@ Var PT_PillH
     nsDialogs::CreateControl ${__NSD_Icon_CLASS} ${__NSD_Icon_STYLE}|${SS_CENTERIMAGE} ${__NSD_Icon_EXSTYLE} $R3 $R2 $R1 $R1 ""
     Pop $R0
     ; LoadImage 带 cx/cy 会把多尺寸图标按需要的大小重新取样，比默认 32px 清晰
+    ; ✓ 带 LR_SHARED(0x80)：句柄走系统共享缓存，安装器与卸载器各页复用同一枚，✗ 不得 DeleteObject
     System::Call 'kernel32::GetModuleHandle(i 0) p .R5'
-    System::Call 'user32::LoadImageW(p R5, p 103, i 1, i R1, i R1, i 0) p .R5'
+    System::Call 'user32::LoadImageW(p R5, p 103, i 1, i R1, i R1, i 0x80) p .R5'
     SendMessage $R0 ${STM_SETICON} $R5 0
   FunctionEnd
 
@@ -786,7 +838,7 @@ Var PT_PillH
     ${Else}
       StrCpy $R9 $PT_ImgPrimary
     ${EndIf}
-    SendMessage $PT_hBtnBmp 0x172 0 $R9
+    SendMessage $PT_hBtnBmp ${STM_SETIMAGE} 0 $R9
   FunctionEnd
 
   Function ${P}PT_BtnHoverTimer
@@ -851,7 +903,6 @@ Var PT_PillH
       StrCpy $9 0
       Call ${P}PT_LinkCursor
     ${EndIf}
-    ; ✓ 按钮位图是进程内共享的（PT_BuildImages 一次建），✗ 不得在换页时删
   FunctionEnd
 
   ; ── 运行中的程序（共用） ──
@@ -1004,7 +1055,7 @@ Var PT_PillH
     nsDialogs::CreateControl ${__NSD_Bitmap_CLASS} ${__NSD_Bitmap_STYLE}|${SS_CENTERIMAGE} ${__NSD_Bitmap_EXSTYLE} $R0 $R2 $R1 $R3 ""
     Pop $PT_hFill
     ; 填充底 = 品牌蓝胶囊，复用主按钮的 primary 位图（同色同形）；左端裁剪由 PT_UpdateProgress 的窗口区域做
-    SendMessage $PT_hFill 0x172 0 $PT_ImgPrimary
+    SendMessage $PT_hFill ${STM_SETIMAGE} 0 $PT_ImgPrimary
     ShowWindow $PT_hFill 0
 
     ; 蓝字 = 未填充段的文字
@@ -1018,7 +1069,7 @@ Var PT_PillH
     ; 轨道位图 = 未填充段的底色
     nsDialogs::CreateControl ${__NSD_Bitmap_CLASS} ${__NSD_Bitmap_STYLE}|${SS_CENTERIMAGE} ${__NSD_Bitmap_EXSTYLE} $R0 $R2 $R1 $R3 ""
     Pop $PT_hTrack
-    SendMessage $PT_hTrack 0x172 0 $PT_ImgTrack
+    SendMessage $PT_hTrack ${STM_SETIMAGE} 0 $PT_ImgTrack
 
     StrCpy $9 $PT_hFillText
     Call ${P}PT_Untransparent
@@ -1118,15 +1169,17 @@ Var PT_PillH
       Return
     ${EndIf}
     StrCpy $PT_Installing 0
+    ; ✓ 成败只看 Abort 标志，✗ 不得用 ${Errors} 判失败：
+    ;   依据：NSIS 3.11 / 3.13 都没有 IfFileErrors 一类指令，致命 File 写失败只置 Errors
+    ;   并继续跑段（静默探针实测：后继指令照跑、退出码 0），WriteUninstaller / WriteRegStr
+    ;   失败同样继续——失败路径已全部由模板侧 IfErrors 接线显式 Abort（PT_CHK_FILE 与
+    ;   WriteUninstaller / 注册表簇两处），到这里 IfAbort 就能接全。
     ; 失败之外的路径都要离开本页：✗ 本页对话框不随翻页销毁（没走 nsDialogs::Show），不在这里销毁就会盖在完成页上
-    ClearErrors
     IfAbort pt_failed
-    ${IfNot} ${Errors}
-      Call ${P}PT_DestroyPill
-      System::Call 'user32::DestroyWindow(p $PT_Dialog) i .R0'
-      StrCpy $PT_Dialog ""
-      Return
-    ${EndIf}
+    Call ${P}PT_DestroyPill
+    System::Call 'user32::DestroyWindow(p $PT_Dialog) i .R0'
+    StrCpy $PT_Dialog ""
+    Return
 
     pt_failed:
     StrCpy $9 1
@@ -1136,7 +1189,7 @@ Var PT_PillH
     ShowWindow $PT_hFill 0
     ShowWindow $PT_hFillText 0
     SetCtlColors $PT_hPillText ${PT_ColorError} ${PT_ColorTrackFailed}
-    SendMessage $PT_hTrack 0x172 0 $PT_ImgFailed
+    SendMessage $PT_hTrack ${STM_SETIMAGE} 0 $PT_ImgFailed
     SendMessage $PT_hPillText ${WM_SETTEXT} 0 "STR:$PT_FailTitle"
     SetCtlColors $PT_hHint ${PT_ColorError} ${PT_ColorBg}
     SendMessage $PT_hHint ${WM_SETTEXT} 0 "STR:$PT_FailText"
@@ -1153,13 +1206,13 @@ Var PT_PillH
     ; 页面对话框从第 6 行起开一洞，露出内核详情日志（$R1 边距 / $R2 宽 / $R6 洞上沿）
     ; ✓ 内核的状态行保持隐藏：出错原因已由第 5 行的红字给出，详情在日志里，
     ;   再显示状态行等于把日志的最后一行重复一遍；日志的位置不变
-    ${PT_Px} 40 $R1
+    ${PT_Px} ${PT_X_LOG} $R1
     IntOp $R2 $PT_ClientW - $R1
     IntOp $R2 $R2 - $R1
     ${PT_Px} ${PT_Y_HOLE} $R6
-    ${PT_Px} 522 $R3
+    ${PT_Px} ${PT_Y_LOG} $R3
     IntOp $R4 $PT_ClientH - $R3
-    ${PT_Px} 16 $R5
+    ${PT_Px} ${PT_H_LOGPAD} $R5
     IntOp $R4 $R4 - $R5
     System::Call 'user32::MoveWindow(p $mui.InstFilesPage.Log, i R1, i R3, i R2, i R4, i 1)'
     ShowWindow $mui.InstFilesPage.Log 1
@@ -1470,13 +1523,15 @@ Function PT_OnInstall
   Call PT_SetNote
 
   ${If} $PT_AgreeState <> 1
-    MessageBox MB_ICONINFORMATION "$(PT_NeedAgree)" /SD IDOK
+    StrCpy $9 "$(PT_NeedAgree)"
+    Call PT_SetNote
     Return
   ${EndIf}
 
   !if "${ALLOWDOWNGRADES}" == "false"
     ${If} $PT_VerCmp = -1
-      MessageBox MB_ICONEXCLAMATION "$(PT_NewerInstalled)" /SD IDOK
+      StrCpy $9 "$(PT_NewerInstalled)"
+      Call PT_SetNote
       Return
     ${EndIf}
   !endif
