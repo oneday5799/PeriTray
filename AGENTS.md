@@ -199,12 +199,42 @@ beta 跳过 Wiki 校准轮，正式版必做。**详见 Wiki 09。**
 ✓ **安装器语言核对**：`bundle.windows.nsis.languages` 必须为 `["English", "SimpChinese"]` 且
 **English 居首**——NSIS 按系统 UI 语言自动选、表内无匹配时回落首项，即「默认英文、安装器不弹选择框」；
 向导实际显示语言由用户真机核对。
-⚠ **卸载向导的语言框压不掉**（与 `displayLanguageSelector` 无关）：模板只 `!define` 了
-`MUI_LANGDLL_REGISTRY_*` 三件套、卸载时 `DeleteRegValue`，**全程无人写入该值** ⇒
-`MUI_UNGETLANGUAGE` 必落进 `MUI_LANGDLL_DISPLAY` 分支（判据见生成物 `installer.nsi` 的
-`!if "${DISPLAYLANGUAGESELECTOR}"` 门与 `un.onInit`）。要压制得自定义 nsi 模板，本期不做。
+⚠ **卸载向导的语言框已随自定义模板压掉**（旧结论「压不掉、本期不做」作废）：上游
+`MUI_UNGETLANGUAGE` 在 `Installer Language` 注册表值为空时必落进 `MUI_LANGDLL_DISPLAY` 弹框，
+而安装期无人写入该值（MUI 只在安装页 leave 写）⇒ 原版卸载每次弹语言框。自定义模板改用
+`PT_UNGETLANGUAGE`（`installer-ui.nsh`）：`GetUserDefaultUILanguage` → 只写 `$LANGUAGE`，
+✗ 不读注册表残留值、不弹框，与安装器「按系统 UI 语言自动选」同一口径。判据详见下一节与 Wiki 08 §10。
 ✗ 语言取值必须是合法 NSIS 语言名（`SimpChinese`，不是 `zh-CN`）。
 ✗ 不要开 `displayLanguageSelector`：需求是按系统语言自动识别，弹选择框是多做一步。
+
+## NSIS 安装器 / 卸载器界面（`src-tauri/nsis/`）
+
+单页自绘安装界面（无框圆角、原地进度胶囊、无分页向导），由自定义模板 + 钩子实现：
+`installer.nsi`（上游 CLI 模板 + 12 处「PeriTray 改动」）、`installer-ui.nsh`（界面全部）、
+`installer-hooks.nsh`（入口 + 前/后钩子宏）。按钮 / 进度胶囊的圆角底色由**运行期纯 GDI32 现画 HBITMAP**
+（`PT_MakePill`，无位图资源、不引 gdiplus）。判据全文见 **Wiki 08 §10**。
+
+- ✓ **升级 `@tauri-apps/cli` 后必须比对** `installer.nsi` 与新版上游模板
+  （`crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi`）并逐条合并；改动处以「PeriTray 改动」
+  开头，✗ 不得顺手改写上游行（否则 diff 对不上）。
+- ✓ **钩子必须排在全部 `!define` / `Var` / `!addplugindir` 之后接入**（界面要用模板的 define、
+  变量与 `nsis_tauri_utils` 插件）；被 include 的文件 ✓ 必须用 `${__FILEDIR__}` 拼绝对路径
+  （makensis 的 `!include` 相对路径不搜被包含文件所在目录）。
+- ✓ **`SetCtlColors` 的颜色必须是编译期字面量**，✗ 不得经 `$` 变量传入（传变量整行变黑条，
+  矩形与文字都对但底色错乱）。
+- ✓ **`WindowFromPoint` 的 POINT 按值入栈**（`System::Call` 直接给 `i,x;i,y`），✗ 不得传指针。
+- ✓ **`System::Call` 会破坏 `$0-$9` / `$R0-$R9`**：跨多条 `System::Call` 存活的值（GDI 句柄、尺寸、
+  输入色）✓ 必须放命名 Var，✗ 存这些寄存器会被冲成垃圾（实测胶囊画成白块、失败态标题被清空）。
+- ✓ **GDI 画刷色是 COLORREF `0x00BBGGRR`**，与 `SetCtlColors` 的 `0xRRGGBB` 红蓝反序：
+  把语言包 / define 里的 `0xRRGGBB` 喂 `CreateSolidBrush` 前 ✓ 必须换序，否则蓝画成橙。
+- ✓ **任何路径都不得弹确认框**：运行中的程序直接结束，强杀失败只在主按钮上方提示行写红字、页面
+  原地不动；⚠ 段内 `Abort "msg"` 非静默模式不弹框，失败态由 `PT_InstLeave` 经 `IfAbort` 接成。
+- ✗ **开发机上绝不运行真实 PeriTray 安装器**（会覆盖用户正在用的应用）；验收一律走
+  `tools/local/nsis-dryrun.mjs` 的 PeriTrayProto 隔离样本（矩阵判据见 `nsis_audit.py`）。
+- ✓ **安装器界面文案的唯一来源是 `PT_DECLARE_LANG` 的 `LangString`**（zh + en 两套）——
+  这是「界面文案纪律」的**例外**：安装期应用语言包尚未就位，NSIS 拿不到
+  `src-tauri/locales/*.json`，故文案独立在 nsh 里；✗ 与前端 i18n 不共享，改一处不联动另一处。
+- ✓ **`.nsi` / `.nsh` 的承重注释进 `check-comment-invariants.mjs` 的 `SYMBOL_EXTS`**（`.nsi` 本批新登记）。
 
 ## 提交自动闸门（强制）
 
