@@ -81,12 +81,14 @@ const LEX_HTML = { line: [], block: [["<!--", "-->"]], str: [] };
 // 位置：两套词法分别由 `LEX_HASH` / `LEX_PS` 承担，选择点只有 `LEX_BY_EXT` / `LEX_BY_NAME`。
 const LEX_HASH = { line: ["#"], block: [], str: ['"', "'"] };
 const LEX_PS = { line: ["#"], block: [["<#", "#>"]], str: ['"', "'"] };
-// ⚠ NSIS（`.nsh`）行注释符是 `;`、块注释 `/* */`、字符串只有双引号；
+// ⚠ NSIS（`.nsh` / `.nsi`）行注释符是 `;` 与 `#`（上游模板即用 `#` 写分区头）、
+//   块注释 `/* */`、字符串只有双引号；
 //   走缺省 LEX_C_LIKE 会把整文件的 `;` 注释判据行静默漏掉。
-const LEX_NSIS = { line: [";"], block: [["/*", "*/"]], str: ['"'] };
+const LEX_NSIS = { line: [";", "#"], block: [["/*", "*/"]], str: ['"'] };
 const LEX_BY_EXT = {
   ".rs": LEX_C_LIKE, ".mjs": LEX_C_LIKE, ".js": LEX_C_LIKE,
-  ".py": LEX_PY, ".css": LEX_CSS, ".html": LEX_HTML, ".ps1": LEX_PS, ".nsh": LEX_NSIS,
+  ".py": LEX_PY, ".css": LEX_CSS, ".html": LEX_HTML, ".ps1": LEX_PS,
+  ".nsh": LEX_NSIS, ".nsi": LEX_NSIS,
 };
 // 无后缀文件按**文件名**取词法（`eachFile` 按后缀过滤，这类文件只能走 `SYMBOL_FILES`）
 const LEX_BY_NAME = { "pre-commit": LEX_HASH };
@@ -379,14 +381,28 @@ const LEX_CASES = [
     want: [1, 2, 3],
     lines: ["; ✓ 分号行注释", "/* ✓ 块首行", "✓ 块续行 */"],
   },
+  {
+    // ✓ 这条夹具按 `LEX_BY_EXT[".nsi"]` 取词法：后缀没登记时取到 undefined，
+    //   commentLinesOf 直接抛错 ⇒ 自检转红，钉住「SYMBOL_EXTS 加了 .nsi 但词法表没加」的半截登记。
+    name: ".nsi 后缀登记到 NSIS 词法（漏登记会回落成 C 系吃掉分号判据）",
+    lex: LEX_BY_EXT[".nsi"],
+    want: [1],
+    lines: ["; ✓ 分号行注释"],
+  },
+  {
+    name: "nsis # 行注释（上游模板的分区头形态）",
+    lex: LEX_NSIS,
+    want: [1],
+    lines: ["# ✓ 井号行注释"],
+  },
 ];
 
 /** 跑全部夹具，返回不符项（空数组 = 全中）。✗ 不得在此 `process.exit`：常规校验也要调它。 */
 function lexSelftest() {
   // ✓ 夹具条数与登记表 FLOOR 同口径按**下界**断言：空表 / 删用例都会让「全绿」变成自证。
   //   依据：本仓已踩两次「注入没命中 ⇒ 0 条不符 ⇒ 判绿」。
-  const bad = LEX_CASES.length < 19
-    ? [`夹具只剩 ${LEX_CASES.length} 条（下界 19）⇒ 自检本身失效，✗ 不得删用例让它变绿`]
+  const bad = LEX_CASES.length < 21
+    ? [`夹具只剩 ${LEX_CASES.length} 条（下界 21）⇒ 自检本身失效，✗ 不得删用例让它变绿`]
     : [];
   for (const c of LEX_CASES) {
     const src = `${c.lines.join("\n")}\n`;

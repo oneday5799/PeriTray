@@ -2108,7 +2108,7 @@ src-tauri/src/wmi_query.rs	fn fill_24g_battery	✗	1
 src-tauri/src/wmi_query.rs	fn mark_phone_rows_writes_only_the_icon_flag	✗	1
 src-tauri/src/wmi_query.rs	fn query_devices_with	✗	2
 tools/cdp-eval.mjs	<file>	✗	1
-tools/check-comment-invariants.mjs	<file>	✓	32
+tools/check-comment-invariants.mjs	<file>	✓	33
 tools/check-comment-invariants.mjs	<file>	✗	28
 tools/check-i18n.mjs	<file>	✓	113
 tools/check-i18n.mjs	<file>	✗	33
@@ -2127,8 +2127,8 @@ tools/local/dlna_probe_lib.mjs	<file>	✗	6
 tools/local/dlna_soap_fault.mjs	<file>	✗	4
 tools/local/dlna_ssdp_probe.mjs	<file>	✓	1
 tools/local/dlna_ssdp_probe.mjs	<file>	✗	6
-tools/local/nsis-dryrun.mjs	<file>	✓	8
-tools/local/nsis-dryrun.mjs	<file>	✗	6
+tools/local/nsis-dryrun.mjs	<file>	✓	18
+tools/local/nsis-dryrun.mjs	<file>	✗	11
 tools/local/verify-b14.mjs	<file>	✗	2
 tools/local/verify-enum-i18n.mjs	<file>	✓	25
 tools/local/verify-enum-i18n.mjs	<file>	✗	16
@@ -2145,4 +2145,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	3937
+# FLOOR	✗+✓ 总数下界	3953
