@@ -51,7 +51,7 @@ const WIKI_DIR = path.resolve(ROOT, "..", "PeriTray.wiki");
 const REGISTRY_DIRS = ["src-tauri/src", "tools"];
 const REGISTRY_EXTS = [".rs", ".mjs"];
 const SYMBOL_DIRS = [...REGISTRY_DIRS, "src-tauri/dist", "src-tauri/msix", "src-tauri/nsis"];
-const SYMBOL_EXTS = [...REGISTRY_EXTS, ".js", ".html", ".css", ".py", ".ps1", ".nsh"];
+const SYMBOL_EXTS = [...REGISTRY_EXTS, ".js", ".html", ".css", ".py", ".ps1", ".nsh", ".nsi"];
 const SYMBOL_FILES = ["tools/pre-commit"];
 
 const MOD_RE = /^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z0-9_]+)/;
