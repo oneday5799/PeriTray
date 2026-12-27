@@ -1,0 +1,982 @@
+"""NSIS 安装器 / 卸载器单页界面的本机验收：版式审计 + 全流程驾驭。
+
+不碰真实鼠标、不抢前台：点击一律 PostMessage，截图按窗口矩形读屏，
+窗口被别的窗口盖住时改走 PrintWindow（这类图只作参考，不作版式判据）。
+
+流程：欢迎页 → 点主按钮 → 安装中（可注入 Esc / WM_CLOSE / 点叉号）→ 完成 / 失败页。
+每个状态转储可见控件的矩形，核对图标 / 标题 / 小字 / 提示行 / 按钮 / 第 5 行 / 第 6 行
+在各状态逐项相等；全程轮询有没有冒出任何对话框（本流程不应出现任何确认框）。
+
+用法：
+  python tools/local/nsis_audit.py --exe <样本.exe> --out <目录> [--prefix audit]
+      [--mode installer|uninstaller] [--decoy <诱饵.exe>] [--guard] [--check-data]
+      [--kill-fail] [--no-shots] [--close-at welcome|installing|done|failed] [--args "/NS"]
+
+退出码：0 全部通过；2 有失败项；1 流程没走通（找不到窗口 / 没到完成页）。
+
+✓ 期望值不得写死 DPI：版式常量从 src-tauri/nsis/installer-ui.nsh 的 !define 读取，
+  按主窗口的 DPI 换算成物理像素（与 installer-ui.nsh 的 PT_Px 同一算法：v * dpi // 96）。
+✓ 控件只按类名 / 控件 id / 尺寸 / 纵坐标定位
+  ✗ 不得按可见文案定位。
+"""
+import argparse
+import ctypes
+import os
+import re
+import struct
+import subprocess
+import sys
+import threading
+import time
+import zlib
+from ctypes import wintypes as wt
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+UI_NSH = REPO_ROOT / "src-tauri" / "nsis" / "installer-ui.nsh"
+
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+# ✓ 在任何窗口查询前声明 PerMonitorV2 感知：否则本进程按 system DPI 虚拟化 GetWindowRect，
+#   读到的矩形与真实物理屏幕错位 → BitBlt 拍到空白、render 判据假红（混合 DPI 桌面实测）。
+#   DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (HDCXT)-4；Win10 1703+，失败则退回不动。
+try:
+    user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+except Exception:
+    pass
+
+WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+
+WM_CLOSE, WM_COMMAND, WM_LBUTTONDOWN, WM_LBUTTONUP, BM_GETCHECK = 0x10, 0x111, 0x201, 0x202, 0xF0
+SRCCOPY, CAPTUREBLT, PW_RENDERFULLCONTENT = 0x00CC0020, 0x40000000, 2
+PROCESS_TERMINATE, QUERY_LIMITED, SYNCHRONIZE = 0x0001, 0x1000, 0x00100000
+WAIT_OBJECT_0 = 0
+DECOY_NAME = "PeriTrayProto.exe"
+
+
+def _proto(fn, restype, *argtypes):
+    fn.restype = restype
+    fn.argtypes = list(argtypes)
+    return fn
+
+
+GetWindowRect = _proto(user32.GetWindowRect, wt.BOOL, wt.HWND, ctypes.POINTER(wt.RECT))
+GetClassName = _proto(user32.GetClassNameW, ctypes.c_int, wt.HWND, wt.LPWSTR, ctypes.c_int)
+GetWindowText = _proto(user32.GetWindowTextW, ctypes.c_int, wt.HWND, wt.LPWSTR, ctypes.c_int)
+GetDlgCtrlID = _proto(user32.GetDlgCtrlID, ctypes.c_int, wt.HWND)
+IsWindowVisible = _proto(user32.IsWindowVisible, wt.BOOL, wt.HWND)
+IsWindowEnabled = _proto(user32.IsWindowEnabled, wt.BOOL, wt.HWND)
+GetWindowThreadProcessId = _proto(user32.GetWindowThreadProcessId, wt.DWORD, wt.HWND, ctypes.POINTER(wt.DWORD))
+PostMessage = _proto(user32.PostMessageW, wt.BOOL, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+SendMessage = _proto(user32.SendMessageW, wt.LPARAM, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+EnumWindows = _proto(user32.EnumWindows, wt.BOOL, WNDENUMPROC, wt.LPARAM)
+EnumChildWindows = _proto(user32.EnumChildWindows, wt.BOOL, wt.HWND, WNDENUMPROC, wt.LPARAM)
+GetDpiForWindow = _proto(user32.GetDpiForWindow, wt.UINT, wt.HWND)
+WindowFromPoint = _proto(user32.WindowFromPoint, wt.HWND, wt.POINT)
+GetAncestor = _proto(user32.GetAncestor, wt.HWND, wt.HWND, wt.UINT)
+PrintWindow = _proto(user32.PrintWindow, wt.BOOL, wt.HWND, wt.HDC, wt.UINT)
+GetWindowDC = _proto(user32.GetWindowDC, wt.HDC, wt.HWND)
+ReleaseDC = _proto(user32.ReleaseDC, ctypes.c_int, wt.HWND, wt.HDC)
+CreateCompatibleDC = _proto(gdi32.CreateCompatibleDC, wt.HDC, wt.HDC)
+DeleteDC = _proto(gdi32.DeleteDC, wt.BOOL, wt.HDC)
+SelectObject = _proto(gdi32.SelectObject, wt.HGDIOBJ, wt.HDC, wt.HGDIOBJ)
+DeleteObject = _proto(gdi32.DeleteObject, wt.BOOL, wt.HGDIOBJ)
+BitBlt = _proto(gdi32.BitBlt, wt.BOOL, wt.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                wt.HDC, ctypes.c_int, ctypes.c_int, wt.DWORD)
+OpenProcess = _proto(kernel32.OpenProcess, wt.HANDLE, wt.DWORD, wt.BOOL, wt.DWORD)
+CloseHandle = _proto(kernel32.CloseHandle, wt.BOOL, wt.HANDLE)
+TerminateProcess = _proto(kernel32.TerminateProcess, wt.BOOL, wt.HANDLE, wt.UINT)
+WaitForSingleObject = _proto(kernel32.WaitForSingleObject, wt.DWORD, wt.HANDLE, wt.DWORD)
+GetExitCodeProcess = _proto(kernel32.GetExitCodeProcess, wt.BOOL, wt.HANDLE, ctypes.POINTER(wt.DWORD))
+QueryFullProcessImageName = _proto(kernel32.QueryFullProcessImageNameW, wt.BOOL, wt.HANDLE, wt.DWORD,
+                                   wt.LPWSTR, ctypes.POINTER(wt.DWORD))
+GetProcessTimes = _proto(kernel32.GetProcessTimes, wt.BOOL, wt.HANDLE,
+                         ctypes.POINTER(wt.FILETIME), ctypes.POINTER(wt.FILETIME),
+                         ctypes.POINTER(wt.FILETIME), ctypes.POINTER(wt.FILETIME))
+CreateToolhelp32Snapshot = _proto(kernel32.CreateToolhelp32Snapshot, wt.HANDLE, wt.DWORD, wt.DWORD)
+
+
+class BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [("biSize", wt.DWORD), ("biWidth", wt.LONG), ("biHeight", wt.LONG),
+                ("biPlanes", wt.WORD), ("biBitCount", wt.WORD), ("biCompression", wt.DWORD),
+                ("biSizeImage", wt.DWORD), ("biXPelsPerMeter", wt.LONG), ("biYPelsPerMeter", wt.LONG),
+                ("biClrUsed", wt.DWORD), ("biClrImportant", wt.DWORD)]
+
+
+class BITMAPINFO(ctypes.Structure):
+    _fields_ = [("bmiHeader", BITMAPINFOHEADER), ("bmiColors", wt.DWORD * 3)]
+
+
+class PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [("dwSize", wt.DWORD), ("cntUsage", wt.DWORD), ("th32ProcessID", wt.DWORD),
+                ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wt.DWORD),
+                ("cntThreads", wt.DWORD), ("th32ParentProcessID", wt.DWORD),
+                ("pcPriClassBase", ctypes.c_long), ("dwFlags", wt.DWORD), ("szExeFile", wt.WCHAR * 260)]
+
+
+# ── 进程 ─────────────────────────────────────────────────────────────────────
+def processes():
+    """全部进程的 (pid, 可执行文件名)。"""
+    snap = CreateToolhelp32Snapshot(0x2, 0)
+    try:
+        pe = PROCESSENTRY32W()
+        pe.dwSize = ctypes.sizeof(pe)
+        ok = kernel32.Process32FirstW(snap, ctypes.byref(pe))
+        while ok:
+            yield pe.th32ProcessID, pe.szExeFile
+            ok = kernel32.Process32NextW(snap, ctypes.byref(pe))
+    finally:
+        CloseHandle(snap)
+
+
+def pids_named(name):
+    return [pid for pid, exe in processes() if exe.lower() == name.lower()]
+
+
+def exe_path(pid):
+    h = OpenProcess(QUERY_LIMITED, False, pid)
+    if not h:
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        size = wt.DWORD(1024)
+        if QueryFullProcessImageName(h, 0, buf, ctypes.byref(size)):
+            return buf.value
+        return ""
+    finally:
+        CloseHandle(h)
+
+
+class Proc:
+    """握住进程句柄：进程退出后还能读退出码（只拿 pid 的进程对象退出后读不到）。"""
+
+    def __init__(self, pid):
+        self.pid = pid
+        self.h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE | QUERY_LIMITED, False, pid)
+
+    def valid(self):
+        return bool(self.h)
+
+    def exited(self):
+        return self.h and WaitForSingleObject(self.h, 0) == WAIT_OBJECT_0
+
+    def wait(self, timeout_ms):
+        return bool(self.h) and WaitForSingleObject(self.h, timeout_ms) == WAIT_OBJECT_0
+
+    def exit_code(self):
+        code = wt.DWORD()
+        if self.h and GetExitCodeProcess(self.h, ctypes.byref(code)):
+            return code.value
+        return None
+
+    def create_time(self):
+        if not self.h:
+            return 0
+        c, e, k, u = wt.FILETIME(), wt.FILETIME(), wt.FILETIME(), wt.FILETIME()
+        if GetProcessTimes(self.h, ctypes.byref(c), ctypes.byref(e), ctypes.byref(k), ctypes.byref(u)):
+            return (c.dwHighDateTime << 32) | c.dwLowDateTime
+        return 0
+
+    def kill(self):
+        if self.h and not self.exited():
+            TerminateProcess(self.h, 1)
+
+    def close(self):
+        if self.h:
+            CloseHandle(self.h)
+            self.h = None
+
+
+def kill_pid(pid):
+    p = Proc(pid)
+    p.kill()
+    p.close()
+
+
+# ── 窗口 ─────────────────────────────────────────────────────────────────────
+def class_name(h):
+    buf = ctypes.create_unicode_buffer(64)
+    GetClassName(h, buf, 64)
+    return buf.value
+
+
+def text(h):
+    buf = ctypes.create_unicode_buffer(512)
+    GetWindowText(h, buf, 512)
+    return buf.value
+
+
+def window_rect(h):
+    r = wt.RECT()
+    GetWindowRect(h, ctypes.byref(r))
+    return r
+
+
+def children(parent):
+    found = []
+
+    @WNDENUMPROC
+    def cb(h, _):
+        found.append(h)
+        return True
+
+    EnumChildWindows(parent, cb, 0)
+    return found
+
+
+def top_level(pid):
+    found = []
+
+    @WNDENUMPROC
+    def cb(h, _):
+        owner = wt.DWORD()
+        GetWindowThreadProcessId(h, ctypes.byref(owner))
+        if owner.value == pid:
+            found.append(h)
+        return True
+
+    EnumWindows(cb, 0)
+    return found
+
+
+def main_visible(pid):
+    """进程里面积最大的可见 #32770 = 主窗口。"""
+    best, best_area = None, 0
+    for h in top_level(pid):
+        if not IsWindowVisible(h) or class_name(h) != "#32770":
+            continue
+        r = window_rect(h)
+        area = (r.right - r.left) * (r.bottom - r.top)
+        if area > best_area:
+            best, best_area = h, area
+    return best
+
+
+def message_box_of(pid, main):
+    """进程里除主窗口外可见的 #32770（宽度不足主窗口量级的那个）= 冒出来的对话框。"""
+    for h in top_level(pid):
+        if h == main or not IsWindowVisible(h) or class_name(h) != "#32770":
+            continue
+        r = window_rect(h)
+        if (r.right - r.left) < 520:
+            return h
+    return None
+
+
+def point_ours(x, y, pid):
+    h = WindowFromPoint(wt.POINT(x, y))
+    if not h:
+        return False
+    owner = wt.DWORD()
+    GetWindowThreadProcessId(GetAncestor(h, 2), ctypes.byref(owner))
+    return owner.value == pid
+
+
+def click(h):
+    pos = (20 << 16) | 20
+    PostMessage(h, WM_LBUTTONDOWN, 1, pos)
+    PostMessage(h, WM_LBUTTONUP, 0, pos)
+
+
+def un_copies(exclude):
+    """卸载器的临时副本（%TEMP%\\~nsu*.tmp\\Un.exe），按路径过滤，避免误伤同名的无关进程。"""
+    found = []
+    for pid in pids_named("Un.exe"):
+        path = exe_path(pid)
+        if pid not in exclude and re.search(r"\\~nsu[^\\]*\.tmp\\Un\.exe$", path, re.I):
+            found.append(pid)
+    return found
+
+
+# ── 截图（GDI 读屏 / PrintWindow → BGRA 缓冲） ─────────────────────────────────
+class Shot:
+    def __init__(self, w, h, bgra):
+        self.w, self.h, self.bgra = w, h, bgra
+
+    def px(self, x, y):
+        i = (y * self.w + x) * 4
+        b = self.bgra
+        return b[i + 2], b[i + 1], b[i]
+
+    def save_png(self, path):
+        raw = bytearray()
+        rgb = bytearray(self.w * 3)
+        for y in range(self.h):
+            row = self.bgra[y * self.w * 4:(y + 1) * self.w * 4]
+            rgb[0::3], rgb[1::3], rgb[2::3] = row[2::4], row[1::4], row[0::4]
+            raw.append(0)
+            raw += rgb
+
+        def chunk(tag, data):
+            return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+        png = (b"\x89PNG\r\n\x1a\n"
+               + chunk(b"IHDR", struct.pack(">IIBBBBB", self.w, self.h, 8, 2, 0, 0, 0))
+               + chunk(b"IDAT", zlib.compress(bytes(raw), 6)) + chunk(b"IEND", b""))
+        Path(path).write_bytes(png)
+
+
+def _capture(w, h, draw):
+    """建一张 w×h 的 32 位 DIB，交给 draw(mdc) 画满，返回 BGRA 字节。
+    ✓ 尺寸非法或 DIB 建不出来时返回 None（PrintWindow 对某些窗口会失败），✗ 不得崩在这里。"""
+    if w <= 0 or h <= 0:
+        return None
+    screen = GetWindowDC(None)
+    mdc = CreateCompatibleDC(screen)
+    bmi = BITMAPINFO()
+    bmi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+    bmi.bmiHeader.biWidth, bmi.bmiHeader.biHeight, bmi.bmiHeader.biPlanes = w, -h, 1
+    bmi.bmiHeader.biBitCount = 32
+    bits = ctypes.c_void_p()
+    bmp = _proto(gdi32.CreateDIBSection, wt.HBITMAP, wt.HDC, ctypes.POINTER(BITMAPINFO), wt.UINT,
+                 ctypes.POINTER(ctypes.c_void_p), wt.HANDLE, wt.DWORD)(mdc, ctypes.byref(bmi), 0, ctypes.byref(bits), None, 0)
+    if not bmp or not bits.value:
+        DeleteDC(mdc)
+        ReleaseDC(None, screen)
+        return None
+    old = SelectObject(mdc, bmp)
+    draw(mdc)
+    buf = (ctypes.c_char * (w * h * 4)).from_address(bits.value)
+    data = bytes(buf)
+    SelectObject(mdc, old)
+    DeleteObject(bmp)
+    DeleteDC(mdc)
+    ReleaseDC(None, screen)
+    return data
+
+
+def shot_from_screen(r):
+    return _capture(r.right - r.left, r.bottom - r.top,
+                    lambda mdc: BitBlt(mdc, 0, 0, r.right - r.left, r.bottom - r.top,
+                                       GetWindowDC(None), r.left, r.top, SRCCOPY | CAPTUREBLT))
+
+
+def shot_print_window(h, r):
+    return _capture(r.right - r.left, r.bottom - r.top, lambda mdc: PrintWindow(h, mdc, PW_RENDERFULLCONTENT))
+
+
+# ── 版式 ─────────────────────────────────────────────────────────────────────
+def read_layout():
+    """installer-ui.nsh 顶部的数值 !define（版式常量的唯一实现点）。"""
+    # ✓ 允许行首缩进：PT_WIN_W 一类带 !ifndef 守卫的写在块内
+    defs = {k: int(v) for k, v in re.findall(r"^[ \t]*!define\s+(PT_[A-Z_0-9]+)\s+(\d+)\s*$", UI_NSH.read_text(encoding="utf-8"), re.M)}
+    need = ["PT_WIN_W", "PT_ICON", "PT_Y_ICON", "PT_Y_TITLE", "PT_H_TITLE", "PT_Y_SUB", "PT_H_SUB", "PT_Y_NOTE",
+            "PT_H_NOTE", "PT_W_BTN", "PT_H_BTN", "PT_Y_ROW5", "PT_H_ROW5", "PT_Y_ROW6", "PT_H_ROW6"]
+    missing = [n for n in need if n not in defs]
+    if missing:
+        sys.exit(f"installer-ui.nsh 里缺少版式常量：{missing}")
+    return defs
+
+
+class Layout:
+    def __init__(self, dpi):
+        self.dpi = dpi
+        self.c = read_layout()
+
+    @staticmethod
+    def dpi_from_window(px_w):
+        """主窗口物理宽 ÷ 逻辑宽 ⇒ 实际生效换算（无框窗口 rect 宽 = 客户区宽）。"""
+        return max(96, px_w * 96 // read_layout()["PT_WIN_W"])
+
+    def px(self, logical):
+        # ✓ 与 installer-ui.nsh 的 _PT_Px 同一口径：IntOp 先乘后除（向零截断），✗ 不是四舍五入
+        return logical * self.dpi // 96
+
+    def __getattr__(self, name):
+        # PT_W_BTN → self.px(318)：按 UI 文件的逻辑值换算成物理像素
+        return self.px(self.c[name])
+
+
+class Ctl:
+    __slots__ = ("h", "cls", "id", "vis", "en", "l", "t", "r", "b", "text")
+
+    @property
+    def w(self):
+        return self.r - self.l
+
+    @property
+    def ht(self):
+        return self.b - self.t
+
+
+def snap(root):
+    rr = window_rect(root)
+    out = []
+    for h in children(root):
+        r = window_rect(h)
+        c = Ctl()
+        c.h, c.cls, c.id, c.vis, c.en = h, class_name(h), GetDlgCtrlID(h), bool(IsWindowVisible(h)), bool(IsWindowEnabled(h))
+        c.l, c.t, c.r, c.b = r.left - rr.left, r.top - rr.top, r.right - rr.left, r.bottom - rr.top
+        c.text = text(h)
+        out.append(c)
+    return out
+
+
+def vis(s):
+    return [c for c in s if c.vis]
+
+
+def rect(c):
+    return f"({c.l},{c.t})-({c.r},{c.b}) {c.w}x{c.ht}" if c else "<none>"
+
+
+def is_pill(c, L):
+    return c.w == L.PT_W_BTN and c.ht == L.PT_H_BTN
+
+
+def state_of(s, seen):
+    """状态按流程历史判定：胶囊带百分比 = 安装中；详情列表可见 = 失败；见过安装中之后 = 完成；否则 = 欢迎页。
+
+    欢迎页的协议复选框与完成页的选项同为 Button 类，不能按类名区分。
+    """
+    v = vis(s)
+    if any(c.cls == "Static" and is_pill(c, L) and re.search(r"\d+%", c.text) for c in v):
+        seen["installing"] = True
+        return "installing"
+    if any(c.cls == "SysListView32" for c in v):
+        return "failed"
+    # 完成页还要求主按钮在场：安装页销毁到完成页建起之间有一段空档，只看历史会把它误判成完成
+    if seen.get("installing"):
+        return "done" if any(is_pill(c, L) for c in v) else "installing"
+    return "welcome"
+
+
+def key_rects(s):
+    v = vis(s)
+    uniq = lambda items: ";".join(sorted(set(items)))
+    icon = [c for c in v if c.cls == "Static" and c.text == "" and c.w == L.PT_ICON and c.ht == L.PT_ICON]
+    title = [c for c in v if c.cls == "Static" and c.w == L.PT_WIN_W and c.ht == L.PT_H_TITLE]
+    sub = [c for c in v if c.cls == "Static" and c.w == L.PT_WIN_W and c.ht == L.PT_H_SUB]
+    note = note_of(s)
+    btn = [c for c in v if is_pill(c, L)]
+    row5 = [c for c in v if c.t == L.PT_Y_ROW5]
+    row6 = [c for c in v if c.t == L.PT_Y_ROW6]
+    return {
+        "Icon": uniq(rect(c) for c in icon), "Title": uniq(rect(c) for c in title),
+        "Sub": uniq(rect(c) for c in sub), "Note": rect(note) if note else "",
+        "Btn": uniq(rect(c) for c in btn),
+        "Row5": uniq(f"{c.t}-{c.b}" for c in row5), "Row6": uniq(f"{c.t}-{c.b}" for c in row6),
+        "Row6R": uniq(rect(c) for c in row6),
+    }
+
+
+def note_of(s):
+    for c in vis(s):
+        if c.cls == "Static" and c.w == L.PT_WIN_W and c.ht == L.PT_H_NOTE and c.t == L.PT_Y_NOTE:
+            return c
+    return None
+
+
+def close_key(s):
+    for c in vis(s):
+        if c.id == 2 and c.cls == "Static":
+            return c
+    return None
+
+
+# ── 断言 ─────────────────────────────────────────────────────────────────────
+fails = []
+any_box = False
+shot_screen = False
+no_shots = False
+
+
+def fail(msg):
+    fails.append(msg)
+    print(f"FAIL  {msg}")
+
+
+def ok(msg):
+    print(f"ok    {msg}")
+
+
+def expect_exit(where, want, timeout_ms, proc):
+    if not proc.wait(timeout_ms):
+        fail(f"{where}: 进程没有退出")
+        return
+    code = proc.exit_code()
+    if code == want:
+        ok(f"{where}: 退出码 = {want}")
+    else:
+        fail(f"{where}: 退出码应为 {want}，实际 [{code}]")
+
+
+def save_shot(h, path, pid):
+    """按窗口矩形读屏；中心点被别的窗口盖住时改走 PrintWindow。返回 Shot（--no-shots 时为 None）。"""
+    global shot_screen
+    if no_shots:
+        return None
+    r = window_rect(h)
+    cx, cy = (r.left + r.right) // 2, (r.top + r.bottom) // 2
+    deadline = time.time() + 2.5
+    while not point_ours(cx, cy, pid) and time.time() < deadline:
+        time.sleep(0.1)
+    if point_ours(cx, cy, pid):
+        data = shot_from_screen(r)
+        shot = Shot(r.right - r.left, r.bottom - r.top, data) if data else None
+        shot_screen = bool(data)
+    else:
+        data = shot_print_window(h, r)
+        shot = Shot(r.right - r.left, r.bottom - r.top, data) if data else None
+        shot_screen = False
+        print(f"pw-shot: {os.path.basename(path)}（窗口被遮挡，不作判据）")
+    if shot is None:
+        print(f"skip-shot: {os.path.basename(path)}（截图通道失败，render 判据跳过）")
+        return None
+    shot.save_png(path)
+    return shot
+
+
+def ctl_shot(shot, c, step=2):
+    """控件矩形内的像素（隔 step 列取样）。"""
+    for y in range(max(0, c.t), min(shot.h, c.b)):
+        for x in range(0, min(shot.w, c.r), step):
+            yield shot.px(x, y)
+
+
+def check_render(where, s, shot):
+    """页头渲染判据（只对读屏截图）：标题矩形里近黑像素（标题色 #141414）占比须在 0.5%~40% 之间，
+    小字矩形里灰色像素（小字色 #767676）占比 >= 0.2% 且近黑 <= 5%。
+    控件矩形审计看不见这类问题：色值经 $ 变量传给 SetCtlColors 时整行变黑条，而矩形与文字都还对。
+    """
+    if shot is None or not shot_screen:
+        print(f"skip   render[{where}]: 未读屏")
+        return
+    title = next((c for c in vis(s) if c.cls == "Static" and c.w == L.PT_WIN_W and c.ht == L.PT_H_TITLE), None)
+    sub = next((c for c in vis(s) if c.cls == "Static" and c.w == L.PT_WIN_W and c.ht == L.PT_H_SUB), None)
+    if not title or not sub:
+        fail(f"render[{where}]: 缺标题 / 小字控件")
+        return
+    dark = lambda p: p[0] <= 30 and p[1] <= 30 and p[2] <= 30
+    grey = lambda p: abs(p[0] - p[1]) <= 12 and abs(p[1] - p[2]) <= 12 and 90 <= p[0] <= 150
+    tp = list(ctl_shot(shot, title))
+    sp = list(ctl_shot(shot, sub))
+    tn, tt = sum(map(dark, tp)), len(tp)
+    sn, sg, st = sum(map(dark, sp)), sum(map(grey, sp)), len(sp)
+    tr, sr, snr = tn / tt, sg / st, sn / st
+    if tr < 0.005:
+        fail(f"render[{where}]: 标题矩形没有深色像素，标题没画出来？（近黑占比 {tr:.2%}）")
+    elif tr > 0.40:
+        fail(f"render[{where}]: 标题矩形近黑占比 {tr:.1%}，是黑条不是文字")
+    else:
+        ok(f"render[{where}]: 标题近黑占比 {tr:.1%}")
+    if sr < 0.002:
+        fail(f"render[{where}]: 小字矩形没有灰色像素，小字没画出来？（灰占比 {sr:.2%}）")
+    elif snr > 0.05:
+        fail(f"render[{where}]: 小字矩形近黑占比 {snr:.1%}，是黑条不是文字")
+    else:
+        ok(f"render[{where}]: 小字灰占比 {sr:.1%}")
+
+
+def check_box(where, pid, root, out_dir, prefix):
+    global any_box
+    mb = message_box_of(pid, root)
+    if mb is None:
+        return
+    any_box = True
+    items = " | ".join(t for t in (text(h) for h in children(mb)) if t)
+    fail(f"{where}: 冒出了对话框 title=[{text(mb)}] items=[{items}]")
+    save_shot(mb, os.path.join(out_dir, f"{prefix}-box.png"), pid)
+    PostMessage(mb, WM_COMMAND, 1, 0)
+
+
+def wait_state(names, timeout_ms, root, proc, seen):
+    deadline = time.time() + timeout_ms / 1000
+    while time.time() < deadline:
+        if proc.exited():
+            return "exited"
+        st = state_of(snap(root), seen)
+        if st in names:
+            return st
+        time.sleep(0.1)
+    return "timeout"
+
+
+# ── 诱饵看门狗：诱饵一退出就再拉一个，复现「结束后又被拉起」的程序 ──────────────
+class Watchdog:
+    def __init__(self, decoy):
+        self.stop = threading.Event()
+        self.last = None
+        self.thread = threading.Thread(target=self._run, args=(decoy,), daemon=True)
+
+    def _run(self, decoy):
+        while not self.stop.is_set():
+            self.last = subprocess.Popen([decoy, "-n", "120", "127.0.0.1"], creationflags=0x08000000)
+            self.last.wait()
+
+    def start(self):
+        self.thread.start()
+
+    def halt(self):
+        self.stop.set()
+        for pid in pids_named(DECOY_NAME):
+            kill_pid(pid)
+        self.thread.join(5)
+        if self.thread.is_alive() and self.last is not None:
+            self.last.kill()
+# ── 主流程 ───────────────────────────────────────────────────────────────────
+def parse_args():
+    ap = argparse.ArgumentParser(description="NSIS 单页安装器 / 卸载器的本机验收")
+    ap.add_argument("--exe", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--prefix", default="audit")
+    ap.add_argument("--mode", choices=["installer", "uninstaller"], default="installer")
+    ap.add_argument("--decoy", default="")
+    ap.add_argument("--guard", action="store_true")
+    ap.add_argument("--check-data", action="store_true", help="卸载器：先勾上「删除应用程序数据」再走流程")
+    ap.add_argument("--data-marker", default="", help="卸载器结束后读这个文件，内容须为 1（勾选）/ 0（未勾选）")
+    ap.add_argument("--kill-fail", action="store_true", help="配合 --decoy：看门狗反复拉起诱饵，复现「结束运行中的程序」失败")
+    ap.add_argument("--no-shots", action="store_true")
+    ap.add_argument("--close-at", choices=["welcome", "installing", "done", "failed"], default="")
+    ap.add_argument("--args", default="", help="样本的额外启动参数，如 /NS")
+    return ap.parse_args()
+
+
+def newest_un_copy(exclude):
+    """卸载器临时副本里最新的那个（启动器可能被拉起过多次）。"""
+    best, best_t = None, 0
+    for pid in un_copies(exclude):
+        pr = Proc(pid)
+        t = pr.create_time()
+        pr.close()
+        if t > best_t:
+            best, best_t = pid, t
+    return best
+
+
+def run(args):
+    """走完整流程，返回 (退出码, 流程是否走通)。失败项累在 fails 里。"""
+    global L
+    pre_un = un_copies([])
+    decoy = watch = proc = None
+    try:
+        if args.kill_fail:
+            watch = Watchdog(args.decoy)
+            watch.start()
+            deadline = time.time() + 10
+            while not pids_named(DECOY_NAME) and time.time() < deadline:
+                time.sleep(0.1)
+            decoy_pids = pids_named(DECOY_NAME)
+            print(f"watchdog decoy={decoy_pids}")
+        elif args.decoy:
+            decoy = subprocess.Popen([args.decoy, "-n", "120", "127.0.0.1"], creationflags=0x08000000)
+            time.sleep(0.4)
+            print(f"decoy started pid={decoy.pid}")
+
+        launch_args = [args.exe] + (args.args.split() if args.args else [])
+        popen = subprocess.Popen(launch_args)
+        pid = popen.pid
+        proc = Proc(pid)
+        root = None
+
+        # 卸载器会把自己复制到临时目录再从副本运行：主窗口属于副本进程
+        deadline = time.time() + 25
+        while root is None and time.time() < deadline:
+            time.sleep(0.1)
+            if args.mode == "uninstaller":
+                newest = newest_un_copy(pre_un)
+                if newest:
+                    proc.close()
+                    proc = Proc(newest)
+                    pid = newest
+            root = main_visible(pid)
+        if root is None:
+            alive = not proc.exited()
+            print(f"no window（进程存活={alive}{' code=' + str(proc.exit_code()) if not alive else ''}）")
+            return 1, False
+
+        # ✓ 换算基准从主窗口物理宽度反推，✗ 不得用 GetDpiForWindow：
+        #   依据：UI 尺寸由内核模板 DLU × 系统字体单位决定；混合 DPI 桌面（system 96 + 屏 120）
+        #   下 GetDpiForWindow 给出屏幕值，而布局按系统值，期望全体错位。
+        rr = window_rect(root)
+        base_w = Layout.dpi_from_window(rr.right - rr.left)
+        L = Layout(base_w)
+        print(f"dpi    {L.dpi}（窗口宽 {rr.right - rr.left} 反推 → 逻辑 → 物理）")
+        time.sleep(1.2)
+        seen = {}
+        states = {}
+        s = snap(root)
+        st = state_of(s, seen)
+        states[st] = s
+        print(f"state  {st}")
+        shot = save_shot(root, os.path.join(args.out, f"{args.prefix}-{st}.png"), pid)
+        check_render(st, s, shot)
+        check_box("welcome", pid, root, args.out, args.prefix)
+
+        if args.close_at == "welcome":
+            click(close_key(s).h)
+            # 欢迎页点叉号 = 用户中止：退出码 1
+            expect_exit("close@welcome", 1, 5000, proc)
+            return (2 if fails else 0), True
+
+        if args.check_data:
+            cb = next((c for c in vis(s) if c.cls == "Button" and c.t == L.PT_Y_ROW6), None)
+            if cb is None:
+                fail("welcome: 没找到「删除应用程序数据」复选框")
+            else:
+                click(cb.h)
+                time.sleep(0.2)
+
+        if decoy is not None:
+            # 点击前诱饵必须活着：「结束后继续」才有被测对象（诱饵自己先退出会让后面的检查空过）
+            if decoy.poll() is not None:
+                fail(f"decoy: 点击前诱饵已退出 code={decoy.returncode}")
+            else:
+                ok(f"decoy: 点击前诱饵在运行 pid={decoy.pid}")
+
+        # 主按钮：最上层的胶囊尺寸 Static（文字层），不按文案定位
+        btn = next((c for c in vis(s) if c.cls == "Static" and is_pill(c, L)), None)
+        if btn is None:
+            fail("welcome: 没找到主按钮")
+            return 1, False
+
+        if args.kill_fail:
+            # 强杀失败：诱饵被结束后由看门狗立刻拉起 ⇒ 复查仍在运行。期望：停在欢迎页、提示行出红字、不弹窗
+            click(btn.h)
+            time.sleep(1.5)
+            s1 = snap(root)
+            st1 = state_of(s1, seen)
+            if st1 != "welcome":
+                fail(f"killfail: 首次点击后离开了欢迎页（state={st1}）")
+            else:
+                ok("killfail: 首次点击后停在欢迎页")
+            check_box("killfail", pid, root, args.out, args.prefix)
+            n = note_of(s1)
+            if n is None:
+                fail("killfail: 提示行缺失")
+            elif n.text == "":
+                fail("killfail: 提示行没有给出文字")
+            else:
+                ok(f"killfail: 提示行文字 = 「{n.text}」")
+            shot1 = save_shot(root, os.path.join(args.out, f"{args.prefix}-killfail.png"), pid)
+            check_render("killfail", s1, shot1)
+            if n is not None and shot1 is not None and shot_screen:
+                # 红字判据：提示行矩形内必须有接近 PT_ColorError（#C42B1C）的像素
+                red = sum(1 for p in ctl_shot(shot1, n, 1) if p[0] >= 150 and p[1] <= 110 and p[2] <= 110)
+                if red > 0:
+                    ok(f"killfail: 提示行为红字（红色像素 {red} 个）")
+                else:
+                    fail("killfail: 提示行里没有红色像素")
+            elif shot1 is not None:
+                print("skip   killfail: 窗口被遮挡，截图不是读屏，红字像素未检")
+            # 存活的必须是新 pid：旧进程确已被结束、看门狗又拉起一个，才是「结束后复查仍在运行」
+            alive = pids_named(DECOY_NAME)
+            fresh = [p for p in alive if p not in decoy_pids]
+            if not alive:
+                fail("killfail: 诱饵没有起来")
+            elif not fresh:
+                fail(f"killfail: 诱饵还是原来的进程（pid={alive}），没有被结束")
+            else:
+                ok(f"killfail: 旧诱饵已被结束，看门狗拉起了新进程（{decoy_pids} → {fresh}）")
+            states["killfail"] = s1
+            # 用户手动关掉程序后再点一次：期望提示行清空、流程照常走完
+            watch.halt()
+            alive = pids_named(DECOY_NAME)
+            if alive:
+                fail(f"killfail: 收不掉诱饵（pid={alive}）")
+            btn = next((c for c in vis(snap(root)) if c.cls == "Static" and is_pill(c, L)), None)
+
+        click(btn.h)
+        t0 = time.time()
+        st = wait_state(["installing", "done", "failed"], 4000, root, proc, seen)
+        print(f"state  {st} (+{int((time.time() - t0) * 1000)}ms)")
+        if st != "installing":
+            fail(f"点击主按钮后没有经过安装中状态（state={st}）")
+        else:
+            # 先注入再截图：截图要等窗口不被别的窗口盖住（最长 2.5s），而模拟安装 1.4s 左右就跑完，
+            # 注入晚于完成页就成了在完成页上按取消，会把「安装中撤回关闭」误判成进程退出
+            s = snap(root)
+            states["installing"] = s
+            x = close_key(s)
+            if x is None:
+                fail("installing: 没有关闭键")
+            elif x.en:
+                fail("installing: 关闭键仍可点")
+            else:
+                ok("installing: 关闭键已置灰")
+            if args.guard:
+                # Esc 与 Alt+F4 / 任务栏关闭：对话框管理器把 Esc 翻成 WM_COMMAND(IDCANCEL)，这里直接投递同一条消息
+                PostMessage(root, WM_COMMAND, 2, 0)
+                time.sleep(0.15)
+                PostMessage(root, WM_CLOSE, 0, 0)
+                time.sleep(0.15)
+                if x is not None:
+                    click(x.h)
+                time.sleep(0.2)
+                check_box("guard", pid, root, args.out, args.prefix)
+                if proc.exited():
+                    fail(f"guard: 注入关闭请求后进程退出了 code={proc.exit_code()}")
+                elif state_of(snap(root), seen) == "installing":
+                    ok("guard: IDCANCEL + WM_CLOSE + 点叉号 之后仍在安装")
+                else:
+                    fail(f"guard: 注入后状态异常 state={state_of(snap(root), seen)}")
+            check_box("installing", pid, root, args.out, args.prefix)
+            shot = save_shot(root, os.path.join(args.out, f"{args.prefix}-installing.png"), pid)
+            check_render("installing", s, shot)
+
+        if args.close_at == "installing":
+            x = close_key(snap(root))
+            if x is not None:
+                click(x.h)
+            time.sleep(0.8)
+            if proc.exited():
+                fail(f"close@installing: 点叉号让进程退出了 code={proc.exit_code()}")
+            else:
+                ok("close@installing: 点叉号后进程仍在运行")
+
+        st = wait_state(["done", "failed"], 15000, root, proc, seen)
+        print(f"state  {st} (+{int((time.time() - t0) * 1000)}ms)")
+        if st not in ("done", "failed"):
+            fail(f"没有到达完成 / 失败页（state={st}）")
+            return 1, False
+        states[st] = snap(root)
+        shot = save_shot(root, os.path.join(args.out, f"{args.prefix}-{st}.png"), pid)
+        check_render(st, states[st], shot)
+        check_box(st, pid, root, args.out, args.prefix)
+        x = close_key(states[st])
+        if x is None:
+            fail(f"{st}: 没有关闭键")
+        elif not x.en:
+            fail(f"{st}: 关闭键仍是置灰的")
+        else:
+            ok(f"{st}: 关闭键已恢复可点")
+        if args.decoy and not args.kill_fail:
+            time.sleep(0.3)
+            left = pids_named(DECOY_NAME)
+            if left:
+                fail(f"decoy: 运行中的程序没有被结束（pid={left}）")
+            else:
+                ok("decoy: 运行中的程序已被静默结束")
+
+        # ── 版式审计：各状态承重控件矩形逐项相等 ──
+        print("--- 控件矩形（物理像素，相对主窗口左上角）")
+        keys = {name: key_rects(snap_) for name, snap_ in states.items()}
+        for name in states:
+            print(f"[{name}]")
+            for prop, val in keys[name].items():
+                print(f"  {prop:<5} {val}")
+        names = list(states)
+        for prop in ("Icon", "Title", "Sub", "Note", "Btn"):
+            vals = sorted({keys[n][prop] for n in names})
+            detail = "  ".join(f"{n}={keys[n][prop]}" for n in names)
+            if len(vals) != 1 or vals[0] == "":
+                fail(f"版式：{prop} 在各状态不一致 / 缺失 → {detail}")
+            else:
+                ok(f"版式：{prop} 各状态一致 {vals[0]}")
+        for prop in ("Row5", "Row6"):
+            for name in names:
+                vals = [v for v in keys[name][prop].split(";") if v]
+                if not vals:
+                    continue
+                if len(vals) != 1:
+                    fail(f"版式：{prop} 行内上下不齐 [{name}] → {' ; '.join(vals)}")
+                else:
+                    ok(f"版式：{prop} 行内上下对齐 [{name}] {vals[0]}")
+            vals = sorted({keys[n][prop] for n in names if keys[n][prop]})
+            if len(vals) > 1:
+                fail(f"版式：{prop} 在各状态纵坐标不一致 → " + "  ".join(f"{n}={keys[n][prop]}" for n in names))
+            elif len(vals) == 1:
+                ok(f"版式：{prop} 各状态同一纵坐标 {vals[0]}")
+        # 提示行：除强杀失败之外的各状态必须空白（版本行已去掉，这一行只承载原地提示）
+        dirty = [f"{n}=「{note_of(states[n]).text}」" for n in names if n != "killfail" and note_of(states[n]) is not None
+                 and note_of(states[n]).text != ""]
+        if dirty:
+            fail("提示行：应为空白的状态带了文字 → " + "  ".join(dirty))
+        else:
+            ok("提示行：各状态空白")
+        # 失败页：内核状态行必须保持隐藏（出错原因已由第 5 行红字给出，再显示等于重复日志末行）
+        if "failed" in states:
+            band = [c for c in vis(states["failed"]) if L.PT_Y_ROW5 + L.PT_H_ROW5 <= c.t < L.PT_Y_ROW6]
+            if band:
+                fail("失败页：内核状态行仍可见 → " + " ; ".join(f"{c.cls} {rect(c)} [{c.text}]" for c in band))
+            else:
+                ok("失败页：内核状态行已隐藏")
+            lv = next((c for c in vis(states["failed"]) if c.cls == "SysListView32"), None)
+            # ✓ 列表洞上沿钉值 522 = installer-ui.nsh 失败页 MoveWindow 的同名逻辑常量
+            #   （`${PT_Px} 522`）；洞区上沿 PT_Y_HOLE=496 在其上方，列表从 522 起填满洞。
+            if lv is None:
+                fail("失败页：详情日志不见了")
+            elif lv.t == L.px(522):
+                ok(f"失败页：详情日志位置不变 {rect(lv)}")
+            else:
+                fail(f"失败页：详情日志位置变了 {rect(lv)}（期望顶边 = {L.px(522)}）")
+        if args.mode == "installer" and "installing" in states:
+            a = ";".join(rect(c) for c in vis(states["welcome"]) if c.t == L.PT_Y_ROW6)
+            b = ";".join(rect(c) for c in vis(states["installing"]) if c.t == L.PT_Y_ROW6)
+            if a == b:
+                ok("版式：安装位置行从欢迎页到安装页矩形不变（无横移）")
+            else:
+                fail(f"版式：安装位置行横移了 [{a}] → [{b}]")
+            chg = [c for c in vis(states["installing"]) if c.t == L.PT_Y_ROW6 and c.text != ""][-1:]
+            if chg and chg[0].en:
+                fail("installing: 「更改」链接仍可点")
+            elif chg:
+                ok("installing: 「更改」链接已置灰")
+        if args.mode == "installer" and "done" in states:
+            boxes = [c for c in vis(states["done"]) if c.cls == "Button" and c.t == L.PT_Y_ROW6]
+            print(f"done: 第 6 行选项数={len(boxes)}")
+            if not boxes:
+                fail("done: 没有完成页选项")
+            else:
+                # BM_GETCHECK：第一个（左边的）是「创建桌面快捷方式」；带 /NS（不建快捷方式）启动时默认不勾
+                want = 0 if "/NS" in (args.args or "").upper().split() else 1
+                chk = SendMessage(boxes[0].h, BM_GETCHECK, 0, 0)
+                if chk == want:
+                    ok(f"done: 「创建桌面快捷方式」勾选态 = {want}")
+                else:
+                    fail(f"done: 「创建桌面快捷方式」勾选态应为 {want}（BM_GETCHECK={chk}）")
+        if args.data_marker:
+            time.sleep(0.3)
+            want = "1" if args.check_data else "0"
+            got = Path(args.data_marker).read_text(encoding="utf-8") if Path(args.data_marker).exists() else "<缺失>"
+            if got == want:
+                ok(f"卸载：删除应用程序数据 取值 = {want}")
+            else:
+                fail(f"卸载：删除应用程序数据 取值应为 {want}，实际 [{got}]")
+
+        if st == "done" and args.close_at == "done":
+            click(x.h)
+            expect_exit("close@done", 1, 6000, proc)
+        elif st == "done":
+            click(next(c for c in vis(states["done"]) if c.cls == "Static" and is_pill(c, L)).h)
+            # 点完成 = 正常结束：退出码 0
+            expect_exit("finish", 0, 6000, proc)
+        elif args.close_at != "failed":
+            click(x.h)
+            # 失败页点叉号：安装 / 卸载段已中止，内核走 onInstFailed 后以 2 结束
+            expect_exit("close@failed", 2, 6000, proc)
+        return (2 if fails else 0), True
+    finally:
+        if watch is not None:
+            watch.halt()
+        if decoy is not None and decoy.poll() is None:
+            decoy.kill()
+        if proc is not None:
+            proc.kill()
+            proc.close()
+        for p in un_copies(pre_un):
+            kill_pid(p)
+
+
+def main():
+    args = parse_args()
+    global no_shots
+    no_shots = args.no_shots
+    if args.kill_fail and not args.decoy:
+        print("FAIL  --kill-fail 需要 --decoy")
+        return 2
+    os.makedirs(args.out, exist_ok=True)
+    t_start = time.time()
+    code, completed = run(args)
+    if any_box:
+        fail("流程中出现过对话框")
+    else:
+        ok("全程没有出现任何对话框")
+    print(f"=== {args.prefix}：{len(fails)} 条失败（{time.time() - t_start:.1f}s）")
+    return (2 if fails else 0) if completed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

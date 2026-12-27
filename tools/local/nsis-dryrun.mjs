@@ -1,0 +1,651 @@
+// nsis-dryrun.mjs — NSIS 安装器 / 卸载器干跑样本构建 + 验收矩阵驱动（本机验收工具，不进 CI）
+// 职责：把 tauri build 的渲染产物按「身份隔离 + 段模拟」变换成 PeriTrayProto 干跑样本（8 变体），
+//       驱动 nsis_audit.py 跑完安装器 / 卸载器矩阵并汇总，结束时清干净全部现场痕迹。
+// 用法：node tools/local/nsis-dryrun.mjs [--audit] [--only <前缀子串>]
+// 依赖：先跑 `npm run tauri build -- --bundles nsis`（渲染脚本在 src-tauri/target/release/nsis/x64/）；
+//       makensis（%LOCALAPPDATA%\tauri\NSIS）；python + 同目录 nsis_audit.py。
+// ✗ 开发机上不得运行真实 PeriTray 安装器：本工具产出并只运行 PeriTrayProto 隔离样本。
+//   依据：样本 MANUFACTURER / PRODUCTNAME / BUNDLEID 全部隔离，安装段被替换为模拟解压，
+//   触不到真实产品的文件、注册表与桌面。
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+
+const repoRoot = path.resolve(import.meta.dirname, "..", "..");
+const genDir = path.join(repoRoot, "src-tauri", "target", "release", "nsis", "x64");
+const genScript = path.join(genDir, "installer.nsi");
+const nsisSrcDir = path.join(repoRoot, "src-tauri", "nsis");
+const uiFile = path.join(nsisSrcDir, "installer-ui.nsh");
+const hooksFile = path.join(nsisSrcDir, "installer-hooks.nsh");
+const outDir = path.join(repoRoot, "tools", "local", "_out", "nsis-dryrun");
+const shotsDir = path.join(outDir, "shots");
+const logsDir = path.join(outDir, "logs");
+const decoyDir = path.join(outDir, "decoy");
+const unDir = path.join(outDir, "un");
+const auditPy = path.join(repoRoot, "tools", "local", "nsis_audit.py");
+// ✓ $TEMP 必须取 Windows 侧环境变量：NSIS 的 $TEMP = %TEMP%，与 Git Bash 的 /tmp 不是同一个目录
+const tempDir = process.env.TEMP;
+const dryDirs = ["PeriTrayProtoDryRun", "PeriTrayProtoDryRunFail"];
+const markers = ["pt-dry-desktop.txt", "pt-dry-run.txt", "pt-un-data.txt"];
+const decoyName = "PeriTrayProto.exe";
+
+const argv = process.argv.slice(2);
+const optAudit = argv.includes("--audit");
+const optReal = argv.includes("--real");
+const only = argv.includes("--only") ? argv[argv.indexOf("--only") + 1] : "";
+
+// ── 变换引擎 ────────────────────────────────────────────────────────────────
+// ✓ 两遍式：先全部断言命中数，再一次性应用；任一锚点不恰好命中期望次数 ⇒ ✗ 不写盘
+class Jobs {
+  constructor(text) {
+    this.text = text;
+    this.jobs = [];
+  }
+
+  sub(name, re, repl, expect = 1) {
+    if (!(re instanceof RegExp)) throw new Error(`锚点「${name}」必须是正则`);
+    this.jobs.push({ name, re, repl, expect });
+  }
+
+  apply() {
+    let t = this.text;
+    const bad = [];
+    for (const j of this.jobs) {
+      const flags = j.re.flags.includes("g") ? j.re.flags : j.re.flags + "g";
+      const n = (t.match(new RegExp(j.re.source, flags)) || []).length;
+      if (n !== j.expect) bad.push(`锚点「${j.name}」命中 ${n} 次（期望 ${j.expect}）`);
+    }
+    if (bad.length) throw new Error("变换断言失败：\n  " + bad.join("\n  "));
+    for (const j of this.jobs) {
+      // 替换文本含 NSIS 的 $ 序列，一律走函数式替换（字符串替换会解释 $& $' 等）
+      t = t.replace(j.re, () => (typeof j.repl === "function" ? j.repl() : j.repl));
+    }
+    return t;
+  }
+}
+
+function readNoBom(p) {
+  return fs.readFileSync(p, "utf8").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+}
+
+// ── 干跑变换片段 ────────────────────────────────────────────────────────────
+const dryDefines = [
+  "; 干跑专用：显示名钉回真实产品名（PRODUCTNAME 已隔离），完成页两个动作换成写标记文件",
+  '!define PT_DisplayName "PeriTray"',
+  '!define PT_FN_CREATE_DESKTOP_SHORTCUT "PT_Dry_MarkDesktop"',
+  '!define PT_FN_RUN_APP "PT_Dry_MarkRun"',
+].join("\n");
+
+const dryFuncs = [
+  "; 干跑专用标记函数：文件出现即证明完成页回调真的调用了对应动作，又✗ 不碰真实桌面、不拉起应用",
+  "Function PT_Dry_MarkDesktop",
+  '  FileOpen $9 "$TEMP\\pt-dry-desktop.txt" w',
+  '  FileWrite $9 "1"',
+  "  FileClose $9",
+  "FunctionEnd",
+  "",
+  "Function PT_Dry_MarkRun",
+  '  FileOpen $9 "$TEMP\\pt-dry-run.txt" w',
+  '  FileWrite $9 "1"',
+  "  FileClose $9",
+  "FunctionEnd",
+].join("\n");
+
+const dryDirBlock = [
+  "  !ifndef PT_DRY_DIR",
+  '    !define PT_DRY_DIR "$TEMP\\PeriTrayProtoDryRun"',
+  "  !endif",
+].join("\n");
+
+const drySleepBlock = [
+  "  !ifndef PT_DRY_SLEEP",
+  "    !define PT_DRY_SLEEP 120",
+  "  !endif",
+].join("\n");
+
+// 模拟步进：n 段 × Sleep，让「安装中」状态有可测窗口期，进度值单调上行
+function simSteps(prefix, from, n) {
+  const lines = [];
+  for (let i = 0; i < n; i++) {
+    lines.push(`  \${${prefix}SetProgress} ${from + i * 10}`, "  Sleep ${PT_DRY_SLEEP}");
+  }
+  return lines;
+}
+
+// 保留真实宏与钩子（PREINSTALL 的旧版移除 / ENSURE_NOT_RUNNING / 阶段文字 / 收尾 100），
+// 只把文件操作换成 Sleep 步进：矩阵测的是界面与流程链，不是 NSIS 自身的解包。
+const simInstallSection = [
+  "Section Install",
+  "  ; 干跑专用：模拟解压替代真实文件操作",
+  drySleepBlock,
+  dryDirBlock,
+  '  CreateDirectory "${PT_DRY_DIR}"',
+  '  SetOutPath "${PT_DRY_DIR}"',
+  "  ${PT_SetProgress} 3",
+  "  !insertmacro NSIS_HOOK_PREINSTALL",
+  '  !insertmacro PT_ENSURE_NOT_RUNNING ""',
+  "  ${PT_SetStage} PT_StgCopy",
+  "  ${PT_SetProgress} 8",
+  ...simSteps("PT_", 15, 8),
+  "  !ifdef PT_DRY_FAIL",
+  '  Abort "无法写入文件: PeriTrayProto.exe"',
+  "  !endif",
+  "  !insertmacro NSIS_HOOK_POSTINSTALL",
+  "  !ifdef PT_DRY_UN",
+  '  WriteUninstaller "${PT_DRY_DIR}\\uninstall.exe"',
+  "  !else",
+  '  RMDir /r "${PT_DRY_DIR}"',
+  "  !endif",
+  "  ${If} $PassiveMode = 1",
+  "    SetAutoClose true",
+  "  ${EndIf}",
+  "SectionEnd",
+].join("\n");
+
+const simUninstallSection = [
+  "Section Uninstall",
+  "  ; 干跑专用：模拟移除替代真实删除；「删除应用程序数据」勾选值落标记供审计核对",
+  drySleepBlock,
+  dryDirBlock,
+  '  !insertmacro PT_ENSURE_NOT_RUNNING "un."',
+  '  FileOpen $9 "$TEMP\\pt-un-data.txt" w',
+  '  FileWrite $9 "$DeleteAppDataCheckboxState"',
+  "  FileClose $9",
+  "  ${PT_SetStage} PT_StgRemoveFiles",
+  "  ${UN_SetProgress} 5",
+  ...simSteps("UN_", 15, 5),
+  "  ${PT_SetStage} PT_StgRemoveShortcuts",
+  "  ${UN_SetProgress} 60",
+  ...simSteps("UN_", 70, 3),
+  "  !ifdef PT_DRY_UN_FAIL",
+  '  Abort "无法移除文件: PeriTrayProto.exe"',
+  "  !endif",
+  "  !insertmacro NSIS_HOOK_POSTUNINSTALL",
+  "  ${If} $PassiveMode = 1",
+  "  ${OrIf} $UpdateMode = 1",
+  "    SetAutoClose true",
+  "  ${EndIf}",
+  "SectionEnd",
+].join("\n");
+
+// ── 安全闸 ──────────────────────────────────────────────────────────────────
+// ✓ 编译前逐份断言：隔离身份必须全部到位，真实产品标识必须为零
+//   依据：一旦漏改 PRODUCTNAME / BUNDLEID，样本会写进真实产品的注册表与安装目录。
+function safetyGate(text, label) {
+  const need = [
+    '!define MANUFACTURER "ptproto"',
+    '!define PRODUCTNAME "PeriTrayProto"',
+    '!define MAINBINARYNAME "PeriTrayProto"',
+    '!define BUNDLEID "com.ptproto.tray"',
+  ];
+  const ban = [
+    '!define PRODUCTNAME "PeriTray"',
+    '!define MAINBINARYNAME "PeriTray"',
+    '!define MANUFACTURER "oneday5799"',
+    "com.peri.tray",
+  ];
+  for (const n of need) {
+    if (!text.includes(n)) throw new Error(`安全闸：${label} 缺少 ${n}`);
+  }
+  for (const b of ban) {
+    if (text.includes(b)) throw new Error(`安全闸：${label} 仍含真实产品标识 ${b}`);
+  }
+}
+
+// 钩子行替换要引用原文（define 在前、标记函数在后），故不走 Jobs 的函数式替换
+// simulate=false 时保留真实 Section Install / Uninstall（仅用于 --real 隔离样本），只换身份 + 清 WebView2
+function transformBase({ simulate = true, outfile = "PeriTrayProto-dryrun" } = {}) {
+  let t = readNoBom(genScript);
+  const hooksRe = /^!include "[^"\n]*installer-hooks\.nsh"$/m;
+  const jobs = new Jobs(t);
+  jobs.sub("身份-MANUFACTURER", /^!define MANUFACTURER "[^"]*"$/m, '!define MANUFACTURER "ptproto"');
+  jobs.sub("身份-PRODUCTNAME", /^!define PRODUCTNAME "[^"]*"$/m, '!define PRODUCTNAME "PeriTrayProto"');
+  jobs.sub("身份-MAINBINARYNAME", /^!define MAINBINARYNAME "[^"]*"$/m, '!define MAINBINARYNAME "PeriTrayProto"');
+  jobs.sub("身份-BUNDLEID", /^!define BUNDLEID "[^"]*"$/m, '!define BUNDLEID "com.ptproto.tray"');
+  jobs.sub("产物-OUTFILE", /^!define OUTFILE "[^"]*"$/m, `!define OUTFILE "${outDir}\\${outfile}.exe"`);
+  jobs.sub("产物-主二进制源", /^!define MAINBINARYSRCPATH "[^"]*"$/m, `!define MAINBINARYSRCPATH "${decoyDir}\\${decoyName}"`);
+  jobs.sub("路径-utils", /^!include "utils\.nsh"$/m, `!include "${genDir}\\utils.nsh"`);
+  jobs.sub("路径-FileAssociation", /^!include "FileAssociation\.nsh"$/m, `!include "${genDir}\\FileAssociation.nsh"`);
+  jobs.sub("段-WebView2清空", /Section WebView2[\s\S]*?\nSectionEnd/, "Section WebView2\nSectionEnd");
+  if (simulate) {
+    jobs.sub("段-安装模拟", /^Section Install[\s\S]*?\nSectionEnd/m, simInstallSection);
+    jobs.sub("段-卸载模拟", /^Section Uninstall[\s\S]*?\nSectionEnd/m, simUninstallSection);
+  }
+  t = jobs.apply();
+  const m = t.match(hooksRe);
+  if (!m || t.split(m[0]).length !== 2) {
+    throw new Error(`变换断言失败：锚点「界面-钩子接入点」命中 ${m ? 1 : 0} 次（期望 1）`);
+  }
+  t = t.replace(m[0], dryDefines + "\n" + m[0] + "\n" + dryFuncs);
+  return t;
+}
+
+// 英文版：删中文语言表（内核按系统 UI 语言选表，安装器没有 /LANG 开关）、
+// 钩子入口换指只含英文 LangString 的 installer-ui-en.nsh，段内 Abort 文案换英文。
+// ✓ PT_UNGETLANGUAGE 不引用 ${LANG_SIMPCHINESE}：删表后语言判定链仍可编译
+function deriveEn(zhText) {
+  const j = new Jobs(zhText);
+  j.sub("语言-删MUI表", /^!insertmacro MUI_LANGUAGE "SimpChinese"[^\n]*\n/m, "");
+  j.sub("语言-删应用串", /^[ \t]*!include "[^"\n]*SimpChinese\.nsh"[^\n]*\n/m, "");
+  j.sub("语言-钩子改道", /^!include "[^"\n]*installer-hooks\.nsh"$/m, `!include "${outDir}\\hooks-en.nsh"`);
+  j.sub("文案-Abort写入", /Abort "无法写入文件: PeriTrayProto\.exe"/,
+    'Abort "Error opening file for writing: PeriTrayProto.exe"');
+  j.sub("文案-Abort删除", /Abort "无法移除文件: PeriTrayProto\.exe"/,
+    'Abort "Error deleting file for deletion: PeriTrayProto.exe"');
+  return j.apply();
+}
+
+function writeEnSupportFiles() {
+  const uiLines = readNoBom(uiFile).split("\n");
+  const kept = uiLines.filter((l) => !/LangString.*LANG_SIMPCHINESE/.test(l));
+  const removed = uiLines.length - kept.length;
+  if (removed < 1) throw new Error("英文派生失败：installer-ui.nsh 里没匹配到中文 LangString 行");
+  // 位图改纯 GDI 现画后 installer-ui.nsh 不再引 ${__FILEDIR__}\res\，en 版只需删中文 LangString 行
+  fs.writeFileSync(path.join(outDir, "installer-ui-en.nsh"), "\uFEFF" + kept.join("\n"), "utf8");
+
+  const hooks = readNoBom(hooksFile);
+  const hj = new Jobs(hooks);
+  hj.sub("钩子-界面改道", /^!include "\$\{__FILEDIR__\}\\installer-ui\.nsh"$/m,
+    `!include "${outDir}\\installer-ui-en.nsh"`);
+  fs.writeFileSync(path.join(outDir, "hooks-en.nsh"), "\uFEFF" + hj.apply(), "utf8");
+  console.log(`[en] installer-ui-en.nsh（删中文 LangString ${removed} 行）+ hooks-en.nsh 已写出`);
+}
+
+// ── 变体矩阵 ────────────────────────────────────────────────────────────────
+// 8 变体 = 基础 × {无, PT_DRY_FAIL} × {zh, en} × {无, PT_DRY_UN [+ PT_DRY_UN_FAIL]}；
+// un-*-fail 用独立干跑目录（与成功版分目录，防卸载器样本互踩）
+const VARIANTS = [
+  { exe: "PeriTrayProto-dryrun", lang: "zh", flags: [], dir: dryDirs[0] },
+  { exe: "PeriTrayProto-fail", lang: "zh", flags: ["PT_DRY_FAIL"], dir: dryDirs[0] },
+  { exe: "PeriTrayProto-en", lang: "en", flags: [], dir: dryDirs[0] },
+  { exe: "PeriTrayProto-en-fail", lang: "en", flags: ["PT_DRY_FAIL"], dir: dryDirs[0] },
+  { exe: "PeriTrayProto-un", lang: "zh", flags: ["PT_DRY_UN"], dir: dryDirs[0] },
+  { exe: "PeriTrayProto-un-fail", lang: "zh", flags: ["PT_DRY_UN", "PT_DRY_UN_FAIL"], dir: dryDirs[1] },
+  { exe: "PeriTrayProto-un-en", lang: "en", flags: ["PT_DRY_UN"], dir: dryDirs[0] },
+  { exe: "PeriTrayProto-un-en-fail", lang: "en", flags: ["PT_DRY_UN", "PT_DRY_UN_FAIL"], dir: dryDirs[1] },
+];
+
+// un-* 安装器 → 卸载器样本名（生成方式见 genUnSamples）
+const UN_SAMPLES = [
+  { from: "PeriTrayProto-un", sample: "un-zh", dir: dryDirs[0] },
+  { from: "PeriTrayProto-un-fail", sample: "un-zh-fail", dir: dryDirs[1] },
+  { from: "PeriTrayProto-un-en", sample: "un-en", dir: dryDirs[0] },
+  { from: "PeriTrayProto-un-en-fail", sample: "un-en-fail", dir: dryDirs[1] },
+];
+
+function variantScript(baseZh, baseEn, v) {
+  let t = v.lang === "en" ? baseEn : baseZh;
+  const name = `${v.exe}.exe`;
+  const key = "PeriTrayProto-dryrun.exe";
+  if (t.split(key).length !== 2) throw new Error(`变体 ${v.exe}：OUTFILE 名锚点命中数异常`);
+  t = t.replace(key, name);
+  if (v.dir === dryDirs[1]) {
+    if (!t.includes(dryDirs[0])) throw new Error(`变体 ${v.exe}：找不到待改名的干跑目录`);
+    t = t.split(dryDirs[0]).join(dryDirs[1]);
+  }
+  return t;
+}
+
+function findMakensis() {
+  const base = path.join(process.env.LOCALAPPDATA, "tauri", "NSIS");
+  for (const p of [path.join(base, "Bin", "makensis.exe"), path.join(base, "makensis.exe")]) {
+    if (fs.existsSync(p)) return p;
+  }
+  throw new Error(`找不到 makensis：${base} 下无 Bin\\makensis.exe 或 makensis.exe`);
+}
+
+function compile(makensis, scriptPath, flags, logPath) {
+  const args = ["/INPUTCHARSET", "UTF8", "/V2", ...flags.map((f) => "/D" + f), scriptPath];
+  const r = spawnSync(makensis, args, { encoding: "buffer", timeout: 300000 });
+  const dec = new TextDecoder("gbk");
+  const out = dec.decode(r.stdout || Buffer.alloc(0)) + dec.decode(r.stderr || Buffer.alloc(0));
+  fs.writeFileSync(logPath, out);
+  if (r.status !== 0) {
+    const errLines = out.split("\n").filter((l) => /rror|nvalid|defined/.test(l)).slice(0, 20);
+    throw new Error(`makensis 失败（${path.basename(scriptPath)}，退出码 ${r.status}）：\n  ${errLines.join("\n  ") || out.slice(-800)}`);
+  }
+}
+
+function buildSamples(needed) {
+  const mk = findMakensis();
+  const zh = transformBase();
+  safetyGate(zh, "zh 基础脚本");
+  const en = deriveEn(zh);
+  safetyGate(en, "en 基础脚本");
+  writeEnSupportFiles();
+  fs.writeFileSync(path.join(outDir, "dryrun.nsi"), "\uFEFF" + zh, "utf8");
+  fs.writeFileSync(path.join(outDir, "dryrun-en.nsi"), "\uFEFF" + en, "utf8");
+
+  const built = [];
+  for (const v of VARIANTS) {
+    if (!needed.has(v.exe)) continue;
+    const script = path.join(outDir, `build-${v.exe}.nsi`);
+    const text = variantScript(zh, en, v);
+    safetyGate(text, `变体 ${v.exe}`);
+    fs.writeFileSync(script, "\uFEFF" + text, "utf8");
+    const exe = path.join(outDir, `${v.exe}.exe`);
+    rmRetry(exe);
+    compile(mk, script, v.flags, path.join(logsDir, `${v.exe}.log`));
+    if (!fs.existsSync(exe)) throw new Error(`编译成功但没产出 ${v.exe}.exe`);
+    const size = fs.statSync(exe).size;
+    console.log(`[build] ${v.exe}.exe ${size.toLocaleString("zh-CN")} 字节`);
+    built.push(v);
+  }
+  if (!built.length) throw new Error("--only 没匹配到任何变体");
+  return built;
+}
+
+// 样本 exe 可能刚被审计终止、句柄尚未释放：删除带短重试，重试尽仍失败才抛
+function rmRetry(p) {
+  for (let i = 0; i < 20; i++) {
+    try {
+      fs.rmSync(p, { force: true });
+      return;
+    } catch (e) {
+      if (e.code !== "EBUSY" && e.code !== "EPERM") throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+    }
+  }
+  fs.rmSync(p, { force: true });
+}
+
+// ── 审计驱动 ────────────────────────────────────────────────────────────────
+function cleanMarkers() {
+  for (const m of markers) fs.rmSync(path.join(tempDir, m), { force: true });
+}
+
+function runAudit(prefix, exe, extra) {
+  cleanMarkers();
+  const args = ["-X", "utf8", auditPy, "--exe", exe, "--out", shotsDir, "--prefix", prefix, ...extra];
+  const r = spawnSync("python", args, { encoding: "utf8", timeout: 240000, cwd: repoRoot });
+  let out = (r.stdout || "") + (r.stderr || "");
+  if (r.error) out += "\n" + String(r.error);
+  const lines = out.split("\n").map((l) => l.replace(/\r$/, "")).filter((l) => l.trim() !== "");
+  const failLines = lines.filter((l) => l.startsWith("FAIL") || /^=== .*[1-9]\d* 条失败/.test(l));
+  const passed = r.status === 0;
+  console.log(`[${passed ? "PASS" : "FAIL"}] ${prefix}（exit=${r.status}）`);
+  if (!passed) {
+    for (const l of failLines) console.log("    " + l);
+    fs.writeFileSync(path.join(logsDir, `audit-${prefix}.log`), out);
+    console.log(`    全文日志：${path.join(logsDir, `audit-${prefix}.log`)}`);
+  }
+  return passed;
+}
+
+// 卸载器样本：带 PT_DRY_UN 的安装器干跑一遍（点完成）写出 uninstall.exe，再拷进 un/
+// ✓ 生成前先删旧文件：安装器没写出卸载器时必须报错，✗ 不能拿上一个变体的残留冒领
+function genUnSamples(built, results) {
+  const names = new Set(built.map((v) => v.exe));
+  for (const s of UN_SAMPLES) {
+    if (!names.has(s.from)) continue;
+    rmRetry(path.join(unDir, `${s.sample}.exe`));
+    rmRetry(path.join(tempDir, s.dir, "uninstall.exe"));
+    const okRun = runAudit(`gen-${s.sample}`, path.join(outDir, `${s.from}.exe`),
+      ["--close-at", "done", "--no-shots"]);
+    results.push({ prefix: `gen-${s.sample}`, passed: okRun });
+    const src = path.join(tempDir, s.dir, "uninstall.exe");
+    if (!fs.existsSync(src)) {
+      console.log(`[FAIL] gen-${s.sample}：安装器没有写出 uninstall.exe`);
+      continue;
+    }
+    fs.copyFileSync(src, path.join(unDir, `${s.sample}.exe`));
+    console.log(`[sample] un/${s.sample}.exe ${fs.statSync(path.join(unDir, `${s.sample}.exe`)).size.toLocaleString("zh-CN")} 字节`);
+  }
+}
+
+// 矩阵 = 安装器 9（版式 / 失败停留 / 英文 / 诱饵 / 强杀失败 / 两个叉号出口）
+//      + 卸载器 10（同一套 + 数据勾选标记 + 被动路径未测项留给 --real）
+function scenarioTable() {
+  const decoy = path.join(decoyDir, decoyName);
+  const exe = (n) => path.join(outDir, `${n}.exe`);
+  const un = (n) => path.join(unDir, `${n}.exe`);
+  return [
+    { prefix: "zh", src: "PeriTrayProto-dryrun", exe: exe("PeriTrayProto-dryrun"), extra: ["--guard"] },
+    { prefix: "zh-fail", src: "PeriTrayProto-fail", exe: exe("PeriTrayProto-fail"), extra: ["--guard"] },
+    { prefix: "en", src: "PeriTrayProto-en", exe: exe("PeriTrayProto-en"), extra: ["--guard"] },
+    { prefix: "en-fail", src: "PeriTrayProto-en-fail", exe: exe("PeriTrayProto-en-fail"), extra: ["--guard"] },
+    { prefix: "zh-running", src: "PeriTrayProto-dryrun", exe: exe("PeriTrayProto-dryrun"), extra: ["--decoy", decoy, "--guard"] },
+    { prefix: "zh-killfail", src: "PeriTrayProto-dryrun", exe: exe("PeriTrayProto-dryrun"), extra: ["--decoy", decoy, "--kill-fail", "--guard"] },
+    { prefix: "en-killfail", src: "PeriTrayProto-en", exe: exe("PeriTrayProto-en"), extra: ["--decoy", decoy, "--kill-fail"] },
+    { prefix: "zh-close-welcome", src: "PeriTrayProto-dryrun", exe: exe("PeriTrayProto-dryrun"), extra: ["--close-at", "welcome", "--no-shots"] },
+    { prefix: "zh-close-done", src: "PeriTrayProto-dryrun", exe: exe("PeriTrayProto-dryrun"), extra: ["--close-at", "done", "--no-shots"] },
+    { prefix: "un-zh", sample: "un-zh", exe: un("un-zh"), extra: ["--mode", "uninstaller", "--guard"] },
+    { prefix: "un-zh-fail", sample: "un-zh-fail", exe: un("un-zh-fail"), extra: ["--mode", "uninstaller", "--guard"] },
+    { prefix: "un-en", sample: "un-en", exe: un("un-en"), extra: ["--mode", "uninstaller", "--guard"] },
+    { prefix: "un-en-fail", sample: "un-en-fail", exe: un("un-en-fail"), extra: ["--mode", "uninstaller", "--guard"] },
+    { prefix: "un-zh-data", sample: "un-zh", exe: un("un-zh"), extra: ["--mode", "uninstaller", "--check-data", "--data-marker", path.join(tempDir, "pt-un-data.txt")] },
+    { prefix: "un-zh-running", sample: "un-zh", exe: un("un-zh"), extra: ["--mode", "uninstaller", "--decoy", decoy, "--guard"] },
+    { prefix: "un-zh-killfail", sample: "un-zh", exe: un("un-zh"), extra: ["--mode", "uninstaller", "--decoy", decoy, "--kill-fail", "--guard"] },
+    { prefix: "un-zh-close-welcome", sample: "un-zh", exe: un("un-zh"), extra: ["--mode", "uninstaller", "--close-at", "welcome", "--no-shots"] },
+    { prefix: "un-zh-close-done", sample: "un-zh", exe: un("un-zh"), extra: ["--mode", "uninstaller", "--close-at", "done", "--no-shots"] },
+  ];
+}
+
+// ── 现场清理 ────────────────────────────────────────────────────────────────
+// ✓ 只按「启动前快照 + ~nsu*.tmp\Un.exe 路径形态」清理本次产生的卸载器副本：
+//   用户自己历史留下的 ~nsu* 目录一律不碰
+function snapshotUnCopies() {
+  const found = [];
+  for (const d of fs.readdirSync(tempDir)) {
+    if (/^~nsu[^\\/]*$/i.test(d) && fs.existsSync(path.join(tempDir, d, "Un.exe"))) found.push(d);
+  }
+  return new Set(found);
+}
+
+// ✓ 按 PeriTrayProto* 通配收：样本进程名带变体后缀（PeriTrayProto-un.exe 等），只杀主名会漏
+function killStragglers() {
+  spawnSync("taskkill", ["/F", "/IM", "PeriTrayProto*"], { encoding: "utf8", windowsHide: true });
+}
+
+function cleanup(beforeUn) {
+  if (optReal) purgeReal();
+  killStragglers();
+  cleanMarkers();
+  for (const d of dryDirs) fs.rmSync(path.join(tempDir, d), { recursive: true, force: true });
+  for (const d of snapshotUnCopies()) {
+    if (!beforeUn.has(d)) fs.rmSync(path.join(tempDir, d), { recursive: true, force: true });
+  }
+  const left = [];
+  const tl = spawnSync("tasklist", ["/FI", `IMAGENAME eq ${decoyName}`, "/NH"], { encoding: "utf8" });
+  if ((tl.stdout || "").toLowerCase().includes(decoyName.toLowerCase())) left.push(`残留进程 ${decoyName}`);
+  for (const d of dryDirs) {
+    if (fs.existsSync(path.join(tempDir, d))) left.push(`残留目录 ${d}`);
+  }
+  for (const m of markers) {
+    if (fs.existsSync(path.join(tempDir, m))) left.push(`残留标记 ${m}`);
+  }
+  for (const d of snapshotUnCopies()) left.push(`残留卸载器副本 ${d}`);
+  if (left.length) {
+    console.log("残留检查：");
+    for (const l of left) console.log("  FAIL " + l);
+    return false;
+  }
+  console.log("残留检查：全部清干净（进程 / 目录 / 标记 / 卸载器副本）");
+  return true;
+}
+
+// ── 真实安装段隔离样本（--real）───────────────────────────────────────────────
+// 保留真实 Section Install / Uninstall，装的是 ping.exe 改名的 PeriTrayProto.exe，
+// 身份全隔离（HKCU\Software\ptproto\PeriTrayProto + 卸载键 + %LOCALAPPDATA%\PeriTrayProto）。
+// 只跑无 UI 依赖的三条：/S 静默（验 A1）、/P 被动（验 A2）、旧版→新版升级（验 A4）。
+const realExe = () => path.join(outDir, "PeriTrayProto-real.exe");
+const oldExe = () => path.join(outDir, "PeriTrayProto-old.exe");
+const realInstallDir = path.join(process.env.LOCALAPPDATA, "PeriTrayProto");
+const regUninstallKey = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\PeriTrayProto";
+const regManuKey = "HKCU\\Software\\ptproto\\PeriTrayProto";
+const startMenuLnk = path.join(process.env.APPDATA, "Microsoft\\Windows\\Start Menu\\Programs", "PeriTrayProto.lnk");
+
+function purgeReal() {
+  spawnSync("taskkill", ["/F", "/IM", "PeriTrayProto.exe"], { windowsHide: true });
+  fs.rmSync(realInstallDir, { recursive: true, force: true });
+  for (const key of [regUninstallKey, regManuKey, "HKCU\\Software\\ptproto"]) {
+    spawnSync("reg", ["delete", key, "/f"], { windowsHide: true });
+  }
+  fs.rmSync(startMenuLnk, { force: true });
+  fs.rmSync(path.join(process.env.USERPROFILE, "Desktop", "PeriTrayProto.lnk"), { force: true });
+}
+
+// 从渲染脚本读回真实版本号，✗ 不写死（bump 后自动跟随）
+function realVersion() {
+  const m = readNoBom(genScript).match(/^!define VERSION "([^"]*)"/m);
+  if (!m) throw new Error("读不到 !define VERSION");
+  return m[1];
+}
+
+function buildRealSamples() {
+  const mk = findMakensis();
+  const real = transformBase({ simulate: false, outfile: "PeriTrayProto-real" });
+  safetyGate(real, "real 脚本");
+  fs.writeFileSync(path.join(outDir, "build-PeriTrayProto-real.nsi"), "\uFEFF" + real, "utf8");
+  rmRetry(realExe());
+  compile(mk, path.join(outDir, "build-PeriTrayProto-real.nsi"), [], path.join(logsDir, "PeriTrayProto-real.log"));
+  if (!fs.existsSync(realExe())) throw new Error("real 编译成功但没产出 exe");
+  console.log(`[real] PeriTrayProto-real.exe ${fs.statSync(realExe()).size.toLocaleString("zh-CN")} 字节`);
+  // 旧版：把 VERSION / VERSIONWITHBUILD 钉成 0.9.0，供升级场景先装
+  const old = real
+    .replace(/^!define VERSION "[^"]*"/m, '!define VERSION "0.9.0"')
+    .replace(/^!define VERSIONWITHBUILD "[^"]*"/m, '!define VERSIONWITHBUILD "0.9.0.0"')
+    .replace(/^!define OUTFILE "[^"]*"/m, `!define OUTFILE "${outDir}\\PeriTrayProto-old.exe"`);
+  fs.writeFileSync(path.join(outDir, "build-PeriTrayProto-old.nsi"), "\uFEFF" + old, "utf8");
+  rmRetry(oldExe());
+  compile(mk, path.join(outDir, "build-PeriTrayProto-old.nsi"), [], path.join(logsDir, "PeriTrayProto-old.log"));
+  console.log(`[real] PeriTrayProto-old.exe ${fs.statSync(oldExe()).size.toLocaleString("zh-CN")} 字节`);
+}
+
+function runInstaller(exe, args) {
+  const r = spawnSync(exe, args, { encoding: "utf8", timeout: 60000, windowsHide: true });
+  return r.status;
+}
+
+function pollGone(p, timeoutMs) {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    if (!fs.existsSync(p)) return true;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+  }
+  return !fs.existsSync(p);
+}
+
+function regValue(key, name) {
+  const r = spawnSync("reg", ["query", key, "/v", name], { encoding: "utf8" });
+  if (r.status !== 0) return null;
+  const m = (r.stdout || "").match(new RegExp(name + "\\s+REG_[A-Z]+\\s+(.+)", "i"));
+  return m ? m[1].trim() : null;
+}
+
+// 卸载：uninstall.exe /S 会把自身拷到临时目录再从副本跑，启动器立即退出 ⇒ 轮询安装目录消失
+function uninstallSilent() {
+  const un = path.join(realInstallDir, "uninstall.exe");
+  if (!fs.existsSync(un)) return false;
+  runInstaller(un, ["/S"]);
+  return pollGone(realInstallDir, 30000);
+}
+
+function checkReal(label, results, body) {
+  const fails = [];
+  body((msg) => fails.push(msg));
+  const passed = fails.length === 0;
+  console.log(`[${passed ? "PASS" : "FAIL"}] ${label}`);
+  for (const f of fails) console.log("    FAIL " + f);
+  results.push({ prefix: label, passed });
+}
+
+function runRealScenarios(results) {
+  const ver = realVersion();
+  // ① /S 静默：退出 0 + 文件 + 注册表 + ✗ 无标记（A1：静默不跑页面回调）+ 卸载清干净
+  checkReal("real-silent", results, (fail) => {
+    purgeReal();
+    if (runInstaller(realExe(), ["/S", "/NS"]) !== 0) fail("静默安装退出码非 0");
+    if (!fs.existsSync(path.join(realInstallDir, "PeriTrayProto.exe"))) fail("主程序没装出来");
+    if (!fs.existsSync(path.join(realInstallDir, "uninstall.exe"))) fail("卸载器没写出");
+    if (regValue(regUninstallKey, "DisplayVersion") !== ver) fail(`DisplayVersion 应为 ${ver}`);
+    if (fs.existsSync(path.join(tempDir, "pt-dry-desktop.txt")) || fs.existsSync(path.join(tempDir, "pt-dry-run.txt")))
+      fail("静默模式出现了完成页标记（A1 破：页面回调被跑了）");
+    if (!uninstallSilent()) fail("静默卸载后安装目录仍在");
+    if (regValue(regUninstallKey, "DisplayName") !== null) fail("卸载后注册表卸载键仍在");
+    purgeReal();
+  });
+  // ② /P 被动：退出 0（A2 链：自定义页 Abort/Return → 系统进度页 → SetAutoClose）
+  checkReal("real-passive", results, (fail) => {
+    purgeReal();
+    if (runInstaller(realExe(), ["/P", "/NS"]) !== 0) fail("被动安装退出码非 0（A2 破）");
+    if (!fs.existsSync(path.join(realInstallDir, "PeriTrayProto.exe"))) fail("被动安装没装出主程序");
+    if (regValue(regUninstallKey, "DisplayVersion") !== ver) fail("被动安装 DisplayVersion 不对");
+    if (!uninstallSilent()) fail("被动安装后静默卸载没清干净");
+    purgeReal();
+  });
+  // ③ 升级：先装旧版 0.9.0 → 新版静默装 → DisplayVersion 变新 + 只有一个 uninstall.exe（A4）
+  checkReal("real-upgrade", results, (fail) => {
+    purgeReal();
+    if (runInstaller(oldExe(), ["/S", "/NS"]) !== 0) fail("旧版安装退出码非 0");
+    if (regValue(regUninstallKey, "DisplayVersion") !== "0.9.0") fail("旧版 DisplayVersion 不是 0.9.0");
+    if (runInstaller(realExe(), ["/S", "/NS"]) !== 0) fail("新版覆盖安装退出码非 0");
+    if (regValue(regUninstallKey, "DisplayVersion") !== ver) fail(`升级后 DisplayVersion 应为 ${ver}`);
+    const unCount = fs.existsSync(realInstallDir)
+      ? fs.readdirSync(realInstallDir).filter((f) => f.toLowerCase() === "uninstall.exe").length : 0;
+    if (unCount !== 1) fail(`升级后应只有一个 uninstall.exe，实际 ${unCount}`);
+    if (!uninstallSilent()) fail("升级后静默卸载没清干净");
+    purgeReal();
+  });
+}
+
+// ── 主流程 ──────────────────────────────────────────────────────────────────
+function main() {
+  if (!tempDir) throw new Error("环境缺少 TEMP 变量：$TEMP 口径无法对齐");
+  if (!fs.existsSync(genScript)) {
+    throw new Error(`渲染脚本不存在：${genScript}\n  先跑 npm run tauri build -- --bundles nsis`);
+  }
+  const genM = fs.statSync(genScript).mtimeMs;
+  // ✓ 只有模板 installer.nsi 的内容被烘进渲染产物，须比对它；
+  //   installer-ui.nsh / installer-hooks.nsh 由渲染脚本按绝对路径 !include，makensis 实时读取，
+  //   改这两个文件无需重跑 tauri build（✗ 若把它们也纳入比对，纯界面迭代会被误拦）。
+  if (fs.statSync(path.join(nsisSrcDir, "installer.nsi")).mtimeMs > genM) {
+    throw new Error("渲染脚本落后于 src-tauri/nsis/installer.nsi：先重跑 npm run tauri build -- --bundles nsis");
+  }
+  for (const d of [outDir, shotsDir, logsDir, decoyDir, unDir]) fs.mkdirSync(d, { recursive: true });
+  // 诱饵：ping.exe 改名复制，参数由审计侧给 -n 120，跑完自己退或被抓走
+  const decoyPath = path.join(decoyDir, decoyName);
+  if (!fs.existsSync(decoyPath)) {
+    fs.copyFileSync(path.join(process.env.SystemRoot, "System32", "ping.exe"), decoyPath);
+  }
+
+  const beforeUn = snapshotUnCopies();
+  const allScen = scenarioTable().filter((s) => !only || s.prefix.includes(only));
+  const scenUn = new Set(allScen.filter((s) => s.sample).map((s) => s.sample));
+  const scenExe = new Set(allScen.filter((s) => s.src).map((s) => s.src));
+  // 选中的 un 场景需要先由对应安装器生成样本，安装器本身也须在编译集里
+  for (const m of UN_SAMPLES) {
+    if (scenUn.has(m.sample)) scenExe.add(m.from);
+  }
+  const needed = only ? scenExe : new Set(VARIANTS.map((v) => v.exe));
+
+  const results = [];
+  let crashed = false;
+  try {
+    if (optAudit) {
+      const built = buildSamples(needed);
+      genUnSamples(built, results);
+      for (const s of allScen) {
+        results.push({ prefix: s.prefix, passed: runAudit(s.prefix, s.exe, s.extra) });
+      }
+    }
+    if (optReal) {
+      buildRealSamples();
+      runRealScenarios(results);
+    }
+    if (!optAudit && !optReal) {
+      buildSamples(needed);
+      console.log("（未加 --audit/--real：只编译干跑样本）");
+    }
+  } catch (e) {
+    crashed = true;
+    console.error("中断：" + (e && e.message ? e.message : e));
+  }
+  const cleanOk = cleanup(beforeUn);
+  const failed = results.filter((r) => !r.passed);
+  console.log(`=== 汇总：${results.length} 个场景，失败 ${failed.length} 个${crashed ? "（流程中断）" : ""}${cleanOk ? "" : "（残留未清干净）"}`);
+  for (const f of failed) console.log("  FAIL " + f.prefix);
+  process.exit(failed.length || crashed || !cleanOk ? 1 : 0);
+}
+
+main();

@@ -75,6 +75,15 @@
   按类名 + PID 认领窗口）。**需要**已开启的局域网控制服务；`--selftest` 喂假 CDP 响应，不需要服务。
   ⚠ 上面两支脚本的 **live 腿在本特性批次内未对真服务 / 真浏览器执行过** ⇒ **首次执行即验收
   本身**：红与跳都要按判据口径复核，✗ 不得为了让脚本绿而改断言（`--selftest` 只证判据逻辑没坏）。
+- `local/nsis-dryrun.mjs` —— NSIS 单页安装器 / 卸载器的**干跑构建 + 矩阵驱动**：把 `tauri build`
+  渲染产物按「身份隔离（PeriTrayProto）+ 段模拟」变换成 8 变体样本，`--audit` 串起安装器 / 卸载器
+  各场景调 `nsis_audit.py`，跑完清现场。前置 `npm run tauri build -- --bundles nsis`。
+  ✓ 只产隔离样本，✗ 开发机上绝不跑真实 PeriTray 安装器（详见 AGENTS.md NSIS 节）。
+- `local/nsis_audit.py` —— 单页界面的本机验收器（版式矩形逐状态相等 / 状态机 / 全程无对话框 /
+  叉号置灰 / 诱饵静默结束 / 强杀失败停欢迎页 / 退出码）。**只按类名 + 尺寸 + 纵坐标定位控件**，
+  窗口按 `#32770` + PID 认领，点击一律 `PostMessage`（不动真实鼠标）；版式常量从
+  `src-tauri/nsis/installer-ui.nsh` 读、按主窗口物理宽反推换算基准（混合 DPI 下 `GetDpiForWindow`
+  会与内核模板单位错位）。由 `nsis-dryrun.mjs` 驱动，也可单跑一支样本。
 - `skills/peri-tray-release.md` —— 发版 playbook。
 
 ## 六、命名约定
