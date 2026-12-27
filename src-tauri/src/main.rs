@@ -17,6 +17,7 @@ mod dedup;
 mod device;
 mod device_data;
 mod device_identity;
+mod dlna;
 mod i18n;
 mod lan_control;
 #[cfg(target_os = "windows")]
@@ -348,6 +349,9 @@ fn watchdog_self_restart() {
     // ✓ 次序判据：必须在 `flush_persist()` 之前——本腿绕过 `RunEvent::Exit` 直接 `process::exit`，
     //   落盘跑完之后再投就无人排空，远端写停在「命令回 200 但改动永远不落盘」那一档。
     crate::lan_control::request_shutdown();
+    // 投播关停同样只投递不 await，且必须排在 `flush_persist()` 之前（判据见
+    // `dlna::request_shutdown`）。
+    crate::dlna::request_shutdown();
     let exe = std::env::current_exe().unwrap_or_default();
     if exe.as_os_str().is_empty() {
         // 走 process::exit 不经过 RunEvent::Exit，故此处显式排空日志与配置落盘队列
@@ -936,11 +940,17 @@ fn main() {
             commands::get_lan_control_access_code,
             commands::set_lan_control_access_code,
             commands::reset_lan_control_access_code,
+            // 投播接收（本机管理面）：状态读取 / 五字段唯一写入口 / mpv 探测 / mpv 快速安装
+            commands::get_dlna_status,
+            commands::set_dlna_options,
+            commands::probe_dlna_mpv,
+            commands::install_dlna_mpv,
             // 蓝牙
             commands::connect_bluetooth_device,
             commands::disconnect_bluetooth_device,
             commands::check_bt_connection,
             commands::open_bt_settings,
+            commands::open_firewall_settings,
             // A2DP 音频接收（蓝牙音频 Sink）
             commands::a2dp_get_status,
             commands::a2dp_get_devices,
@@ -1018,6 +1028,9 @@ fn main() {
             // 局域网控制装配：建槽位 + 装本机监听 + 建生命周期 actor（绑定与恢复都在
             // actor 的消费任务里跑，不在本线程，判据见 lan_control::install）
             crate::lan_control::install(app.handle());
+            // 投播接收装配：建生命周期 actor（绑端口、枚举网卡、起三支网络腿都在 actor 的
+            // 消费任务里跑，不在本线程，判据见 dlna::install）
+            crate::dlna::install(app.handle());
             if !is_autostart {
                 popup::open_popup(app.handle(), "devices");
             }
@@ -1068,6 +1081,9 @@ fn main() {
             // ✓ 次序判据：必须在 set_exiting 之后——闸先立起来，关停链里的自发广播才会
             // 一律被拦（纪律 15）；反过来投在闸前，退出途中还会再叫醒一次主线程泵。
             crate::lan_control::request_shutdown();
+            // 投播关停紧随其后：同一判据、同一形态（`dlna::request_shutdown`），
+            //   哨兵窗口的关机腿共用这枚无参入口。
+            crate::dlna::request_shutdown();
         }
         // 兜底 flush：`RunEvent::Exit` 是所有正常退出路径（含托盘菜单 `app.exit`）
         // 的必经点，在此等日志队列排空，避免丢掉关停路径的最后几行——

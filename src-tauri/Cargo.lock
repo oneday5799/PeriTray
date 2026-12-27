@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "PeriTray"
-version = "1.4.6"
+version = "1.4.7"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -14,6 +14,7 @@ dependencies = [
  "lru",
  "ntapi",
  "regex",
+ "roxmltree",
  "serde",
  "serde_json",
  "tauri",
@@ -3637,6 +3638,15 @@ name = "rgb"
 version = "0.8.53"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47b34b781b31e5d73e9fbc8689c70551fd1ade9a19e3e28cfec8580a79290cc4"
+
+[[package]]
+name = "roxmltree"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "rustc-hash"

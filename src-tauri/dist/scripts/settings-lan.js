@@ -1,7 +1,8 @@
 /* settings-lan.js — 设置页·通用设置：局域网控制开关/端口/网卡/访问码/状态呈现与失败回退
- * 加载序 3/10 · 提供：initLanTab()（settings.js 的装配序列调用）/ refreshLanStatus()
+ * 加载序 3/11 · 提供：initLanTab()（settings.js 的装配序列调用）/ refreshLanStatus()
  * 依赖：common.js(invoke/showToast/errDetail/onTauriEvent) /
- *       i18n.js(t/tf) / settings.js(initComboBox/copyToClipboard) */
+ *       i18n.js(t/tf) / settings.js(initComboBox/copyToClipboard/remoteEventPayload/
+ *       remotePhaseTextKey/remotePhaseClass/makeFailureToaster) */
 
 // ── 模块状态 ──────────────────────────────────────────────
 
@@ -32,16 +33,29 @@ let lanComboBound = false;
 // 网卡下拉的句柄（`bindComboBox` 返回的 `{getValue, selectExternal, destroy}`）：
 //   ✗ 本模块只许经它同步选中态，不得自己切 `.selected`（判据见 common.js 的 selectExternal）。
 let lanComboHandle = null;
+// failed 码的 toast 去重位（工厂与判据见 settings.js::makeFailureToaster）。
+// 位置：只在 `applyLanStatus` 的失败腿用到，首次用到时惰性建——✗ 不得在模块顶层建，
+//   settings.js 是本页最后加载的一支（11/11），顶层求值会 `ReferenceError`。
+let lanFailureToast = null;
+// ✓ 网卡条目缓存 `[{id, ip}]`：预测地址只读它，✗ 不得回读下拉条目节点。
+// 依据：`bindComboBox` 每次展开都把浮层搬进 `document.body` 且收起不还原，搬移后
+//   `combo.querySelectorAll(".win-combo-item")` 恒为空——「点开过一次下拉」预测腿就永久落空。
+// 位置：唯一写点是 `lanLoadInterfaces` 建条目那一趟。
+let lanIfaceList = [];
+// 「自动」条目文本位的节点引用：同上按 DOM 现查会随搬移落空，建条目时抓一次引用。
+// ⚠ 枚举到至少一块网卡时该节点会被摘出文档（见 `lanLoadInterfaces` 的 template.remove 腿），
+//   此后写入落在脱离的节点上，呈现与「查不到节点」等价。
+let lanAutoIpEl = null;
 
 // ── 折叠骨架 ────────────────────────────────────────────
 
-// ✓ 展开高度取固定 "999px"、✗ 不得取 "content"。依据：卡内行随状态事件增删（`#lan-run` 与
-//   错误行进出），"content" 量的是切换瞬间的 scrollHeight，后来出现的行会被裁掉。
-//   999px 恒不裁的算法：本卡明细区最多 4 行，行高上界取「控件换行」档 ≈ 94px
+// ✓ 展开高度取固定 "999px"、✗ 不得取 "content"。依据：本卡明细区 3 行常驻（状态 / 访问地址 /
+//   访问密码），但行高仍随状态文案与控件换行浮动，"content" 量的是切换瞬间的 scrollHeight，
+//   后换出来的行会被裁掉。999px 恒不裁的算法：行高上界取「控件换行」档 ≈ 94px
 //   （`.card-item` 上下 padding 20 + `.card-item-controls` 放开 wrap 后两行 32px 控件加
-//   10px 间距 = 74，字段名 + 描述行的左列 17 + 2 + 17 = 36 不及它），4 × 94 = 376px
+//   10px 间距 = 74，字段名 + 描述行的左列 17 + 2 + 17 = 36 不及它），3 × 94 = 282px
 //   ⇒ 远小于 999px。控件高 32px 见 base.css:650，描述行行高见 settings.css 的 `.lan-row-left .lan-note`。
-//   ⚠ 固定值的代价是收起动画有死时间：`max-height` 从 999px 过渡回 0，只有末段约 380px 真有
+//   ⚠ 固定值的代价是收起动画有死时间：`max-height` 从 999px 过渡回 0，只有末段约 280px 真有
 //   可见位移（过渡见 base.css:404）。
 const LAN_FOLD_HEIGHT = "999px";
 // 展开态的唯一记录点：首帧收起，之后由标题点击与开关成功腿改它。
@@ -61,10 +75,6 @@ function lanEl(id) {
   return document.getElementById(id);
 }
 
-function lanQuery(selector) {
-  return document.querySelector(selector);
-}
-
 /// 把 LAN 命令的失败体归一成一句可上屏的话。
 /// 判据：`LanError.message` 已由后端按主机语言现取，取它上屏；✗ 不得把整个失败对象
 ///   丢给 `errDetail`——非字符串会塌成 `common.unknown`，用户看不到具体原因。
@@ -75,25 +85,6 @@ function lanErrDetail(e) {
 }
 
 // ── 状态渲染（唯一入口）──────────────────────────────────
-
-/// 判据：phase 文案只在这里取词——四个命令返回值与状态事件都汇到 `applyLanStatus`，
-///   ✗ 调用点不得各写一份 phase → 文案的映射。
-/// 依据：键名逐条写成字面量，`check-i18n.mjs` 判据 5 才认得出引用（拼接键对闸门隐形）。
-function lanPhaseLabel(phase) {
-  if (phase === "starting") return t("settings.lan.status.starting");
-  if (phase === "running") return t("settings.lan.status.running");
-  if (phase === "stopping") return t("settings.lan.status.stopping");
-  if (phase === "failed") return t("settings.lan.status.failed");
-  return t("settings.lan.status.stopped");
-}
-
-/// 判据：状态事件的 handler 收到的是 Tauri 的 `{ event, id, payload }` 包装
-///   （`common.js::onTauriEvent` 把 handler 原样交给 `ev.listen`），解包只在本函数做一次。
-/// 依据：命令返回值那条腿没有包装 ⇒ 无 `payload` 字段时原样回落，✗ 调用点不得各写一份取法。
-function lanEventPayload(e) {
-  if (e && typeof e === "object" && "payload" in e) return e.payload;
-  return e;
-}
 
 /// 判据：本函数是这张卡片的**唯一**渲染入口——命令返回值与 `lan-control-status-changed`
 ///   的载荷都喂给它；✗ 其它代码不得再改卡片里的节点（两处渲染必然显示两种状态）。
@@ -110,32 +101,29 @@ function applyLanStatus(s) {
 
   const desired = s.desired || {};
   const enabled = !!desired.enabled;
-  const running = s.phase === "running";
 
   const toggle = lanEl("toggle-lan-control");
   if (toggle) toggle.checked = enabled;
 
   const status = lanEl("lan-status");
   if (status) {
-    status.textContent = lanPhaseLabel(s.phase);
-    status.className = "lan-status-text lan-phase-" + (s.phase || "stopped");
+    status.textContent = t(remotePhaseTextKey(s.phase, "settings.lan.status"));
+    status.className = remotePhaseClass(s.phase);
   }
 
-  // 失败行只在 `failed` 且后端确实给了文案时出现：重试按钮与它同进同退。
-  const message = s.phase === "failed" && s.error ? String(s.error.message || "").trim() : "";
-  const errorLine = lanQuery(".lan-error-line");
-  const errorText = lanEl("lan-error");
-  if (errorLine) errorLine.hidden = message === "";
-  if (errorText) errorText.textContent = message;
-
-  const run = lanQuery(".lan-run");
-  if (run) run.hidden = !running;
+  // 判据：failed 的全部错误码只经本腿弹一次性 toast，✗ 不再落卡片错误行——节点与「重试」按钮
+  //   已随本判据从 settings.html 移除，恢复路径是改配置后重新开关（口径同 settings-dlna.js::dlnaApplyStatus）。
+  // 判据：文案直接用后端 `LanError.message`（已 `i18n::t` 现取），✗ 前端不得按码再造第二份映射。
+  // 位置：载荷取法与「同码只报一次」的去重位都在 settings.js::makeFailureToaster（两卡共用一份）。
+  if (!lanFailureToast) lanFailureToast = makeFailureToaster();
+  lanFailureToast(s);
 
   // ✓ 内存里的码 = 运行时的生效码，或停止时已记住的码；两者都无 ⇒ 空串。
   // ✗ 不得在每次状态事件里无脑清空它——那会把用户刚输进框的、和服务关掉后仍然记住的码一起
   //   抹掉，「记住」就只剩命令层那一半；取数只有 `lanFetchAccessCode` 一条腿（未起服时后端
   //   同样回记住的码）。
-  // 依据：`#lan-access-row` 在 `#lan-run` 之外，可见域与 phase 无关，停止态也要能把码改回去。
+  // 依据：`#lan-access-row` 常驻、可见域与 phase 无关（地址行同批常驻，判据见 settings.html），
+  //   停止态也要能把码改回去。
 
   // 正在键入时不回写：状态事件会把用户刚敲的数字顶掉。
   const port = lanEl("lan-port");
@@ -155,12 +143,46 @@ function applyLanStatus(s) {
 
 // ── 呈现：访问地址行 ────────────────────────────────────
 
-/// 判据：当前生效的 `ip:port` 只经本函数从模型取——标签、可用性、复制腿都读它；
-///   ✗ 不得各自再摸 `lanStatus.address`（各摸一份会把「界面显示的地址」和「到手的字符串」拆成两副）。
+/// 判据：「生效中的 `ip:port`」只经本函数从模型取，未开启时为空串；界面侧的地址一律经
+///   `lanAddressText`（生效优先、预测兜底），✗ 不得各自再摸 `lanStatus.address`。
 /// 依据：`runtime.rs` 断言地址口径是 `ip:port`（不带 scheme）；停止态后端回空串。
 function lanLiveAddress() {
   const raw = lanStatus && typeof lanStatus.address === "string" ? lanStatus.address : "";
   return raw.trim();
+}
+
+/// 判据：停止态的预测 = 网卡条目缓存 `lanIfaceList` 按 `desired.interface_id` 取命中项，自动档取首条——
+///   首条恒等于自动档会挑的那张卡，同源由后端 `network.rs::display_order` 保证，
+///   ✗ 前端不得再写一套过滤或排序。
+/// 判据：只读缓存，✗ 不得按 `combo.querySelectorAll(".win-combo-item")` 现取条目——浮层被
+///   `bindComboBox` 搬进 `document.body` 后那条腿恒空（缓存写点见 `lanLoadInterfaces`）。
+/// 依据：「自动」模板只在枚举失败档留存，建缓存时它就不在列表里；指定档的卡不在列表里
+///   （卡已拔掉）没有可信预测源，返回空串落「暂无」。
+/// 位置：唯一消费点 = `lanAddressText`。
+function lanPredictedIp() {
+  const iface = (lanStatus && lanStatus.desired && lanStatus.desired.interface_id) || "";
+  let first = "";
+  for (const it of lanIfaceList) {
+    if (it.ip === "") continue;
+    if (iface !== "") {
+      if (it.id === iface) return it.ip;
+      continue;
+    }
+    if (first === "") first = it.ip;
+  }
+  return first;
+}
+
+/// 判据：地址行的标签、「自动」条目文本与复制腿只有本函数一个地址源——生效地址优先，
+///   未开启时退「预测 IP:desired.port」；✗ 三处不得各自摸 `lanStatus.address`。
+/// 依据：服务未开启时后端 address 恒空，而地址本就是「网卡 IP + 配置端口」，停止态给出
+///   即将生效的地址才有预用价值（用户点名与投播卡一致的常驻口径）。
+function lanAddressText() {
+  const live = lanLiveAddress();
+  if (live !== "") return live;
+  const ip = lanPredictedIp();
+  const port = lanStatus && lanStatus.desired ? Number(lanStatus.desired.port) : 0;
+  return ip === "" || !port ? "" : ip + ":" + port;
 }
 
 /// 判据：地址行只有本函数一个写手（下拉按钮的 IP 标签 + 「自动」条目的文本 + 复制按钮可用性）；
@@ -179,7 +201,7 @@ function lanLiveAddress() {
 /// 位置：`selectExternal` 的唯一实现点见 `common.js::bindComboBox`，它必须在写标签之前调用——
 ///   命中条目时它会顺手抄一次文本，本函数是最后一个写手。
 function lanRenderAddress() {
-  const address = lanLiveAddress();
+  const address = lanAddressText();
   // 取最后一个冒号前的一段当 IP：`ip:port` 里只有那一个冒号是分隔符，且服务只绑 IPv4
   //   （`network.rs` 只放行 `Ipv4Addr`），不存在 IPv6 里成串的冒号。
   const sep = address.lastIndexOf(":");
@@ -189,8 +211,9 @@ function lanRenderAddress() {
   const combo = lanEl("combo-lan-interface");
   const label = combo ? combo.querySelector(".win-combo-content") : null;
   if (label) label.textContent = ip === "" ? t("settings.lan.address.none") : ip;
-  const auto = combo ? combo.querySelector('.win-combo-item[data-value=""] .win-combo-item-content') : null;
-  if (auto && ip !== "") auto.textContent = ip;
+  // 位置：节点引用在 `lanLoadInterfaces` 抓一次，✗ 不按 combo 现查（浮层搬出后现查恒空，
+  //   判据见 `lanPredictedIp`）。
+  if (lanAutoIpEl && ip !== "") lanAutoIpEl.textContent = ip;
   // ✓ 「回到自动」链接用 `hidden` 而不是 `disabled`：自动档下它没有任何可做的事，摆在那里只是
   //   多一个读不懂的 affordance；`disabled` 的灰态反而邀请点击。本卡没有别的入口能回自动档
   //   （下拉里已无「自动」条目），所以它是唯一的回档门。
@@ -436,6 +459,13 @@ async function lanCommitPort(input) {
     showToast(t("settings.lan.port.hint"), null, true);
     return;
   }
+  // ✓ 与 DLNA 投播撞同一端口直接拦下（两服务同进程两枚监听器，同端口必有一方 bind 失败）；
+  //   只看对端配置值不看启用态——同值即给未来开双方埋雷。
+  if (config && Number(value) === Number(config.dlna_port)) {
+    input.value = previous;
+    showToast(tf("settings.lan.port.conflict", { port: value }), null, true);
+    return;
+  }
   if (!known) { input.value = previous; return; }
   input.value = previous;
   try {
@@ -477,11 +507,14 @@ window.refreshLanStatus = refreshLanStatus;
 ///   条目说成了模式；条目文本位无 `data-i18n`（模板里就不挂），故 `applyI18n()` 不会碰它们。
 ///   按钮标签不归本函数写，见 `lanRenderAddress`。条目集合只在绑定这一次枚举，
 ///   ✗ 不得在这里重绑（`bindComboBox` 的监听挂在按钮与条目节点上，重绑一次就多一套处理器）。
+/// 位置：本函数同时是 `lanIfaceList` 与 `lanAutoIpEl` 的唯一写点——✓ 必须与 DOM 同笔落缓存
+///   （条目随后随浮层搬移脱离 combo，现查拿不到）。
 async function lanLoadInterfaces() {
   const combo = lanEl("combo-lan-interface");
   if (!combo || lanComboBound) return;
   const presenter = combo.querySelector(".win-combo-items-presenter");
   const template = presenter ? presenter.querySelector(".win-combo-item") : null;
+  if (template) lanAutoIpEl = template.querySelector(".win-combo-item-content");
   let appended = 0;
   let list = [];
   try {
@@ -500,6 +533,7 @@ async function lanLoadInterfaces() {
       const content = node.querySelector(".win-combo-item-content");
       if (content) content.textContent = item.address;
       presenter.appendChild(node);
+      lanIfaceList.push({ id: item.id, ip: typeof item.address === "string" ? item.address.trim() : "" });
       appended += 1;
     }
   }
@@ -521,7 +555,7 @@ async function lanLoadInterfaces() {
 /// 判据：拉取顺序固定「先状态、后网卡」——下拉的初值取状态里的 `interface_id`，
 ///   反过来会在首帧选错项（`getSelectedIndex()` 匹配不到时塌回首项）。
 /// ✓ 折叠接线必须在本函数内：`createExpandableCard` / `bindHeaderClick` 的宿主 `settings.js`
-///   是本页最后加载的一支（本文件 3/10），模块顶层引用会 `ReferenceError`，而 check.mjs 的
+///   是本页最后加载的一支（本文件 3/11），模块顶层引用会 `ReferenceError`，而 check.mjs 的
 ///   加载序审计拦不住它（AGENTS「防护边界」）。本函数由 `settings.js` 的装配序列调用一次。
 function initLanTab() {
   const card = lanEl("lan-card");
@@ -546,18 +580,6 @@ function initLanTab() {
     port.addEventListener("blur", () => lanCommitPort(port));
     port.addEventListener("keydown", (e) => {
       if (e.key === "Enter") { e.preventDefault(); port.blur(); }
-    });
-  }
-
-  const retry = lanEl("btn-lan-retry");
-  if (retry) {
-    retry.addEventListener("click", () => {
-      const known = lanStatus && lanStatus.desired;
-      if (!known) return;
-      retry.disabled = true;
-      lanQueueWrite({})
-        .catch((e) => showToast(lanErrDetail(e), null, true))
-        .finally(() => { retry.disabled = false; });
     });
   }
 
@@ -590,9 +612,9 @@ function initLanTab() {
   const copyAddress = lanEl("btn-lan-copy-address");
   if (copyAddress) {
     copyAddress.addEventListener("click", () => {
-      // ✓ 复制读模型（`ip:port` 整串），✗ 不读界面：行里现在只有 IP 段与端口段两个节点，
-      //   拼 DOM 等于把地址的口径交给排印，与 `lanRenderAddress` 的判定分家。
-      const address = lanLiveAddress();
+      // ✓ 复制读模型（`ip:port` 整串，口径同地址行见 `lanAddressText`），✗ 不读界面：
+      //   行里现在只有 IP 段与端口段两个节点，拼 DOM 等于把地址的口径交给排印。
+      const address = lanAddressText();
       if (address !== "") lanCopyText(address);
     });
   }
@@ -610,7 +632,7 @@ function initLanTab() {
   }
 
   // 状态事件只在本机设置页订阅：协议 §9 的转发清单不含它（判据见 runtime.rs::STATUS_EVENT）。
-  onTauriEvent("lan-control-status-changed", (event) => applyLanStatus(lanEventPayload(event)));
+  onTauriEvent("lan-control-status-changed", (event) => applyLanStatus(remoteEventPayload(event)));
 
   refreshLanStatus().then(() => {
     // ✓ 进页时服务已开启 ⇒ 明细区直接展开：可见域跟 `desired.enabled` 走，✗ 不得等用户

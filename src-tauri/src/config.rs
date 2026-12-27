@@ -1,4 +1,5 @@
 use crate::dedup::core_name;
+use crate::dlna::model::{DEFAULT_DLNA_PORT, MAX_DLNA_PORT, MIN_DLNA_PORT};
 use crate::lan_control::model::{DEFAULT_LAN_PORT, MAX_LAN_PORT, MIN_LAN_PORT};
 use crate::standard_log;
 use serde::{Deserialize, Serialize};
@@ -507,6 +508,30 @@ pub struct Config {
     /// ✓ 存 AdapterName 而不是 IP/IfIndex：后两者随重连/换 DHCP 漂移，存下来等于「记住一个会变的值」。
     #[serde(default)]
     pub lan_control_interface: String,
+    /// DLNA 投播接收总开关。**默认关**：一旦开启即在局域网广播一台 DMR 设备，
+    /// 而投播请求没有身份验证——只有可信同网段才该打开。
+    #[serde(default)]
+    pub dlna_enabled: bool,
+    /// 投播侧 HTTP 端口（描述文档 / action / event 共用）。
+    /// ⚠ 裸 `#[serde(default)]` 会得到 0 ⇒ 归一化必须兜回默认端口。
+    #[serde(default = "default_dlna_port")]
+    pub dlna_port: u16,
+    /// 选定网卡的 `AdapterName`；空 = 自动（枚举命中校验属运行期，不在落盘侧做）。
+    /// ✓ 存 AdapterName 的判据同 `lan_control_interface`。
+    /// ⚠ 本字段只约束 SSDP 组播集合与 LOCATION 候选，✗ 不约束 TCP 监听面。
+    #[serde(default)]
+    pub dlna_interface: String,
+    /// 投播设备名（`friendlyName`）。空 = 渲染时兜产品名，兜底口径见 `dlna::model::friendly_name`。
+    #[serde(default)]
+    pub dlna_name: String,
+    /// mpv 可执行文件路径。空 = 起线时按固定顺序探测；非空须是绝对路径且 `.exe` 结尾。
+    #[serde(default)]
+    pub dlna_mpv_path: String,
+    /// 设备 UDN 的裸 UUID 串（不带 `uuid:` 前缀，前缀拼接见 `dlna::model::device_udn`）。
+    /// ✓ 首启为空时生成一次、只写一次，此后 ✗ 永不再变；归一化不碰本字段
+    ///   （改一次 = 在每台控制点的设备列表里留一条幽灵条目）。
+    #[serde(default)]
+    pub dlna_uuid: String,
 }
 
 fn default_true() -> bool {
@@ -552,6 +577,10 @@ fn default_battery_refresh_secs() -> u32 {
 /// `lan_control_port` 的 serde 默认值（复用 `DEFAULT_LAN_PORT`，单一来源）。
 fn default_lan_port() -> u16 {
     DEFAULT_LAN_PORT
+}
+/// `dlna_port` 的 serde 默认值（复用 `DEFAULT_DLNA_PORT`，单一来源）。
+fn default_dlna_port() -> u16 {
+    DEFAULT_DLNA_PORT
 }
 
 /// 各「字符串枚举」字段的合法取值（**单一来源**）——取自前端下拉框的
@@ -1014,6 +1043,44 @@ pub fn migrate_taskbar_drag(text: &str, c: &mut Config) -> bool {
     true
 }
 
+/// 投播设备名的字符上限。依据：DLNA 不给 `friendlyName` 定硬上限，64 够写「房间 + 产品名」
+/// 的常见命名，再长只是在控制点的窄列表里被截断——截断权交给自己，界面才不会显示半句。
+const DLNA_NAME_MAX_CHARS: usize = 64;
+
+/// `dlna_name` 的归一形态：剥控制字符 → trim → 截断到 `DLNA_NAME_MAX_CHARS`。
+/// 依据：设备名会进 SSDP 头与 `<friendlyName>` 标签，换行能把一条响应头拆成两条
+///   （响应分裂），其余控制字符让控制点显示成残缺名。
+/// ✓ 空串是合法值（渲染时兜产品名），✗ 不得在这里替用户决定名字。
+/// 位置：空值兜底在 `dlna::model::friendly_name`，本函数只做形态，两处口径不重叠。
+fn normalize_dlna_name(raw: &str) -> String {
+    let stripped: String = raw.chars().filter(|c| !c.is_control()).collect();
+    let trimmed = stripped.trim();
+    let cut: String = trimmed.chars().take(DLNA_NAME_MAX_CHARS).collect();
+    cut.trim_end().to_string()
+}
+
+/// `dlna_mpv_path` 的归一形态：空 → 空（= 起线时探测）；非空必须是「绝对路径 + `.exe`
+/// 后缀」，任一条不满足即回空串。
+/// ✓ 只判形态，✗ 不得 `exists()` / `metadata()`：`normalize_config` 是内存函数
+///   （不持锁、不做 I/O），存在性判定属起线腿。
+/// 依据：`.exe` 挡掉「选了目录 / 选了 mpv.conf」这一类误填；绝对路径挡掉相对 cwd 解析的
+///   歧义——拉起子进程时的 cwd 不是用户以为的那一个。
+fn normalize_dlna_mpv_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let path = std::path::Path::new(trimmed);
+    let is_exe = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
+    if path.is_absolute() && is_exe {
+        trimmed.to_string()
+    } else {
+        String::new()
+    }
+}
+
 /// 集中归一化：把「可从 `config.toml` / 前端直接写入」的字段收敛到应用支持的取值集合。
 ///
 /// **为什么需要它**：`log_level` / `popup_size` / `theme_mode` / `window_material` /
@@ -1066,6 +1133,29 @@ fn normalize_config(config: &mut Config) -> bool {
 
     if !(MIN_LAN_PORT..=MAX_LAN_PORT).contains(&config.lan_control_port) {
         config.lan_control_port = DEFAULT_LAN_PORT;
+        changed = true;
+    }
+
+    // DLNA 投播接收三档形态归一（字段注释在 `Config` 上，判据在各自的归一函数上）。
+    // 端口上下界与 LAN 同档（1024 以下是保留段，65535 是 `u16` 上界），越界一律回默认端口。
+    if !(MIN_DLNA_PORT..=MAX_DLNA_PORT).contains(&config.dlna_port) {
+        config.dlna_port = DEFAULT_DLNA_PORT;
+        changed = true;
+    }
+    // ✓ 三条字符串归一只做形态：网卡命中、mpv 存在性、设备名空值都属运行期判定。
+    let dlna_name = normalize_dlna_name(&config.dlna_name);
+    if dlna_name != config.dlna_name {
+        config.dlna_name = dlna_name;
+        changed = true;
+    }
+    let dlna_mpv_path = normalize_dlna_mpv_path(&config.dlna_mpv_path);
+    if dlna_mpv_path != config.dlna_mpv_path {
+        config.dlna_mpv_path = dlna_mpv_path;
+        changed = true;
+    }
+    let dlna_interface = config.dlna_interface.trim().to_string();
+    if dlna_interface != config.dlna_interface {
+        config.dlna_interface = dlna_interface;
         changed = true;
     }
 
@@ -1144,6 +1234,13 @@ impl Default for Config {
             lan_control_enabled: false,
             lan_control_port: default_lan_port(),
             lan_control_interface: String::new(),
+            // 投播接收：默认**关**，其余字段留空由归一化与运行期各自兜底
+            dlna_enabled: false,
+            dlna_port: default_dlna_port(),
+            dlna_interface: String::new(),
+            dlna_name: String::new(),
+            dlna_mpv_path: String::new(),
+            dlna_uuid: String::new(),
         }
     }
 }
@@ -1689,6 +1786,16 @@ macro_rules! for_each_config_field {
             lan_control_enabled,
             lan_control_port,
             lan_control_interface,
+            // ✓ 投播六字段同样要在清单里，否则设置页永远改不动；而唯一写入口是命令层的
+            //   `set_dlna_options`（T9），故 `update_config` 必须像 `guard_lan_fields` 那样
+            //   先把它们回填成后端真值再算差异——`dlna_uuid` 被页面旧快照覆盖一次，
+            //   就等于换了一台设备的 UDN（控制点列表堆幽灵条目）。
+            dlna_enabled,
+            dlna_port,
+            dlna_interface,
+            dlna_name,
+            dlna_mpv_path,
+            dlna_uuid,
         }
     };
 }
@@ -1875,12 +1982,13 @@ mod tests {
         clamp_display_name, config_lock_held, config_path, default_battery_refresh_secs,
         default_battery_thresholds, enqueue_persist, finalize_before_persist, flush_persist,
         fold_pinned_alias_into_device_names, merge_config, migrate_taskbar_drag,
-        migrate_taskbar_switch, normalize_config, parse_config_text, resolve_conn_kind_in,
-        resolve_device_name, resolve_device_name_in, resolve_device_type_in, revision_is_latest,
-        taskbar_devices_available, with_config, write_config_atomically, Config, PinnedDevice,
-        MAX_DISPLAY_NAME_CHARS, MERGED_FIELD_NAMES, PERSIST_DONE, PERSIST_QUEUED,
-        VALID_TASKBAR_POSITIONS,
+        migrate_taskbar_switch, normalize_config, normalize_dlna_mpv_path, normalize_dlna_name,
+        parse_config_text, resolve_conn_kind_in, resolve_device_name, resolve_device_name_in,
+        resolve_device_type_in, revision_is_latest, taskbar_devices_available, with_config,
+        write_config_atomically, Config, PinnedDevice, DLNA_NAME_MAX_CHARS, MAX_DISPLAY_NAME_CHARS,
+        MERGED_FIELD_NAMES, PERSIST_DONE, PERSIST_QUEUED, VALID_TASKBAR_POSITIONS,
     };
+    use crate::dlna::model::{DEFAULT_DLNA_PORT, MAX_DLNA_PORT, MIN_DLNA_PORT};
     use crate::lan_control::model::{DEFAULT_LAN_PORT, MAX_LAN_PORT, MIN_LAN_PORT};
     use std::sync::atomic::Ordering;
 
@@ -2361,6 +2469,167 @@ mod tests {
         assert!(
             !normalize_config(&mut cfg),
             "归一后再次调用不应报变化（幂等）"
+        );
+    }
+
+    // ── DLNA 投播接收：字段默认与归一化 ────────────────
+
+    /// 判据：未写 DLNA 字段的旧配置加载后必须「关闭 + 默认端口 + 四个空串」。
+    /// 可证伪：把某个 `#[serde(default)]` 删掉 ⇒ TOML 缺键直接反序列化失败；把
+    ///   `dlna_port` 的具名 default 换成裸 `#[serde(default)]` ⇒ 端口断言转红（拿到 0）。
+    #[test]
+    fn dlna_fields_default_to_disabled() {
+        let cfg: Config =
+            toml::from_str("auto_start = false\n").expect("缺字段必须走 serde default");
+        assert!(!cfg.dlna_enabled);
+        assert_eq!(cfg.dlna_port, DEFAULT_DLNA_PORT);
+        assert_eq!(cfg.dlna_interface, "");
+        assert_eq!(cfg.dlna_name, "");
+        assert_eq!(cfg.dlna_mpv_path, "");
+        assert_eq!(cfg.dlna_uuid, "");
+    }
+
+    /// 判据：投播默认端口必须与局域网控制端口**错开**，上下界则与 LAN 同档。
+    /// 可证伪：把 `DEFAULT_DLNA_PORT` 改成 `17890`（与 LAN 撞车）⇒ 第一条断言转红；
+    ///   把上下界常量各自改动而不与 LAN 对齐 ⇒ 后两条转红。
+    #[test]
+    fn dlna_port_constants_stay_aligned_with_lan() {
+        assert_ne!(
+            DEFAULT_DLNA_PORT, DEFAULT_LAN_PORT,
+            "两条服务腿要能在同机同时起，默认端口不得相同"
+        );
+        assert_eq!(MIN_DLNA_PORT, MIN_LAN_PORT);
+        assert_eq!(MAX_DLNA_PORT, MAX_LAN_PORT);
+    }
+
+    /// 判据：投播端口的下界 1024 与上界 65535 都是**闭区间**内的合法值，区间外的
+    ///   0 / 80 / 越界值一律兜回默认，且归一后幂等。
+    /// 可证伪：把区间写成 `..`（上界被排除）⇒ 上界断言转红；把上界抬高到 `u16::MAX + 1`
+    ///   之外的形态不可能存在，故上界这一半只能靠本条钉。
+    #[test]
+    fn normalize_config_clamps_invalid_dlna_port() {
+        for bad in [0u16, 80, 1023] {
+            let mut cfg = Config {
+                dlna_port: bad,
+                ..Config::default()
+            };
+            assert!(
+                normalize_config(&mut cfg),
+                "端口 {bad} 低于下界 {MIN_DLNA_PORT}，必须报告已替换"
+            );
+            assert_eq!(
+                cfg.dlna_port, DEFAULT_DLNA_PORT,
+                "越界端口 {bad} 必须回默认"
+            );
+            assert!(
+                !normalize_config(&mut cfg),
+                "归一后再次调用不应报变化（幂等）"
+            );
+        }
+        for good in [MIN_DLNA_PORT, 17891u16, MAX_DLNA_PORT] {
+            let mut cfg = Config {
+                dlna_port: good,
+                ..Config::default()
+            };
+            assert!(
+                !normalize_config(&mut cfg),
+                "合法端口 {good} 不应被报告替换"
+            );
+            assert_eq!(cfg.dlna_port, good, "边界值 {good} 必须原样保留");
+        }
+    }
+
+    /// 判据：设备名归一 = 剥控制字符 → trim → 截断到上限，且三步之后仍是幂等的。
+    /// 可证伪：删掉 `filter(is_control)` ⇒ 换行用例转红；删掉 `take` ⇒ 超长用例转红；
+    ///   把 `take` 写成按字节切 ⇒ CJK 用例 panic（字符边界）而立刻暴露。
+    #[test]
+    fn normalize_dlna_name_strips_trims_and_clamps() {
+        assert_eq!(normalize_dlna_name(""), "");
+        assert_eq!(normalize_dlna_name("   "), "");
+        assert_eq!(normalize_dlna_name(" 客厅音箱 "), "客厅音箱");
+        assert_eq!(
+            normalize_dlna_name("客厅\n音箱\r\t名"),
+            "客厅音箱名",
+            "控制字符必须被剥离而不是替换成空格"
+        );
+        let long = "名".repeat(DLNA_NAME_MAX_CHARS + 10);
+        let cut = normalize_dlna_name(&long);
+        assert_eq!(
+            cut.chars().count(),
+            DLNA_NAME_MAX_CHARS,
+            "按字符截断：CJK 不得被按字节切坏"
+        );
+        assert_eq!(cut, normalize_dlna_name(&cut), "归一必须是幂等的");
+        // 尾部空白被截断暴露出来时要再收一次，否则落盘值仍带尾空格（非不动点）。
+        assert_eq!(
+            normalize_dlna_name(&format!("{}{}", "a".repeat(DLNA_NAME_MAX_CHARS - 1), " b")),
+            "a".repeat(DLNA_NAME_MAX_CHARS - 1),
+            "截断点落在空格上时尾部空白必须收掉"
+        );
+    }
+
+    /// 判据：mpv 路径只认「绝对路径 + `.exe` 后缀」，其余形态一律回空串（= 探测）。
+    /// 可证伪：把 `is_absolute()` 或后缀判定删掉一条 ⇒ 对应分支转红；把后缀判定改成
+    ///   大小写敏感 ⇒ `.EXE` 用例转红。
+    #[test]
+    fn normalize_dlna_mpv_path_requires_absolute_exe() {
+        assert_eq!(normalize_dlna_mpv_path(""), "");
+        assert_eq!(normalize_dlna_mpv_path("   "), "");
+        assert_eq!(
+            normalize_dlna_mpv_path(r" C:\mpv\mpv.exe "),
+            r"C:\mpv\mpv.exe",
+            "绝对 + .exe 必须原样保留（只 trim）"
+        );
+        assert_eq!(
+            normalize_dlna_mpv_path(r"C:\mpv\mpv.EXE"),
+            r"C:\mpv\mpv.EXE",
+            "后缀判定大小写不敏感"
+        );
+        assert_eq!(
+            normalize_dlna_mpv_path(r"\\nas\share\mpv.exe"),
+            r"\\nas\share\mpv.exe",
+            "UNC 绝对路径同样合法"
+        );
+        assert_eq!(
+            normalize_dlna_mpv_path("mpv\\mpv.exe"),
+            "",
+            "相对路径必须回空"
+        );
+        assert_eq!(
+            normalize_dlna_mpv_path(r"C:\mpv\mpv"),
+            "",
+            "缺 .exe 后缀必须回空"
+        );
+        assert_eq!(normalize_dlna_mpv_path(r"C:\mpv"), "", "目录形态必须回空");
+        assert_eq!(
+            normalize_dlna_mpv_path(r"C:\mpv\mpv.conf"),
+            "",
+            "配置文件不是可执行体"
+        );
+    }
+
+    /// 判据：三条字符串归一都挂在 `normalize_config` 上（不是只测独立函数），
+    ///   且 `dlna_uuid` 永不被归一化触碰。
+    /// 可证伪：把任一分支从 `normalize_config` 里摘掉 ⇒ 对应断言转红；
+    ///   给 `dlna_uuid` 加一条 trim/清空支 ⇒ 最后一条断言转红。
+    #[test]
+    fn normalize_config_applies_dlna_branches_and_leaves_uuid() {
+        let uuid = "11111111-2222-4333-8444-555555555555".to_string();
+        let mut cfg = Config {
+            dlna_name: " 客厅\n音箱 ".to_string(),
+            dlna_mpv_path: r"C:\mpv\mpv".to_string(),
+            dlna_interface: "  eth-0  ".to_string(),
+            dlna_uuid: uuid.clone(),
+            ..Config::default()
+        };
+        assert!(normalize_config(&mut cfg), "三项脏值必须让归一化报告已替换");
+        assert_eq!(cfg.dlna_name, "客厅音箱");
+        assert_eq!(cfg.dlna_mpv_path, "", "非 .exe 绝对路径必须回落到探测档");
+        assert_eq!(cfg.dlna_interface, "eth-0");
+        assert_eq!(cfg.dlna_uuid, uuid, "UDN 一旦生成，归一化不得再动它");
+        assert!(
+            !normalize_config(&mut cfg),
+            "全部归一后不应再报变化（幂等，否则每次启动都写一次盘）"
         );
     }
 

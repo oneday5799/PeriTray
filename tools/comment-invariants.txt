@@ -81,11 +81,16 @@ src-tauri/src/commands.rs	fn check_material_support	✗	1
 src-tauri/src/commands.rs	fn devices_for_taskbar	✗	1
 src-tauri/src/commands.rs	fn devices_for_taskbar_within	✓	1
 src-tauri/src/commands.rs	fn devices_for_taskbar_within	✗	3
+src-tauri/src/commands.rs	fn dlna_admin_section_has_no_command_layer_config_write	✓	1
+src-tauri/src/commands.rs	fn dlna_admin_section_has_no_command_layer_config_write	✗	1
+src-tauri/src/commands.rs	fn dlna_admin_section_keeps_the_dist_wire_names	✗	1
 src-tauri/src/commands.rs	fn forced_refresh_ignores_a_perfectly_fresh_cache	✗	1
 src-tauri/src/commands.rs	fn get_config	✓	1
+src-tauri/src/commands.rs	fn get_dlna_status	✓	2
+src-tauri/src/commands.rs	fn get_dlna_status	✗	1
 src-tauri/src/commands.rs	fn get_lan_control_access_code	✓	2
 src-tauri/src/commands.rs	fn get_lan_control_access_code	✗	3
-src-tauri/src/commands.rs	fn get_lan_control_interfaces	✓	2
+src-tauri/src/commands.rs	fn get_lan_control_interfaces	✓	3
 src-tauri/src/commands.rs	fn get_lan_control_interfaces	✗	3
 src-tauri/src/commands.rs	fn get_lan_control_status	✓	2
 src-tauri/src/commands.rs	fn get_lan_control_status	✗	1
@@ -97,6 +102,8 @@ src-tauri/src/commands.rs	fn get_pinned_taskbar_list	✓	1
 src-tauri/src/commands.rs	fn get_pinned_taskbar_list	✗	1
 src-tauri/src/commands.rs	fn get_taskbar_devices	✓	1
 src-tauri/src/commands.rs	fn get_taskbar_devices	✗	2
+src-tauri/src/commands.rs	fn guard_lan_fields	✓	1
+src-tauri/src/commands.rs	fn guard_lan_fields	✗	2
 src-tauri/src/commands.rs	fn lan_access_code_boundary_table	✗	3
 src-tauri/src/commands.rs	fn lan_admin_blocking_legs_stay_wrapped_and_async	✓	2
 src-tauri/src/commands.rs	fn lan_admin_blocking_legs_stay_wrapped_and_async	✗	1
@@ -105,6 +112,8 @@ src-tauri/src/commands.rs	fn lan_admin_section_has_no_command_layer_config_write
 src-tauri/src/commands.rs	fn music_switch_session	✓	2
 src-tauri/src/commands.rs	fn music_switch_session	✗	2
 src-tauri/src/commands.rs	fn non_empty_device_cache_does_not_requery	✓	1
+src-tauri/src/commands.rs	fn open_bt_settings	✓	3
+src-tauri/src/commands.rs	fn open_bt_settings	✗	1
 src-tauri/src/commands.rs	fn open_url	✓	2
 src-tauri/src/commands.rs	fn parse_whole_pack	✓	1
 src-tauri/src/commands.rs	fn parse_whole_pack	✗	1
@@ -113,14 +122,20 @@ src-tauri/src/commands.rs	fn pin_name_resolution_is_none_when_the_device_is_abse
 src-tauri/src/commands.rs	fn pinned_taskbar_entry	✓	1
 src-tauri/src/commands.rs	fn pinned_toggle_adds_then_removes	✓	1
 src-tauri/src/commands.rs	fn pinned_toggle_is_the_inverse_of_the_display_predicate	✓	1
+src-tauri/src/commands.rs	fn probe_dlna_mpv	✓	2
+src-tauri/src/commands.rs	fn probe_dlna_mpv	✗	2
 src-tauri/src/commands.rs	fn read_stored_code	✓	6
 src-tauri/src/commands.rs	fn read_stored_code	✗	6
 src-tauri/src/commands.rs	fn remote_music_state_wire_is_six_keys_with_hex_string_cover	✓	2
 src-tauri/src/commands.rs	fn remote_music_state_wire_is_six_keys_with_hex_string_cover	✗	2
+src-tauri/src/commands.rs	fn reset_lan_control_access_code	✓	2
+src-tauri/src/commands.rs	fn reset_lan_control_access_code	✗	3
 src-tauri/src/commands.rs	fn resolve_pin_key_by_name	✓	1
 src-tauri/src/commands.rs	fn resolve_pin_key_by_name	✗	1
 src-tauri/src/commands.rs	fn set_device_info	✓	1
 src-tauri/src/commands.rs	fn set_device_info	✗	1
+src-tauri/src/commands.rs	fn set_dlna_options	✓	2
+src-tauri/src/commands.rs	fn set_dlna_options	✗	2
 src-tauri/src/commands.rs	fn set_hotkey_config	✗	2
 src-tauri/src/commands.rs	fn set_lan_control_access_code	✓	3
 src-tauri/src/commands.rs	fn set_lan_control_access_code	✗	4
@@ -135,9 +150,12 @@ src-tauri/src/commands.rs	fn toggle_taskbar_device_pin	✗	3
 src-tauri/src/commands.rs	fn ttl_decides_between_cache_and_live_query	✓	1
 src-tauri/src/commands.rs	fn update_config	✓	3
 src-tauri/src/commands.rs	fn update_config	✗	3
+src-tauri/src/commands.rs	fn update_config_preserves_dlna_fields_from_the_backend	✗	3
 src-tauri/src/commands.rs	fn update_config_preserves_lan_fields_from_the_backend	✗	3
 src-tauri/src/commands.rs	mod tests	✗	1
 src-tauri/src/config.rs	const CONFIG_LOAD_ERROR	✗	1
+src-tauri/src/config.rs	const DLNA_NAME_MAX_CHARS	✓	1
+src-tauri/src/config.rs	const DLNA_NAME_MAX_CHARS	✗	1
 src-tauri/src/config.rs	const VALID_LANGUAGES	✗	1
 src-tauri/src/config.rs	const VALID_THEME_MODES	✓	1
 src-tauri/src/config.rs	const VALID_THEME_MODES	✗	1
@@ -174,16 +192,18 @@ src-tauri/src/config.rs	fn load_path_normalizes_invalid_language	✓	1
 src-tauri/src/config.rs	fn matches_pinned_taskbar	✓	1
 src-tauri/src/config.rs	fn migrate_taskbar_position_value	✓	1
 src-tauri/src/config.rs	fn migrate_taskbar_position_value	✗	1
-src-tauri/src/config.rs	fn migrate_taskbar_switch	✓	7
-src-tauri/src/config.rs	fn migrate_taskbar_switch	✗	6
+src-tauri/src/config.rs	fn migrate_taskbar_switch	✓	9
+src-tauri/src/config.rs	fn migrate_taskbar_switch	✗	8
 src-tauri/src/config.rs	fn migration_is_noop_for_fresh_install	✓	1
 src-tauri/src/config.rs	fn migration_opens_switch_for_legacy_config_with_devices	✗	1
 src-tauri/src/config.rs	fn migration_touches_nothing_but_the_switch	✓	1
-src-tauri/src/config.rs	fn normalize_config	✓	2
+src-tauri/src/config.rs	fn normalize_config	✓	3
+src-tauri/src/config.rs	fn normalize_config_applies_dlna_branches_and_leaves_uuid	✓	1
 src-tauri/src/config.rs	fn normalize_config_backfills_core_name_key_for_legacy_entry	✓	1
-src-tauri/src/config.rs	fn normalize_config_clamps_invalid_lan_port	✓	1
 src-tauri/src/config.rs	fn normalize_config_keeps_valid_values_untouched	✓	1
 src-tauri/src/config.rs	fn normalize_config_replaces_invalid_values_field_by_field	✓	1
+src-tauri/src/config.rs	fn normalize_dlna_name	✓	1
+src-tauri/src/config.rs	fn normalize_dlna_name	✗	1
 src-tauri/src/config.rs	fn parse_config_text	✓	2
 src-tauri/src/config.rs	fn persist_queue_contract_never_loses_a_job	✓	1
 src-tauri/src/config.rs	fn rename_heals_every_existing_form_of_the_same_device	✗	1
@@ -212,6 +232,7 @@ src-tauri/src/config.rs	fn taskbar_position_accepts_all_six_values_verbatim	✓	
 src-tauri/src/config.rs	fn taskbar_position_accepts_all_six_values_verbatim	✗	1
 src-tauri/src/config.rs	fn taskbar_position_defaults_to_auto_right	✓	1
 src-tauri/src/config.rs	fn window_material_accepts_all_four_values_verbatim	✓	1
+src-tauri/src/config.rs	fn write_config_atomically	✓	1
 src-tauri/src/device_identity.rs	const C	✓	2
 src-tauri/src/device_identity.rs	const C	✗	2
 src-tauri/src/device_identity.rs	const CID	✓	3
@@ -265,6 +286,532 @@ src-tauri/src/device_identity.rs	fn resolved_display_name	✗	3
 src-tauri/src/device_identity.rs	fn selectable_devices_keep_entries_without_any_data	✗	1
 src-tauri/src/device_identity.rs	fn set_phone	✗	1
 src-tauri/src/device.rs	fn wireless_24g_kind_accepts_driver_type_literals	✗	1
+src-tauri/src/dlna/events.rs	<file>	✓	2
+src-tauri/src/dlna/events.rs	<file>	✗	1
+src-tauri/src/dlna/events.rs	const CMS_VARS	✗	1
+src-tauri/src/dlna/events.rs	const EVENT_NS	✗	1
+src-tauri/src/dlna/events.rs	const FIRST_PUSH_DELAY_MS	✗	1
+src-tauri/src/dlna/events.rs	const MAX_NOTIFY_FAILURES	✗	1
+src-tauri/src/dlna/events.rs	const NOTIFY_HEAD_BYTES	✓	1
+src-tauri/src/dlna/events.rs	const POSITION_VARS	✗	2
+src-tauri/src/dlna/events.rs	const RCS_VARS	✓	1
+src-tauri/src/dlna/events.rs	const RCS_VARS	✗	1
+src-tauri/src/dlna/events.rs	fn build_event_body	✓	3
+src-tauri/src/dlna/events.rs	fn build_event_body	✗	1
+src-tauri/src/dlna/events.rs	fn callback	✓	1
+src-tauri/src/dlna/events.rs	fn callback_host_allowed	✓	1
+src-tauri/src/dlna/events.rs	fn callback_host_allowed	✗	1
+src-tauri/src/dlna/events.rs	fn diff_props	✓	2
+src-tauri/src/dlna/events.rs	fn diff_props	✗	2
+src-tauri/src/dlna/events.rs	fn diff_pushes_gate_on_seq_change_and_service_kind	✗	2
+src-tauri/src/dlna/events.rs	fn dispatch_job	✗	2
+src-tauri/src/dlna/events.rs	fn event_body_snapshots_match_the_blueprint_frames	✗	1
+src-tauri/src/dlna/events.rs	fn fail_job	✓	2
+src-tauri/src/dlna/events.rs	fn fail_job	✗	3
+src-tauri/src/dlna/events.rs	fn finish_job	✗	1
+src-tauri/src/dlna/events.rs	fn first_push_fires_once_after_the_delay	✓	1
+src-tauri/src/dlna/events.rs	fn first_push_fires_once_after_the_delay	✗	2
+src-tauri/src/dlna/events.rs	fn handle_renew	✓	1
+src-tauri/src/dlna/events.rs	fn handle_renew	✗	1
+src-tauri/src/dlna/events.rs	fn handle_subscribe	✓	5
+src-tauri/src/dlna/events.rs	fn handle_subscribe	✗	3
+src-tauri/src/dlna/events.rs	fn handle_unsubscribe	✓	1
+src-tauri/src/dlna/events.rs	fn handle_unsubscribe	✗	1
+src-tauri/src/dlna/events.rs	fn len	✓	1
+src-tauri/src/dlna/events.rs	fn len	✗	1
+src-tauri/src/dlna/events.rs	fn notify_frame	✓	1
+src-tauri/src/dlna/events.rs	fn notify_frame	✗	1
+src-tauri/src/dlna/events.rs	fn parse_callback	✓	1
+src-tauri/src/dlna/events.rs	fn parse_callback	✗	1
+src-tauri/src/dlna/events.rs	fn parse_timeout	✓	4
+src-tauri/src/dlna/events.rs	fn parse_timeout	✗	2
+src-tauri/src/dlna/events.rs	fn position_props	✗	1
+src-tauri/src/dlna/events.rs	fn position_ticks_gate_on_first_push_interval_and_watermark	✗	1
+src-tauri/src/dlna/events.rs	fn run_event_loop	✓	2
+src-tauri/src/dlna/events.rs	fn run_event_loop	✗	1
+src-tauri/src/dlna/events.rs	fn send_notify	✓	1
+src-tauri/src/dlna/events.rs	fn send_notify_fails_fast_on_unreachable_callback	✗	1
+src-tauri/src/dlna/events.rs	fn set_interfaces	✗	1
+src-tauri/src/dlna/events.rs	fn sid_hint	✓	2
+src-tauri/src/dlna/events.rs	fn sid_hint	✗	4
+src-tauri/src/dlna/events.rs	fn skip_job	✓	1
+src-tauri/src/dlna/events.rs	fn skip_job	✗	1
+src-tauri/src/dlna/events.rs	fn strict_ipv4	✓	2
+src-tauri/src/dlna/events.rs	fn strict_ipv4	✗	3
+src-tauri/src/dlna/events.rs	fn svc_tag	✓	1
+src-tauri/src/dlna/events.rs	fn svc_tag	✗	1
+src-tauri/src/dlna/events.rs	fn take_jobs	✓	2
+src-tauri/src/dlna/events.rs	fn take_jobs	✗	1
+src-tauri/src/dlna/events.rs	fn take_position_jobs	✓	2
+src-tauri/src/dlna/events.rs	fn take_position_jobs	✗	1
+src-tauri/src/dlna/events.rs	fn transport_identity	✓	2
+src-tauri/src/dlna/events.rs	fn transport_identity	✗	4
+src-tauri/src/dlna/events.rs	fn transport_identity_ignores_the_ticking_position	✗	1
+src-tauri/src/dlna/events.rs	fn v4	✗	1
+src-tauri/src/dlna/events.rs	fn validate_callbacks	✗	1
+src-tauri/src/dlna/events.rs	fn validate_callbacks_follows_the_injected_interface_table	✗	1
+src-tauri/src/dlna/events.rs	fn validate_callbacks_uses_the_real_prefix_not_an_octet_guess	✗	1
+src-tauri/src/dlna/events.rs	fn with_interfaces	✓	2
+src-tauri/src/dlna/events.rs	fn with_interfaces	✗	2
+src-tauri/src/dlna/httpd.rs	<file>	✓	3
+src-tauri/src/dlna/httpd.rs	<file>	✗	2
+src-tauri/src/dlna/httpd.rs	const NET_REFRESH	✓	1
+src-tauri/src/dlna/httpd.rs	const NET_REFRESH	✗	1
+src-tauri/src/dlna/httpd.rs	const REFILL_WINDOW	✗	1
+src-tauri/src/dlna/httpd.rs	fn callback_hdr	✓	2
+src-tauri/src/dlna/httpd.rs	fn callback_hdr	✗	1
+src-tauri/src/dlna/httpd.rs	fn close_conn	✗	1
+src-tauri/src/dlna/httpd.rs	fn closed	✗	1
+src-tauri/src/dlna/httpd.rs	fn empty_callback_header_value_is_a_bad_request	✗	1
+src-tauri/src/dlna/httpd.rs	fn endpoint_table_covers_every_declared_url	✗	1
+src-tauri/src/dlna/httpd.rs	fn event_call	✓	1
+src-tauri/src/dlna/httpd.rs	fn event_call	✗	3
+src-tauri/src/dlna/httpd.rs	fn gate	✓	2
+src-tauri/src/dlna/httpd.rs	fn header_of	✓	1
+src-tauri/src/dlna/httpd.rs	fn header_of	✗	1
+src-tauri/src/dlna/httpd.rs	fn header_opt	✗	1
+src-tauri/src/dlna/httpd.rs	fn host_addr	✓	3
+src-tauri/src/dlna/httpd.rs	fn missing_peer_address_fails_closed	✗	1
+src-tauri/src/dlna/httpd.rs	fn net_table_refresh_is_single_flight_with_a_clock_backstop	✓	1
+src-tauri/src/dlna/httpd.rs	fn net_table_refresh_is_single_flight_with_a_clock_backstop	✗	1
+src-tauri/src/dlna/httpd.rs	fn nets_stale	✓	2
+src-tauri/src/dlna/httpd.rs	fn nets_stale	✗	1
+src-tauri/src/dlna/httpd.rs	fn new	✓	2
+src-tauri/src/dlna/httpd.rs	fn new	✗	2
+src-tauri/src/dlna/httpd.rs	fn oversized_soap_body_is_capped	✗	1
+src-tauri/src/dlna/httpd.rs	fn peer_of	✓	1
+src-tauri/src/dlna/httpd.rs	fn refresh_nets	✓	1
+src-tauri/src/dlna/httpd.rs	fn refresh_nets	✗	1
+src-tauri/src/dlna/httpd.rs	fn route	✗	1
+src-tauri/src/dlna/httpd.rs	fn router	✓	1
+src-tauri/src/dlna/httpd.rs	fn router	✗	1
+src-tauri/src/dlna/httpd.rs	fn serve	✓	4
+src-tauri/src/dlna/httpd.rs	fn soap_call	✓	4
+src-tauri/src/dlna/httpd.rs	fn soap_call	✗	4
+src-tauri/src/dlna/httpd.rs	fn stalled_soap_body_times_out_with_408	✓	1
+src-tauri/src/dlna/httpd.rs	fn subreject_status	✓	3
+src-tauri/src/dlna/httpd.rs	fn subscribe_returns_503_when_the_table_is_full	✗	1
+src-tauri/src/dlna/httpd.rs	fn subscribe_without_callback_is_rejected_with_412	✗	1
+src-tauri/src/dlna/httpd.rs	fn take	✓	5
+src-tauri/src/dlna/httpd.rs	fn take	✗	4
+src-tauri/src/dlna/httpd.rs	fn unknown_sid_is_refused_on_all_three_renew_legs	✗	1
+src-tauri/src/dlna/httpd.rs	fn xml_response	✓	1
+src-tauri/src/dlna/httpd.rs	fn xml_response	✗	1
+src-tauri/src/dlna/mod.rs	<file>	✓	3
+src-tauri/src/dlna/mod.rs	<file>	✗	2
+src-tauri/src/dlna/mod.rs	const SUPERVISOR	✗	1
+src-tauri/src/dlna/mod.rs	fn desired_from_config	✓	2
+src-tauri/src/dlna/mod.rs	fn desired_from_config	✗	3
+src-tauri/src/dlna/mod.rs	fn install	✓	4
+src-tauri/src/dlna/mod.rs	fn install	✗	1
+src-tauri/src/dlna/mod.rs	mod ssdp	✓	1
+src-tauri/src/dlna/mod.rs	mod ssdp	✗	1
+src-tauri/src/dlna/model.rs	<file>	✗	1
+src-tauri/src/dlna/model.rs	const ACTOR_QUEUE	✗	1
+src-tauri/src/dlna/model.rs	const ERROR_CODES	✓	1
+src-tauri/src/dlna/model.rs	const MAX_CONCURRENT_CONNS	✓	1
+src-tauri/src/dlna/model.rs	const MAX_DLNA_PORT	✓	6
+src-tauri/src/dlna/model.rs	const MAX_DLNA_PORT	✗	7
+src-tauri/src/dlna/model.rs	const PIPE_NAME	✓	1
+src-tauri/src/dlna/model.rs	const SRC	✓	1
+src-tauri/src/dlna/model.rs	const TOKEN_BUCKET_RATE	✓	1
+src-tauri/src/dlna/model.rs	fn canonical_code	✓	1
+src-tauri/src/dlna/model.rs	fn device_udn	✓	2
+src-tauri/src/dlna/model.rs	fn device_udn	✗	2
+src-tauri/src/dlna/model.rs	fn error_key	✓	1
+src-tauri/src/dlna/model.rs	fn error_key	✗	2
+src-tauri/src/dlna/model.rs	fn every_dlna_error_key_exists_in_both_packs	✗	1
+src-tauri/src/dlna/model.rs	fn friendly_name	✓	1
+src-tauri/src/dlna/model.rs	fn make_error	✗	1
+src-tauri/src/dlna/model.rs	fn phase_serializes_snake_case	✓	2
+src-tauri/src/dlna/model.rs	fn phase_serializes_snake_case	✗	2
+src-tauri/src/dlna/mpv_install.rs	<file>	✓	1
+src-tauri/src/dlna/mpv_install.rs	<file>	✗	5
+src-tauri/src/dlna/mpv_install.rs	const INSTALL_TIMEOUT_SECS	✓	1
+src-tauri/src/dlna/mpv_install.rs	const INSTALL_TIMEOUT_SECS	✗	1
+src-tauri/src/dlna/mpv_install.rs	const MPV_EXE_MAX_DEPTH	✗	4
+src-tauri/src/dlna/mpv_install.rs	const PHASE_VERIFYING	✓	1
+src-tauri/src/dlna/mpv_install.rs	const PHASE_VERIFYING	✗	1
+src-tauri/src/dlna/mpv_install.rs	const PINNED_BYTES	✗	1
+src-tauri/src/dlna/mpv_install.rs	const PROXY_VALUE_MAX_U16S	✗	2
+src-tauri/src/dlna/mpv_install.rs	const TOOL_GRACE_SECS	✗	1
+src-tauri/src/dlna/mpv_install.rs	const TOOL_POLL_MS	✗	2
+src-tauri/src/dlna/mpv_install.rs	fn adopt	✗	1
+src-tauri/src/dlna/mpv_install.rs	fn backup impl	✗	1
+src-tauri/src/dlna/mpv_install.rs	fn build_curl_args	✓	2
+src-tauri/src/dlna/mpv_install.rs	fn build_curl_args	✗	3
+src-tauri/src/dlna/mpv_install.rs	fn build_tar_args	✗	2
+src-tauri/src/dlna/mpv_install.rs	fn busy_flag_rejects_second_run	✗	4
+src-tauri/src/dlna/mpv_install.rs	fn claim	✗	1
+src-tauri/src/dlna/mpv_install.rs	fn classify_curl_failure	✗	1
+src-tauri/src/dlna/mpv_install.rs	fn cleanup	✗	1
+src-tauri/src/dlna/mpv_install.rs	fn curl_args_carry_pin_resume_and_timeout	✗	1
+src-tauri/src/dlna/mpv_install.rs	fn curl_once	✗	1
+src-tauri/src/dlna/mpv_install.rs	fn delete_part	✗	2
+src-tauri/src/dlna/mpv_install.rs	fn execute	✗	1
+src-tauri/src/dlna/mpv_install.rs	fn failure_tiers_split_no_tool_from_net	✗	1
+src-tauri/src/dlna/mpv_install.rs	fn file_bytes	✗	1
+src-tauri/src/dlna/mpv_install.rs	fn find_mpv_exe	✗	1
+src-tauri/src/dlna/mpv_install.rs	fn parse_system_proxy	✓	2
+src-tauri/src/dlna/mpv_install.rs	fn parse_system_proxy	✗	1
+src-tauri/src/dlna/mpv_install.rs	fn pinned_url_and_bytes_move_as_a_pair	✗	1
+src-tauri/src/dlna/mpv_install.rs	fn progress_events_ordered_downloading_then_extracting_then_verifying	✗	2
+src-tauri/src/dlna/mpv_install.rs	fn proxy	✗	3
+src-tauri/src/dlna/mpv_install.rs	fn read_proxy_server_value	✗	1
+src-tauri/src/dlna/mpv_install.rs	fn read_registry_proxy	✗	1
+src-tauri/src/dlna/mpv_install.rs	fn rollback_restores_old_dir_on_move_failure	✗	1
+src-tauri/src/dlna/mpv_install.rs	fn run	✓	1
+src-tauri/src/dlna/mpv_install.rs	fn run	✗	5
+src-tauri/src/dlna/mpv_install.rs	fn run_tool_reports_missing_tool_by_create_failure	✗	1
+src-tauri/src/dlna/mpv_install.rs	fn sample_pct	✗	1
+src-tauri/src/dlna/mpv_install.rs	fn sample_pct_saturates_below_hundred	✗	1
+src-tauri/src/dlna/mpv_install.rs	fn scan	✗	1
+src-tauri/src/dlna/mpv_install.rs	fn size_gate_redownloads_once_then_fails	✗	1
+src-tauri/src/dlna/mpv_install.rs	fn tar_args_pair_content_probe_with_out_dir	✗	1
+src-tauri/src/dlna/mpv_install.rs	fn tar_once	✗	1
+src-tauri/src/dlna/mpv_install.rs	fn tool_program_pins_the_absolute_system_copy	✗	2
+src-tauri/src/dlna/mpv_install.rs	fn verify_failure_stops_before_adoption	✗	1
+src-tauri/src/dlna/mpv_install.rs	fn version_of	✗	2
+src-tauri/src/dlna/mpv_install.rs	fn writeback_opts	✗	2
+src-tauri/src/dlna/mpv_install.rs	fn zip_layout_search_three_depths_and_miss	✗	1
+src-tauri/src/dlna/mpv.rs	<file>	✓	2
+src-tauri/src/dlna/mpv.rs	<file>	✗	3
+src-tauri/src/dlna/mpv.rs	<file> impl	✓	2
+src-tauri/src/dlna/mpv.rs	<file> impl	✗	1
+src-tauri/src/dlna/mpv.rs	const CONNECT_RETRY_MS	✓	1
+src-tauri/src/dlna/mpv.rs	const CONNECT_RETRY_MS	✗	2
+src-tauri/src/dlna/mpv.rs	const ERROR_PIPE_BUSY	✓	2
+src-tauri/src/dlna/mpv.rs	const ERROR_PIPE_BUSY	✗	2
+src-tauri/src/dlna/mpv.rs	const OBSERVED	✓	3
+src-tauri/src/dlna/mpv.rs	const ORPHAN_POLL_MS	✓	1
+src-tauri/src/dlna/mpv.rs	const SETUP_ROUNDS	✓	1
+src-tauri/src/dlna/mpv.rs	const SETUP_ROUNDS	✗	1
+src-tauri/src/dlna/mpv.rs	fn a_spawned_child_lives_and_dies_inside_the_job	✗	1
+src-tauri/src/dlna/mpv.rs	fn abort_spawned	✓	1
+src-tauri/src/dlna/mpv.rs	fn abort_spawned	✗	3
+src-tauri/src/dlna/mpv.rs	fn child_pid	✓	1
+src-tauri/src/dlna/mpv.rs	fn child_pid	✗	2
+src-tauri/src/dlna/mpv.rs	fn clamp_volume	✓	1
+src-tauri/src/dlna/mpv.rs	fn clamp_volume	✗	1
+src-tauri/src/dlna/mpv.rs	fn connect_and_install	✓	1
+src-tauri/src/dlna/mpv.rs	fn connect_and_install	✗	1
+src-tauri/src/dlna/mpv.rs	fn connect_with_retry	✗	1
+src-tauri/src/dlna/mpv.rs	fn decode_line	✓	2
+src-tauri/src/dlna/mpv.rs	fn dispatch	✗	1
+src-tauri/src/dlna/mpv.rs	fn drop	✓	1
+src-tauri/src/dlna/mpv.rs	fn drop	✗	1
+src-tauri/src/dlna/mpv.rs	fn emit	✓	3
+src-tauri/src/dlna/mpv.rs	fn emit	✗	1
+src-tauri/src/dlna/mpv.rs	fn ensure_running_gated	✓	3
+src-tauri/src/dlna/mpv.rs	fn frame_line	✓	1
+src-tauri/src/dlna/mpv.rs	fn frame_line	✗	1
+src-tauri/src/dlna/mpv.rs	fn frame_line_no_id	✓	3
+src-tauri/src/dlna/mpv.rs	fn frame_shell	✗	1
+src-tauri/src/dlna/mpv.rs	fn handshake_and_command_frames_share_one_shell	✓	2
+src-tauri/src/dlna/mpv.rs	fn job_handle	✓	2
+src-tauri/src/dlna/mpv.rs	fn job_handle	✗	1
+src-tauri/src/dlna/mpv.rs	fn new impl	✓	2
+src-tauri/src/dlna/mpv.rs	fn new impl	✗	1
+src-tauri/src/dlna/mpv.rs	fn pause	✓	1
+src-tauri/src/dlna/mpv.rs	fn pause	✗	1
+src-tauri/src/dlna/mpv.rs	fn pipe_name	✓	1
+src-tauri/src/dlna/mpv.rs	fn pipe_name	✗	1
+src-tauri/src/dlna/mpv.rs	fn process_exited	✓	2
+src-tauri/src/dlna/mpv.rs	fn process_exited	✗	2
+src-tauri/src/dlna/mpv.rs	fn quit	✓	4
+src-tauri/src/dlna/mpv.rs	fn quit	✗	2
+src-tauri/src/dlna/mpv.rs	fn quit_and_ensure_running_share_one_connect_gate	✗	1
+src-tauri/src/dlna/mpv.rs	fn reap_orphan	✓	1
+src-tauri/src/dlna/mpv.rs	fn reap_orphan_shakes_hands_with_the_existing_pipe	✓	1
+src-tauri/src/dlna/mpv.rs	fn reap_orphan_shakes_hands_with_the_existing_pipe	✗	2
+src-tauri/src/dlna/mpv.rs	fn request	✗	1
+src-tauri/src/dlna/mpv.rs	fn run_ipc_loop_returns_when_the_pipe_breaks	✗	1
+src-tauri/src/dlna/mpv.rs	fn seek_seconds	✗	1
+src-tauri/src/dlna/mpv.rs	fn serve_mock	✓	1
+src-tauri/src/dlna/mpv.rs	fn set_exe_path	✗	1
+src-tauri/src/dlna/mpv.rs	fn set_mute	✓	2
+src-tauri/src/dlna/mpv.rs	fn set_mute	✗	1
+src-tauri/src/dlna/mpv.rs	fn set_volume	✗	1
+src-tauri/src/dlna/mpv.rs	fn spawn_args	✓	2
+src-tauri/src/dlna/mpv.rs	fn spawn_args	✗	2
+src-tauri/src/dlna/mpv.rs	fn spawn_args_are_the_ruling_verbatim_and_do_not_mask_user_config	✗	1
+src-tauri/src/dlna/mpv.rs	fn spawn_process	✓	1
+src-tauri/src/dlna/mpv.rs	fn spawn_process	✗	1
+src-tauri/src/dlna/mpv.rs	fn stubbed	✗	1
+src-tauri/src/dlna/mpv.rs	fn take	✓	5
+src-tauri/src/dlna/mpv.rs	fn take	✗	5
+src-tauri/src/dlna/mpv.rs	fn the_job_object_carries_the_kill_on_close_bit	✓	1
+src-tauri/src/dlna/mpv.rs	mod tests	✓	1
+src-tauri/src/dlna/renderer.rs	<file>	✓	4
+src-tauri/src/dlna/renderer.rs	<file>	✗	3
+src-tauri/src/dlna/renderer.rs	const MAX_TITLE_CHARS	✗	1
+src-tauri/src/dlna/renderer.rs	const MAX_VOLUME	✓	1
+src-tauri/src/dlna/renderer.rs	const MAX_VOLUME	✗	2
+src-tauri/src/dlna/renderer.rs	const MAX_VOLUME impl	✓	2
+src-tauri/src/dlna/renderer.rs	const MAX_VOLUME impl	✗	1
+src-tauri/src/dlna/renderer.rs	const RE	✓	3
+src-tauri/src/dlna/renderer.rs	const RE	✗	3
+src-tauri/src/dlna/renderer.rs	const STATE_NO_MEDIA	✗	1
+src-tauri/src/dlna/renderer.rs	const STATUS_ERROR	✗	1
+src-tauri/src/dlna/renderer.rs	fn actions	✓	2
+src-tauri/src/dlna/renderer.rs	fn actions	✗	2
+src-tauri/src/dlna/renderer.rs	fn apply	✓	1
+src-tauri/src/dlna/renderer.rs	fn arm_fallback	✗	1
+src-tauri/src/dlna/renderer.rs	fn autoplay_fires_only_after_the_window	✗	1
+src-tauri/src/dlna/renderer.rs	fn clamp_title	✓	1
+src-tauri/src/dlna/renderer.rs	fn clamp_title	✗	1
+src-tauri/src/dlna/renderer.rs	fn clock_text	✓	1
+src-tauri/src/dlna/renderer.rs	fn clock_text	✗	1
+src-tauri/src/dlna/renderer.rs	fn code	✓	1
+src-tauri/src/dlna/renderer.rs	fn code	✗	1
+src-tauri/src/dlna/renderer.rs	fn decode_numeric_refs	✗	1
+src-tauri/src/dlna/renderer.rs	fn didl_title	✓	1
+src-tauri/src/dlna/renderer.rs	fn didl_title	✗	1
+src-tauri/src/dlna/renderer.rs	fn fault	✓	2
+src-tauri/src/dlna/renderer.rs	fn fault	✗	1
+src-tauri/src/dlna/renderer.rs	fn loaded	✓	1
+src-tauri/src/dlna/renderer.rs	fn loaded	✗	1
+src-tauri/src/dlna/renderer.rs	fn lock_machine	✓	1
+src-tauri/src/dlna/renderer.rs	fn lock_machine	✗	1
+src-tauri/src/dlna/renderer.rs	fn machine	✓	2
+src-tauri/src/dlna/renderer.rs	fn mark_broken	✓	1
+src-tauri/src/dlna/renderer.rs	fn mark_broken	✗	1
+src-tauri/src/dlna/renderer.rs	fn master_channel	✓	1
+src-tauri/src/dlna/renderer.rs	fn master_channel	✗	3
+src-tauri/src/dlna/renderer.rs	fn new	✓	1
+src-tauri/src/dlna/renderer.rs	fn new	✗	1
+src-tauri/src/dlna/renderer.rs	fn play	✓	2
+src-tauri/src/dlna/renderer.rs	fn play	✗	2
+src-tauri/src/dlna/renderer.rs	fn play_cancels_the_autoplay_intent_only	✗	3
+src-tauri/src/dlna/renderer.rs	fn position_ticks_do_not_bump_the_event_seq	✗	1
+src-tauri/src/dlna/renderer.rs	fn replace	✓	1
+src-tauri/src/dlna/renderer.rs	fn replace	✗	1
+src-tauri/src/dlna/renderer.rs	fn seek_rel	✓	2
+src-tauri/src/dlna/renderer.rs	fn seek_rel	✗	1
+src-tauri/src/dlna/renderer.rs	fn seq	✓	2
+src-tauri/src/dlna/renderer.rs	fn seq	✗	2
+src-tauri/src/dlna/renderer.rs	fn seq_advances_only_on_real_change	✗	1
+src-tauri/src/dlna/renderer.rs	fn set_mute	✓	1
+src-tauri/src/dlna/renderer.rs	fn set_mute	✗	2
+src-tauri/src/dlna/renderer.rs	fn set_uri	✓	3
+src-tauri/src/dlna/renderer.rs	fn set_uri	✗	4
+src-tauri/src/dlna/renderer.rs	fn set_volume	✓	1
+src-tauri/src/dlna/renderer.rs	fn set_volume	✗	1
+src-tauri/src/dlna/renderer.rs	fn settle	✓	1
+src-tauri/src/dlna/renderer.rs	fn snapshot	✓	1
+src-tauri/src/dlna/renderer.rs	fn stale_idle_yields_to_advancing_position	✓	1
+src-tauri/src/dlna/renderer.rs	fn stale_idle_yields_to_advancing_position	✗	1
+src-tauri/src/dlna/renderer.rs	fn stale_timers_never_touch_the_machine	✓	1
+src-tauri/src/dlna/renderer.rs	fn stale_timers_never_touch_the_machine	✗	2
+src-tauri/src/dlna/renderer.rs	fn state_var	✓	3
+src-tauri/src/dlna/renderer.rs	fn state_var	✗	3
+src-tauri/src/dlna/renderer.rs	fn state_var_key_names_stay_single_sourced	✗	2
+src-tauri/src/dlna/renderer.rs	fn stop	✓	1
+src-tauri/src/dlna/renderer.rs	fn title	✓	2
+src-tauri/src/dlna/renderer.rs	fn title_falls_back_through_the_chain	✗	3
+src-tauri/src/dlna/renderer.rs	fn transport_state	✓	1
+src-tauri/src/dlna/renderer.rs	fn transport_state_maps_every_branch	✗	1
+src-tauri/src/dlna/renderer.rs	fn transport_status	✓	1
+src-tauri/src/dlna/renderer.rs	fn transport_status	✗	1
+src-tauri/src/dlna/renderer.rs	fn uri_gate_covers_every_loopback_shape	✗	1
+src-tauri/src/dlna/renderer.rs	fn volume_and_mute_stay_on_the_session_leg	✗	2
+src-tauri/src/dlna/renderer.rs	fn writeback	✓	3
+src-tauri/src/dlna/renderer.rs	fn writeback	✗	3
+src-tauri/src/dlna/runtime.rs	<file>	✓	3
+src-tauri/src/dlna/runtime.rs	<file>	✗	3
+src-tauri/src/dlna/runtime.rs	const CONFIG_EVENT	✓	1
+src-tauri/src/dlna/runtime.rs	const CONFIG_EVENT	✗	2
+src-tauri/src/dlna/runtime.rs	const CONFIG_EVENT impl	✓	1
+src-tauri/src/dlna/runtime.rs	const INSTALL_EVENT	✗	1
+src-tauri/src/dlna/runtime.rs	const PROBE_WALK_DEPTH	✓	1
+src-tauri/src/dlna/runtime.rs	const PROBE_WALK_DEPTH	✗	2
+src-tauri/src/dlna/runtime.rs	const STATUS_EVENT	✗	2
+src-tauri/src/dlna/runtime.rs	const TEST_UUID	✗	1
+src-tauri/src/dlna/runtime.rs	fn abort_all	✓	2
+src-tauri/src/dlna/runtime.rs	fn abort_all	✗	2
+src-tauri/src/dlna/runtime.rs	fn actor_needs_flagging	✗	1
+src-tauri/src/dlna/runtime.rs	fn address_is_the_auto_pick_row	✗	1
+src-tauri/src/dlna/runtime.rs	fn advance	✗	2
+src-tauri/src/dlna/runtime.rs	fn apply	✗	2
+src-tauri/src/dlna/runtime.rs	fn auto_roots	✗	1
+src-tauri/src/dlna/runtime.rs	fn build	✓	2
+src-tauri/src/dlna/runtime.rs	fn commit_intent	✓	2
+src-tauri/src/dlna/runtime.rs	fn commit_intent	✗	1
+src-tauri/src/dlna/runtime.rs	fn default impl	✓	1
+src-tauri/src/dlna/runtime.rs	fn dropping_the_last_supervisor_finishes_the_actor	✗	1
+src-tauri/src/dlna/runtime.rs	fn emit	✗	3
+src-tauri/src/dlna/runtime.rs	fn emit_bodies impl	✓	1
+src-tauri/src/dlna/runtime.rs	fn emit_bodies impl	✗	1
+src-tauri/src/dlna/runtime.rs	fn emit_status	✓	2
+src-tauri/src/dlna/runtime.rs	fn emit_status	✗	1
+src-tauri/src/dlna/runtime.rs	fn first_address	✓	1
+src-tauri/src/dlna/runtime.rs	fn first_address	✗	1
+src-tauri/src/dlna/runtime.rs	fn for_tests	✗	1
+src-tauri/src/dlna/runtime.rs	fn initial	✗	1
+src-tauri/src/dlna/runtime.rs	fn interface_rows	✗	1
+src-tauri/src/dlna/runtime.rs	fn is_live	✓	2
+src-tauri/src/dlna/runtime.rs	fn is_live	✗	3
+src-tauri/src/dlna/runtime.rs	fn last_payload	✗	1
+src-tauri/src/dlna/runtime.rs	fn local_only_events_are_not_forwarded_to_remote_pages	✗	1
+src-tauri/src/dlna/runtime.rs	fn locate	✓	1
+src-tauri/src/dlna/runtime.rs	fn locate	✗	1
+src-tauri/src/dlna/runtime.rs	fn locate_exe	✓	2
+src-tauri/src/dlna/runtime.rs	fn locate_exe	✗	2
+src-tauri/src/dlna/runtime.rs	fn missing_mpv_blocks_the_whole_start	✗	1
+src-tauri/src/dlna/runtime.rs	fn new_client	✗	1
+src-tauri/src/dlna/runtime.rs	fn next_generation	✓	1
+src-tauri/src/dlna/runtime.rs	fn peek	✗	1
+src-tauri/src/dlna/runtime.rs	fn persist_options	✓	1
+src-tauri/src/dlna/runtime.rs	fn persist_options	✗	2
+src-tauri/src/dlna/runtime.rs	fn port_bind_code	✗	2
+src-tauri/src/dlna/runtime.rs	fn post_recheck	✓	1
+src-tauri/src/dlna/runtime.rs	fn post_recheck	✗	1
+src-tauri/src/dlna/runtime.rs	fn post_restore	✓	1
+src-tauri/src/dlna/runtime.rs	fn post_restore	✗	3
+src-tauri/src/dlna/runtime.rs	fn probe_mpv	✓	9
+src-tauri/src/dlna/runtime.rs	fn probe_mpv	✗	5
+src-tauri/src/dlna/runtime.rs	fn probe_port	✗	1
+src-tauri/src/dlna/runtime.rs	fn publish	✓	1
+src-tauri/src/dlna/runtime.rs	fn publish	✗	1
+src-tauri/src/dlna/runtime.rs	fn read_version	✓	1
+src-tauri/src/dlna/runtime.rs	fn read_version	✗	1
+src-tauri/src/dlna/runtime.rs	fn recheck	✓	1
+src-tauri/src/dlna/runtime.rs	fn recheck_keeps_the_pinned_interface_scope	✗	1
+src-tauri/src/dlna/runtime.rs	fn recheck_never_rebinds_tcp	✗	1
+src-tauri/src/dlna/runtime.rs	fn recheck_period	✓	2
+src-tauri/src/dlna/runtime.rs	fn recheck_refills_the_subscription_table	✗	1
+src-tauri/src/dlna/runtime.rs	fn reconcile_serve	✓	2
+src-tauri/src/dlna/runtime.rs	fn reconcile_serve	✗	2
+src-tauri/src/dlna/runtime.rs	fn refresh_status	✗	1
+src-tauri/src/dlna/runtime.rs	fn request	✓	2
+src-tauri/src/dlna/runtime.rs	fn request	✗	4
+src-tauri/src/dlna/runtime.rs	fn run	✓	5
+src-tauri/src/dlna/runtime.rs	fn run	✗	4
+src-tauri/src/dlna/runtime.rs	fn run impl	✓	1
+src-tauri/src/dlna/runtime.rs	fn shutdown	✗	1
+src-tauri/src/dlna/runtime.rs	fn shutdown_now	✗	1
+src-tauri/src/dlna/runtime.rs	fn sink	✓	1
+src-tauri/src/dlna/runtime.rs	fn sink	✗	1
+src-tauri/src/dlna/runtime.rs	fn spawn_serve	✗	1
+src-tauri/src/dlna/runtime.rs	fn start	✓	3
+src-tauri/src/dlna/runtime.rs	fn start	✗	5
+src-tauri/src/dlna/runtime.rs	fn start_discovery	✓	4
+src-tauri/src/dlna/runtime.rs	fn start_discovery	✗	3
+src-tauri/src/dlna/runtime.rs	fn status	✗	1
+src-tauri/src/dlna/runtime.rs	fn status_stops_lying_after_actor_death	✗	1
+src-tauri/src/dlna/runtime.rs	fn stop_current	✓	4
+src-tauri/src/dlna/runtime.rs	fn stop_current	✗	2
+src-tauri/src/dlna/runtime.rs	fn stopped_status	✗	1
+src-tauri/src/dlna/runtime.rs	fn tick_once	✗	1
+src-tauri/src/dlna/runtime.rs	fn uuid_gate_only_fires_on_blank_values	✓	1
+src-tauri/src/dlna/runtime.rs	fn uuid_needs_generation	✓	6
+src-tauri/src/dlna/runtime.rs	fn uuid_needs_generation	✗	7
+src-tauri/src/dlna/runtime.rs	fn uuid_needs_generation impl	✗	1
+src-tauri/src/dlna/scpd.rs	<file>	✓	2
+src-tauri/src/dlna/scpd.rs	<file>	✗	2
+src-tauri/src/dlna/scpd.rs	const AVT_SCPD_XML	✓	2
+src-tauri/src/dlna/scpd.rs	const AVT_SCPD_XML	✗	1
+src-tauri/src/dlna/scpd.rs	const CM_ID	✓	1
+src-tauri/src/dlna/scpd.rs	const CM_SINK_PROTOCOL_INFO	✓	3
+src-tauri/src/dlna/scpd.rs	const DESCRIPTION_PATH	✓	1
+src-tauri/src/dlna/scpd.rs	const DLNA_DOC_NS	✓	1
+src-tauri/src/dlna/scpd.rs	const RC_SCPD_XML	✓	1
+src-tauri/src/dlna/scpd.rs	const SERVICE_PATHS	✓	2
+src-tauri/src/dlna/scpd.rs	const SERVICE_PATHS	✗	2
+src-tauri/src/dlna/scpd.rs	fn only_lastchange_is_evented_except_connection_manager	✗	1
+src-tauri/src/dlna/scpd.rs	fn render_description	✓	1
+src-tauri/src/dlna/scpd.rs	fn render_description	✗	2
+src-tauri/src/dlna/scpd.rs	fn xml_escape	✓	2
+src-tauri/src/dlna/scpd.rs	fn xml_escape	✗	2
+src-tauri/src/dlna/soap.rs	<file>	✓	1
+src-tauri/src/dlna/soap.rs	<file>	✗	2
+src-tauri/src/dlna/soap.rs	const CM_PROTOCOL_INFO	✓	2
+src-tauri/src/dlna/soap.rs	const CM_PROTOCOL_INFO	✗	1
+src-tauri/src/dlna/soap.rs	const CODE_INVALID_ARGS	✓	1
+src-tauri/src/dlna/soap.rs	const CODE_PLAY_SPEED	✓	2
+src-tauri/src/dlna/soap.rs	const CODE_PLAY_SPEED	✗	2
+src-tauri/src/dlna/soap.rs	const ENVELOPE_HEAD	✓	1
+src-tauri/src/dlna/soap.rs	const ENVELOPE_HEAD	✗	1
+src-tauri/src/dlna/soap.rs	const ENVELOPE_TAIL	✓	2
+src-tauri/src/dlna/soap.rs	const ENVELOPE_TAIL	✗	1
+src-tauri/src/dlna/soap.rs	fn arg	✓	1
+src-tauri/src/dlna/soap.rs	fn arg	✗	1
+src-tauri/src/dlna/soap.rs	fn argument_validation_maps_to_codes	✗	1
+src-tauri/src/dlna/soap.rs	fn avt_action	✓	2
+src-tauri/src/dlna/soap.rs	fn avt_action	✗	1
+src-tauri/src/dlna/soap.rs	fn check_instance	✓	1
+src-tauri/src/dlna/soap.rs	fn check_instance	✗	1
+src-tauri/src/dlna/soap.rs	fn check_speed	✓	1
+src-tauri/src/dlna/soap.rs	fn child_text	✓	3
+src-tauri/src/dlna/soap.rs	fn child_text	✗	3
+src-tauri/src/dlna/soap.rs	fn cm_static_outputs	✓	2
+src-tauri/src/dlna/soap.rs	fn cm_static_outputs	✗	2
+src-tauri/src/dlna/soap.rs	fn code_desc	✓	3
+src-tauri/src/dlna/soap.rs	fn code_values_across_the_two_layers_stay_on_the_ledger	✓	1
+src-tauri/src/dlna/soap.rs	fn declared_get_without_state_is_not_implemented	✓	1
+src-tauri/src/dlna/soap.rs	fn description_table_covers_every_emitted_code	✗	1
+src-tauri/src/dlna/soap.rs	fn dispatch	✓	2
+src-tauri/src/dlna/soap.rs	fn fallback_answers_with_protocol_shaped_state_values	✓	1
+src-tauri/src/dlna/soap.rs	fn fallback_answers_with_protocol_shaped_state_values	✗	2
+src-tauri/src/dlna/soap.rs	fn fallback_reads_out_arguments_from_the_template	✗	1
+src-tauri/src/dlna/soap.rs	fn fault_envelope_is_byte_exact	✗	1
+src-tauri/src/dlna/soap.rs	fn fault_xml	✓	2
+src-tauri/src/dlna/soap.rs	fn fault_xml	✗	1
+src-tauri/src/dlna/soap.rs	fn find_unique_child	✓	2
+src-tauri/src/dlna/soap.rs	fn find_unique_child	✗	3
+src-tauri/src/dlna/soap.rs	fn get_fallback	✓	1
+src-tauri/src/dlna/soap.rs	fn get_fallback	✗	1
+src-tauri/src/dlna/soap.rs	fn namespace_variants_do_not_change_the_service_identity	✓	1
+src-tauri/src/dlna/soap.rs	fn namespace_variants_do_not_change_the_service_identity	✗	1
+src-tauri/src/dlna/soap.rs	fn parse_envelope	✓	1
+src-tauri/src/dlna/soap.rs	fn parse_envelope	✗	1
+src-tauri/src/dlna/soap.rs	fn parse_flag	✓	2
+src-tauri/src/dlna/soap.rs	fn parse_flag	✗	2
+src-tauri/src/dlna/soap.rs	fn phone_fixtures_yield_action_name_and_argument_map	✓	1
+src-tauri/src/dlna/soap.rs	fn phone_fixtures_yield_action_name_and_argument_map	✗	1
+src-tauri/src/dlna/soap.rs	fn rejected_code	✓	4
+src-tauri/src/dlna/soap.rs	fn rejected_code	✗	3
+src-tauri/src/dlna/soap.rs	fn response_envelope_shape_and_escaping	✓	1
+src-tauri/src/dlna/soap.rs	fn response_xml	✓	1
+src-tauri/src/dlna/soap.rs	fn route	✓	1
+src-tauri/src/dlna/soap.rs	fn scpd_fixture_fragments_match_the_constants_on_shared_actions	✗	2
+src-tauri/src/dlna/soap.rs	fn scpd_xml	✓	2
+src-tauri/src/dlna/soap.rs	fn scpd_xml	✗	2
+src-tauri/src/dlna/soap.rs	fn undeclared_action_returns_invalid_action	✗	1
+src-tauri/src/dlna/soap.rs	mod tests	✓	1
+src-tauri/src/dlna/ssdp.rs	<file>	✓	2
+src-tauri/src/dlna/ssdp.rs	<file>	✗	1
+src-tauri/src/dlna/ssdp.rs	const DESC_PATH	✗	2
+src-tauri/src/dlna/ssdp.rs	const READ_ERROR_BACKOFF	✓	1
+src-tauri/src/dlna/ssdp.rs	const SSDP_GROUP	✗	1
+src-tauri/src/dlna/ssdp.rs	const ST_ALL	✓	1
+src-tauri/src/dlna/ssdp.rs	fn announce_frames	✗	1
+src-tauri/src/dlna/ssdp.rs	fn announce_period	✓	2
+src-tauri/src/dlna/ssdp.rs	fn announce_period impl	✗	1
+src-tauri/src/dlna/ssdp.rs	fn bind_ssdp_socket	✓	1
+src-tauri/src/dlna/ssdp.rs	fn broadcast	✓	2
+src-tauri/src/dlna/ssdp.rs	fn broadcast	✗	1
+src-tauri/src/dlna/ssdp.rs	fn bytes_of	✗	1
+src-tauri/src/dlna/ssdp.rs	fn code	✗	1
+src-tauri/src/dlna/ssdp.rs	fn from	✓	1
+src-tauri/src/dlna/ssdp.rs	fn from	✗	1
+src-tauri/src/dlna/ssdp.rs	fn in_addr	✗	2
+src-tauri/src/dlna/ssdp.rs	fn location_for	✗	1
+src-tauri/src/dlna/ssdp.rs	fn location_url	✗	1
+src-tauri/src/dlna/ssdp.rs	fn mx_delay	✗	1
+src-tauri/src/dlna/ssdp.rs	fn queue_search	✓	1
+src-tauri/src/dlna/ssdp.rs	fn recv_frame	✓	1
+src-tauri/src/dlna/ssdp.rs	fn refresh_interfaces	✓	2
+src-tauri/src/dlna/ssdp.rs	fn run_ssdp	✓	3
+src-tauri/src/dlna/ssdp.rs	fn run_ssdp	✗	1
+src-tauri/src/dlna/ssdp.rs	fn search_frames	✓	2
+src-tauri/src/dlna/ssdp.rs	fn search_frames	✗	1
+src-tauri/src/dlna/ssdp.rs	fn set_egress	✓	2
+src-tauri/src/dlna/ssdp.rs	fn set_egress	✗	1
+src-tauri/src/dlna/ssdp.rs	fn set_option	✗	1
+src-tauri/src/dlna/ssdp.rs	fn stop_requested	✓	1
+src-tauri/src/dlna/ssdp.rs	fn targets	✓	2
+src-tauri/src/dlna/ssdp.rs	fn wait_gap	✓	1
 src-tauri/src/i18n.rs	<file>	✓	1
 src-tauri/src/i18n.rs	<file>	✗	2
 src-tauri/src/i18n.rs	fn load	✓	1
@@ -487,6 +1034,7 @@ src-tauri/src/lan_control/model.rs	const ERROR_CODES	✗	1
 src-tauri/src/lan_control/model.rs	const MAX_HIDDEN_ENTRIES	✗	1
 src-tauri/src/lan_control/model.rs	const MAX_REQUEST_ID	✗	1
 src-tauri/src/lan_control/model.rs	const MAX_SESSIONS	✗	1
+src-tauri/src/lan_control/model.rs	const PACKS	✓	1
 src-tauri/src/lan_control/model.rs	const REMOTE_PROTOCOL_VERSION	✓	1
 src-tauri/src/lan_control/model.rs	const REMOTE_PROTOCOL_VERSION	✗	1
 src-tauri/src/lan_control/model.rs	const REMOTE_PROTOCOL_VERSION impl	✓	1
@@ -497,6 +1045,8 @@ src-tauri/src/lan_control/model.rs	fn empty_args	✗	2
 src-tauri/src/lan_control/model.rs	fn empty_args impl	✗	1
 src-tauri/src/lan_control/model.rs	fn error_key	✓	2
 src-tauri/src/lan_control/model.rs	fn error_key	✗	2
+src-tauri/src/lan_control/model.rs	fn every_lan_error_key_exists_in_both_packs	✓	2
+src-tauri/src/lan_control/model.rs	fn every_lan_error_key_exists_in_both_packs	✗	1
 src-tauri/src/lan_control/model.rs	fn from_config	✓	4
 src-tauri/src/lan_control/model.rs	fn from_config	✗	4
 src-tauri/src/lan_control/model.rs	fn lan_error_new_normalizes_unknown_code	✓	1
@@ -517,6 +1067,7 @@ src-tauri/src/lan_control/network.rs	fn ansi_to_string	✗	1
 src-tauri/src/lan_control/network.rs	fn connector_present	✓	2
 src-tauri/src/lan_control/network.rs	fn connector_present	✗	4
 src-tauri/src/lan_control/network.rs	fn default_interface_still_picks_when_all_rows_are_virtual	✗	1
+src-tauri/src/lan_control/network.rs	fn display_order	✗	2
 src-tauri/src/lan_control/network.rs	fn enumerate	✓	1
 src-tauri/src/lan_control/network.rs	fn enumerate	✗	1
 src-tauri/src/lan_control/network.rs	fn first_private_v4	✗	2
@@ -531,8 +1082,9 @@ src-tauri/src/lan_control/network.rs	fn origin_allowed	✓	2
 src-tauri/src/lan_control/network.rs	fn origin_allowed	✗	2
 src-tauri/src/lan_control/network.rs	fn peer_allowed	✓	1
 src-tauri/src/lan_control/network.rs	fn peer_allowed	✗	1
-src-tauri/src/lan_control/network.rs	fn pick_default_interface	✗	2
+src-tauri/src/lan_control/network.rs	fn pick_default_interface	✗	1
 src-tauri/src/lan_control/network.rs	fn private_ranges_exclude_link_local_loopback_and_zero	✗	2
+src-tauri/src/lan_control/network.rs	fn rank_key	✗	2
 src-tauri/src/lan_control/network.rs	fn row	✗	1
 src-tauri/src/lan_control/network.rs	fn rows_in_buffer	✓	1
 src-tauri/src/lan_control/network.rs	fn rows_in_buffer	✗	2
@@ -1566,6 +2118,15 @@ tools/check.mjs	<file>	✗	13
 tools/generate-app-icons.mjs	<file>	✗	3
 tools/generate-widget-icons.mjs	<file>	✓	5
 tools/generate-widget-icons.mjs	<file>	✗	5
+tools/local/dlna_gena_flow.mjs	<file>	✓	1
+tools/local/dlna_gena_flow.mjs	<file>	✗	4
+tools/local/dlna_install_probe.mjs	<file>	✗	1
+tools/local/dlna_position_cadence.mjs	<file>	✗	1
+tools/local/dlna_probe_lib.mjs	<file>	✓	5
+tools/local/dlna_probe_lib.mjs	<file>	✗	6
+tools/local/dlna_soap_fault.mjs	<file>	✗	4
+tools/local/dlna_ssdp_probe.mjs	<file>	✓	1
+tools/local/dlna_ssdp_probe.mjs	<file>	✗	6
 tools/local/verify-b14.mjs	<file>	✗	2
 tools/local/verify-enum-i18n.mjs	<file>	✓	25
 tools/local/verify-enum-i18n.mjs	<file>	✗	16
@@ -1582,4 +2143,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	2988
+# FLOOR	✗+✓ 总数下界	3923

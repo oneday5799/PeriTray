@@ -16,6 +16,7 @@ src-tauri/dist/scripts/popup.js	0
 src-tauri/dist/scripts/settings-about.js	0
 src-tauri/dist/scripts/settings-audio.js	0
 src-tauri/dist/scripts/settings-devices.js	0
+src-tauri/dist/scripts/settings-dlna.js	0
 src-tauri/dist/scripts/settings-general.js	0
 src-tauri/dist/scripts/settings-lan.js	0
 src-tauri/dist/scripts/settings-shortcut.js	0
@@ -42,6 +43,17 @@ src-tauri/src/dedup.rs	2
 src-tauri/src/device.rs	2
 src-tauri/src/device_data.rs	0
 src-tauri/src/device_identity.rs	2
+src-tauri/src/dlna/events.rs	0
+src-tauri/src/dlna/httpd.rs	0
+src-tauri/src/dlna/mod.rs	0
+src-tauri/src/dlna/model.rs	1
+src-tauri/src/dlna/mpv.rs	0
+src-tauri/src/dlna/mpv_install.rs	0
+src-tauri/src/dlna/renderer.rs	0
+src-tauri/src/dlna/runtime.rs	0
+src-tauri/src/dlna/scpd.rs	0
+src-tauri/src/dlna/soap.rs	0
+src-tauri/src/dlna/ssdp.rs	0
 src-tauri/src/i18n.rs	0
 src-tauri/src/lan_control/assets.rs	0
 src-tauri/src/lan_control/auth.rs	0

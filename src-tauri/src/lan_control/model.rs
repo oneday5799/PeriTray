@@ -467,6 +467,88 @@ mod tests {
         }
     }
 
+    /// 判据：远端状态卡的相位文案键由前端 `remotePhaseTextKey(phase, "settings.lan.status")`
+    ///   **拼**出来，这种形态对 `check-i18n.mjs` 判据 5 的字面量正则不可见 ⇒ 本用例（与
+    ///   `dlna::model` 的同形用例）是这十枚拼接键唯一的机械防线：
+    ///   ✓ 五枚后缀 × 本前缀在**双语言包**里都必须存在且非空；
+    ///   ✓ `LanPhase` 的序列化名集合必须等于那张后缀表，且生产源码里枚举体内的档位标识符
+    ///     必须与本用例列出的清单等集（新增一档不补语言包、不改本表 ⇒ 转红）。
+    /// 依据：`settings.js` 对未知档位一律兜到 `stopped`，所以「加了档位没加键」不会表现为
+    ///   缺文案，而是**永远显示成已停止**——只有对账能看见。
+    /// 可证伪：删掉 `settings.lan.status.running` 一枚键 ⇒ 首组断言转红；给 `LanPhase` 加一档
+    ///   `Draining` 而不同改本用例与双包 ⇒ 枚数与等集两条一起转红；把某档改名 ⇒ 等集转红。
+    /// 位置：后缀表在 `dlna::model::tests::dlna_phase_keys_reconcile_with_both_packs` 有同形
+    ///   一份，两族键各自承重（前端是同一个函数、两个前缀），✗ 不得合并成一条用例。
+    #[test]
+    fn lan_phase_keys_reconcile_with_both_packs() {
+        const SUFFIXES: [&str; 5] = ["starting", "running", "stopping", "failed", "stopped"];
+        const PACKS: [(&str, &str); 2] = [
+            ("zh-CN", include_str!("../../locales/zh-CN.json")),
+            ("en-US", include_str!("../../locales/en-US.json")),
+        ];
+        let table: std::collections::HashSet<String> =
+            SUFFIXES.iter().map(|s| s.to_string()).collect();
+        for (name, raw) in PACKS {
+            let pack: serde_json::Value = serde_json::from_str(raw)
+                .unwrap_or_else(|err| panic!("{name} 包必须可解析: {err}"));
+            let obj = pack.as_object().expect("语言包顶层必须是对象");
+            for suffix in SUFFIXES {
+                let key = format!("settings.lan.status.{suffix}");
+                let hit = obj.get(&key).and_then(|v| v.as_str()).unwrap_or("");
+                assert!(!hit.trim().is_empty(), "{key} 在 {name} 包缺席或为空");
+            }
+        }
+        let phases = [
+            super::LanPhase::Stopped,
+            super::LanPhase::Starting,
+            super::LanPhase::Running,
+            super::LanPhase::Stopping,
+            super::LanPhase::Failed,
+        ];
+        let on_wire: std::collections::HashSet<String> = phases
+            .iter()
+            .map(|phase| {
+                serde_json::to_value(phase)
+                    .expect("相位必须可序列化")
+                    .as_str()
+                    .expect("相位序列化成字符串")
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(on_wire, table, "上线的相位名必须与前端后缀表等集");
+        // 反「扫描失效」冒充「干净」：清单从生产源码里数（切点复用 `production_part`）。
+        let production = production_part("model.rs", include_str!("model.rs"));
+        let body = production
+            .split("pub enum LanPhase {")
+            .nth(1)
+            .expect("相位枚举必须还叫 `pub enum LanPhase {`")
+            .split('}')
+            .next()
+            .unwrap();
+        let declared: Vec<String> = body
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with("///"))
+            .map(|line| line.trim_end_matches(',').to_string())
+            .collect();
+        assert_eq!(
+            declared.len(),
+            phases.len(),
+            "枚举档数与本用例清单不符：增删档位必须同批改本用例与双语言包"
+        );
+        for name in &declared {
+            // ✓ 等集判据成立的前提是「单个 PascalCase 词」——snake_case 才等于小写形。
+            assert!(
+                name.starts_with(|c: char| c.is_ascii_uppercase())
+                    && !name.chars().skip(1).any(|c| c.is_uppercase()),
+                "档位名 {name:?} 不是单词形态，本用例的小写等集判据对它失真"
+            );
+        }
+        let lowered: std::collections::HashSet<String> =
+            declared.iter().map(|s| s.to_lowercase()).collect();
+        assert_eq!(lowered, table, "枚举档位名与后缀表不同源（改名须同步 settings.js 取键链、双包、两枚对账用例与枚举本身）");
+    }
+
     /// 判据：未知码进 `LanError::new` 必须连 `code` 一起归一到 `unsupported`，
     ///   `code` 与 `message` 同源于 `ERROR_CODES`。
     /// 可证伪：把 `new` 里的 `canonical_code(code)` 换回裸 `code` ⇒ 第一条断言转红。

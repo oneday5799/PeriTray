@@ -414,11 +414,14 @@ pub fn update_config(app: tauri::AppHandle, base: Option<Config>, mut new_config
             // 局域网三字段的唯一写入口是 `set_lan_control_options`，先把 patch 回填成
             // 后端真值再算差异 ⇒ 页面快照里的 LAN 值永不进落盘集（判据见 `guard_lan_fields`）。
             guard_lan_fields(&mut new_config, c);
+            // 投播六字段同口径回填（判据见 `guard_dlna_fields`）。
+            guard_dlna_fields(&mut new_config, c);
             Some(config::merge_config(c, base, &new_config))
         }
         None => {
             // 整体覆盖分支同样回填：兼容腿也不得把服务关掉或留活。
             guard_lan_fields(&mut new_config, c);
+            guard_dlna_fields(&mut new_config, c);
             *c = new_config.clone();
             None
         }
@@ -479,6 +482,22 @@ fn guard_lan_fields(merged: &mut Config, current: &Config) {
     merged.lan_control_interface = current.lan_control_interface.clone();
 }
 
+/// 把 Config 的投播六字段回填成后端当前真值（`update_config` 两条分支共用）。
+/// ✓ 六字段的唯一写入口是 `set_dlna_options`，且落盘只在 actor 成功起线 / 成功停服后
+///   经 `AppSink::commit_intent`、`AppSink::persist_options` 发生（唯一写入点在
+///   `dlna::runtime`，本函数只回填 ✗ 不开第二处写入口）。
+/// 依据：不回填则设置页每次保存都把「页面加载时」的六字段写回——加载后服务从别处被开启
+///   会静默关掉；而 `dlna_uuid` 被旧快照覆盖一次等于换了一台设备的 UDN，每台控制点的
+///   设备列表里多留一条幽灵条目（该字段 ✗ 不参与任何写入口，只回填）。
+fn guard_dlna_fields(merged: &mut Config, current: &Config) {
+    merged.dlna_enabled = current.dlna_enabled;
+    merged.dlna_port = current.dlna_port;
+    merged.dlna_interface = current.dlna_interface.clone();
+    merged.dlna_name = current.dlna_name.clone();
+    merged.dlna_mpv_path = current.dlna_mpv_path.clone();
+    merged.dlna_uuid = current.dlna_uuid.clone();
+}
+
 /// 清除被多个设备共用的快捷键（保留各设备的名称，仅清空 shortcut）
 fn clear_shared_device_shortcuts(c: &mut Config) {
     use std::collections::HashMap;
@@ -522,6 +541,28 @@ pub fn toggle_audio_device_hidden(app: tauri::AppHandle, name: String) {
 #[tauri::command(async)]
 pub async fn open_bt_settings() -> Result<(), String> {
     run_blocking(|| process::shell_open("ms-settings:bluetooth", None)).await?
+}
+
+/// 打开 Windows 防火墙设置页（DLNA/局域网控制的放行引导入口）。
+/// ✓ 主路径 `windowsdefender://firewall`（安全中心 App，本机实测可直达）：
+///   `ms-settings:` 公开页列表没有防火墙页，无效 URI 只会回落设置主页（真机实测）；
+///   `firewall.cpl`（含 Control_RunDLL 形态）在本机实测无窗——新版构建上它是静默空转的旧壳。
+/// ✓ `.cpl` 仍留作回退：第三方 App 接管安全中心或旧构建上协议失败时兜一层。
+/// ✓ 两条出口都走本命令直调 `shell_open`，✗ 不得并进 `open_url` 白名单（那条协议面
+///   是给前端自由传 URL 的，安全边界不同）。
+#[tauri::command(async)]
+pub async fn open_firewall_settings() -> Result<(), String> {
+    run_blocking(
+        || match process::shell_open("windowsdefender://firewall", None) {
+            Ok(()) => Ok(()),
+            Err(first) => process::shell_open(
+                "rundll32.exe",
+                Some("shell32.dll,Control_RunDLL firewall.cpl"),
+            )
+            .map_err(|_| first),
+        },
+    )
+    .await?
 }
 
 /// `open_url` 允许的目标协议白名单。
@@ -1652,7 +1693,8 @@ pub fn get_lan_control_status(app: tauri::AppHandle) -> LanStatus {
 #[tauri::command(async)]
 pub async fn get_lan_control_interfaces() -> Result<Vec<LanInterface>, LanError> {
     match run_blocking(network::enumerate).await {
-        Ok(res) => res,
+        // ✓ 出口排序走 `display_order`：首行 = 自动档会挑的那张卡，前端停止态的预测地址取首行。
+        Ok(res) => res.map(|rows| network::display_order(&rows)),
         Err(_) => Err(LanError::new("interface-enum-failed")),
     }
 }
@@ -1830,15 +1872,102 @@ pub async fn reset_lan_control_access_code(app: tauri::AppHandle) -> Result<Stri
     Ok(fresh)
 }
 
+// ── 投播接收（本机管理面）──────────────────────────────
+
+use crate::dlna::model::{make_error, DlnaError, DlnaOptions, DlnaStatus};
+use crate::dlna::mpv_install;
+use crate::dlna::runtime::{self as dlna_runtime, ProbeResult, Supervisor as DlnaSupervisor};
+
+/// 投播状态读取：设置页状态卡首屏与 `dlna-status-changed` 事件的兜底刷新共用。
+/// ✓ 纯内存读 ⇒ 允许同步命令（口径同 `get_lan_control_status`）：`Supervisor::status` 锁内
+///   只克隆状态字段，不碰 Win32 / 磁盘 / await，不属纪律 6 的主线程重活；
+///   ✗ 不得据此推成「投播命令一律同步」——下面的探测腿含进程创建。
+/// ✓ 未装配（`dlna::install` 未跑）时返回 `stopped_status(desired)`，✗ 不得报错、更
+///   ✗ 不得 panic——装配失败态设置页也要渲染「未开启」；`desired` 与装配腿同源
+///   （`crate::dlna::desired_from_config`）。
+/// 位置：前端调用点无实参（`dist/scripts/settings-dlna.js` 的 `invoke("get_dlna_status")`），
+///   `app` 由宏注入，不属前端可见参数。
+#[tauri::command]
+pub fn get_dlna_status(app: tauri::AppHandle) -> DlnaStatus {
+    if let Some(sup) = app.try_state::<std::sync::Arc<DlnaSupervisor>>() {
+        return sup.status();
+    }
+    let desired = crate::dlna::desired_from_config();
+    dlna_runtime::stopped_status(desired.enabled)
+}
+
+/// 投播五字段的唯一写入口：把意图交给 actor 队列，返回值是落定后的整份状态。
+/// ✓ 命令层不写 `CONFIG`、也不碰网络：落盘唯一发生在 actor 的落账腿
+///   （`AppSink::persist_options` / `AppSink::commit_intent`），命令层再写一份就是第二处
+///   写入口 ⇒「绑定失败但配置已改」的分裂态（纪律 4）。
+/// ✓ 形参名 `opts` 是 wire 契约：tauri 按**形参名**取 invoke 载荷的键，改名即让前端
+///   整包反序列化失败（对账单测见 `dlna_admin_section_keeps_the_dist_wire_names`）。
+/// ✗ 不得在本函数再包一层 `tokio::time::timeout`：`Supervisor::apply` 的 `request` 腿已含
+///   通道 + oneshot + `limits::COMMAND_TIMEOUT_MS` 一档超时（第二份超时口径必改一半）。
+/// 依据：失败启动也回 `Ok(status)`（失败信息在 `phase` / `error` 里，界面按 phase 分流），
+///   `Err` 只留给「请求本身没被处理」那一档；未装配时没有 actor 承接意图，回失败而不是
+///   假装成功。
+#[tauri::command(async)]
+pub async fn set_dlna_options(
+    app: tauri::AppHandle,
+    opts: DlnaOptions,
+) -> Result<DlnaStatus, DlnaError> {
+    let Some(sup) = app.try_state::<std::sync::Arc<DlnaSupervisor>>() else {
+        return Err(make_error("start-failed"));
+    };
+    sup.apply(opts).await
+}
+
+/// mpv 探测：设置页「自动检测」按钮的数据源，返回定位结果与版本号（三字段恒给出）。
+/// ✓ 必须是 async 命令并把探测交给 `spawn_blocking`：探测含文件枚举与 `mpv --version` 的
+///   进程创建（架构纪律 6），同步命令会在主线程上等它。
+/// ✓ 命令层 ✗ 摸网络、✗ 不写配置：探到的路径只回给界面显示，是否采用由用户点「保存」经
+///   `set_dlna_options` 落定（前端判据「探到不回填」）。
+/// 依据：`run_blocking` 的 Err 臂是 `JoinError`（阻塞任务被取消 / panic），探测未跑完 ⇒
+///   落「没探到」那一档，✗ 不得为它报错——那不是命令失败，而是界面要渲染的一种正常状态。
+/// 位置：`runtime::probe_mpv` 的唯一跨层调用点。
+#[tauri::command(async)]
+pub async fn probe_dlna_mpv(path: String) -> ProbeResult {
+    match run_blocking(move || dlna_runtime::probe_mpv(&path)).await {
+        Ok(res) => res,
+        Err(_) => ProbeResult {
+            found: false,
+            path: String::new(),
+            version: String::new(),
+        },
+    }
+}
+
+/// mpv 快速安装：下载 → 解压 → 验货 → 收编 → 回写整腿，成功回安装后的探测结果，
+///   失败回六枚 `install-*` 之一的本地化错误（码表见 `dlna::model::ERROR_CODES`）。
+/// ✓ 必须是 async 命令：整腿含进程创建与文件 I/O（架构纪律 6），同步命令会在主线程上等它。
+/// ✓ 未装配 supervisor（`dlna::install` 未跑）时回 `make_error("start-failed")`，取 supervisor
+///   的口径逐字同 `set_dlna_options` 的 `try_state::<Arc<DlnaSupervisor>>` 先例。
+/// 依据：装配失败时没有 actor 承接配置回写，回 `Ok` 就是「界面说装好了而盘上仍是旧路径」
+///   的分裂态；`start-failed` 已在码表在册，为「没装配」再造一枚码只会多一处要同步的清单。
+/// ✗ 不得在本函数再套 `run_blocking`：流水线内部已把探测腿与安装腿逐段送进 `spawn_blocking`，
+///   两层包装只会把 panic / 取消的归属拆到两处。
+/// ✗ 不得在本函数构造 `AppSink::Live` 广播进度：进度出口是 `Supervisor` 自持的 sink，
+///   开第二条 emit 通道必然与它时序不一致（`install` 只收 `&Supervisor` 就是这个理由）。
+/// 位置：本命令是 `dlna::mpv_install::install` 的唯一生产消费点。
+#[tauri::command(async)]
+pub async fn install_dlna_mpv(app: tauri::AppHandle) -> Result<ProbeResult, DlnaError> {
+    let Some(sup) = app.try_state::<std::sync::Arc<DlnaSupervisor>>() else {
+        return Err(make_error("start-failed"));
+    };
+    mpv_install::install(&sup).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        devices_for_taskbar_with, get_locale_pack, guard_lan_fields, is_allowed_open_url,
-        parsed_pack, pinned_taskbar_entry, resolve_pin_key_by_name, rollback_device_shortcut,
-        try_toggle_pinned_taskbar_device, try_toggle_tray_device, PINNED_TASKBAR_LIMIT,
-        TRAY_DEVICE_LIMIT,
+        devices_for_taskbar_with, get_locale_pack, guard_dlna_fields, guard_lan_fields,
+        is_allowed_open_url, parsed_pack, pinned_taskbar_entry, resolve_pin_key_by_name,
+        rollback_device_shortcut, try_toggle_pinned_taskbar_device, try_toggle_tray_device,
+        PINNED_TASKBAR_LIMIT, TRAY_DEVICE_LIMIT,
     };
     use crate::config::{matches_pinned_taskbar, Config, DeviceShortcut, PinnedDevice};
+    use crate::dlna::model::DEFAULT_DLNA_PORT;
     use crate::i18n::{self, Locale};
     use crate::lan_control::model::DEFAULT_LAN_PORT;
 
@@ -2661,6 +2790,112 @@ mod tests {
         }
     }
 
+    /// 判据：整份覆盖路径（base=None）与差异合并路径都要 ✓ 把投播六字段回填成后端真值，
+    ///   否则设置页任何一次保存都会把投播服务关掉（或反过来「以为关了其实还开着」）。
+    /// 依据：`dlna_uuid` 也在回填之列——✗ 它被页面旧快照覆盖一次等于换了一台设备的 UDN，
+    ///   每台控制点的设备列表里多留一条幽灵条目；两域互不越界是各自唯一写入口的前提。
+    /// 可证伪：删掉 `guard_dlna_fields` 的任一字段回填 ⇒ 对应断言转红；
+    ///   回填越界写 LAN 或 `auto_start` ⇒ 后段三条断言转红；
+    ///   反向删掉 `guard_lan_fields` 的 LAN 回填 ⇒ 末段那条转红。
+    #[test]
+    fn update_config_preserves_dlna_fields_from_the_backend() {
+        let current = Config {
+            dlna_enabled: true,
+            dlna_port: 18100,
+            dlna_interface: "eth-2".into(),
+            dlna_name: "客厅音箱".into(),
+            dlna_mpv_path: "D:\\mpv\\mpv.exe".into(),
+            dlna_uuid: "uuid-held".into(),
+            lan_control_enabled: true,
+            lan_control_port: 18000,
+            ..Config::default()
+        };
+        // 前端送来的整包：投播六字段还是页面加载时的旧值（真实场景：加载后从别处开了服务）
+        let mut merged = Config {
+            dlna_enabled: false,
+            dlna_port: DEFAULT_DLNA_PORT,
+            dlna_interface: String::new(),
+            dlna_name: "PeriTray".into(),
+            dlna_uuid: String::new(),
+            ..Config::default()
+        };
+        guard_dlna_fields(&mut merged, &current);
+        assert!(merged.dlna_enabled);
+        assert_eq!(merged.dlna_port, 18100);
+        assert_eq!(merged.dlna_interface, "eth-2");
+        assert_eq!(merged.dlna_name, "客厅音箱");
+        assert_eq!(merged.dlna_mpv_path, "D:\\mpv\\mpv.exe");
+        assert_eq!(
+            merged.dlna_uuid, "uuid-held",
+            "UDN 被旧快照覆盖 = 换了一台设备"
+        );
+        // 两域互不越界：投播回填不得顺手写 LAN 字段与非域开关。
+        let mut patch = Config {
+            auto_start: true,
+            lan_control_enabled: false,
+            lan_control_port: DEFAULT_LAN_PORT,
+            ..Config::default()
+        };
+        guard_dlna_fields(&mut patch, &current);
+        assert!(patch.auto_start);
+        assert!(!patch.lan_control_enabled, "投播回填越界写了 LAN 意图位");
+        assert_eq!(patch.lan_control_port, DEFAULT_LAN_PORT);
+        // 反向：保存 LAN 域时投播六字段保持前端送来的值（不被 LAN 回填改写）。
+        let mut lan_patch = Config {
+            dlna_enabled: false,
+            dlna_uuid: "uuid-from-page".into(),
+            lan_control_enabled: false,
+            ..Config::default()
+        };
+        guard_lan_fields(&mut lan_patch, &current);
+        assert!(lan_patch.lan_control_enabled, "LAN 回填未生效");
+        assert!(!lan_patch.dlna_enabled);
+        assert_eq!(lan_patch.dlna_uuid, "uuid-from-page");
+    }
+
+    /// 判据：「投播接收（本机管理面）」段内（分区线到 `#[cfg(test)]`）不得出现任何配置
+    ///   写入口——六字段落盘的唯一实现点是 actor 的落账腿（`dlna::runtime::AppSink` 的
+    ///   `commit_intent` / `persist_options`），段内任何一处再写一份就是第二处写入口 ⇒
+    ///   「绑定失败但配置已改」的分裂态；切片按**整段**而不是单函数，写入口挪到段内
+    ///   另三条命令或被调 helper 同样转红。
+    /// 依据：命令需要真 `AppHandle`，本仓没有 `tauri::test` 缝 ⇒ 只能钉调用点文本
+    ///   （同形态先例见本模块 `lan_admin_section_has_no_command_layer_config_write`）；
+    ///   切片起终点按文本定位 = 分区线与其后首个 `#[cfg(test)]`，任一找不到当场 panic 说明原因。
+    /// ✗ 不得用行号常量——插一行就静默失焦。
+    /// ✗ 不得按用户可见文案定位——文案改词即静默失焦。
+    /// ⚠ `save_config` 全仓当前不存在，禁令是「防将来出现」的前瞻项，
+    /// ✗ 不是对现存符号的断言。
+    /// 可证伪（注入实测）：在段内 `get_dlna_status` 体开头插
+    ///   `crate::config::with_config_mut(|c| c.dlna_port = 0);` ⇒ 本用例转红，
+    ///   首条命中的禁令串是 `with_config_mut`（禁令表按序取首个命中，一条写句同时踩两条）。
+    #[test]
+    fn dlna_admin_section_has_no_command_layer_config_write() {
+        let src = include_str!("commands.rs");
+        let seg_start = src
+            .find("// ── 投播接收（本机管理面）")
+            .expect("找不到本机管理面分区线：形状断言的切片起点失效");
+        let seg_end = seg_start
+            + src[seg_start..]
+                .find("#[cfg(test)]")
+                .expect("分区之后找不到 #[cfg(test)]：形状断言的切片终点失效");
+        let body = &src[seg_start..seg_end];
+        for banned in [
+            "with_config_mut",
+            "save_config",
+            "dlna_enabled =",
+            "dlna_port =",
+            "dlna_interface =",
+            "dlna_name =",
+            "dlna_mpv_path =",
+            "dlna_uuid =",
+        ] {
+            assert!(
+                !body.contains(banned),
+                "段内出现禁令串 {banned}：配置落盘只许走 actor 的 commit_intent / persist_options"
+            );
+        }
+    }
+
     /// 判据：设置页与本机 LAN 命令之间的字段名必须逐字同形（snake_case）；远程页面那套
     ///   驼峰（`dispatch.rs` 的参数体）与本面口径相反，✗ 不得互推、也不得据本面改远程面。
     /// 依据：`LanControlOptions` 带 `deny_unknown_fields`，`LanControlOptions` / `LanStatus`
@@ -2733,6 +2968,100 @@ mod tests {
             assert!(
                 js.contains(required),
                 "settings-lan.js 未出现应有字段 {required}：对账锚点已失效"
+            );
+        }
+    }
+
+    /// 判据：设置页与投播命令之间的**形参名与字段名**必须逐字同形（snake_case + `opts`），
+    ///   两侧任一改动都要同批命中本表。
+    /// 依据：`DlnaOptions` 带 `deny_unknown_fields` 且无字段默认值，tauri 又按**Rust 形参名**
+    ///   取 invoke 载荷的顶层键 ⇒ JS 写成驼峰、或把形参改成 `options`，命令都会整体反序列化
+    ///   失败，而失败只表现为「设置页点了没反应」——浏览器外没有第二个观察者，本用例是这一
+    ///   接缝唯一的机械防线（形态同 `settings_side_options_wire_keeps_snake_case`）。
+    /// 可证伪：把 `set_dlna_options` 的形参 `opts` 改名 ⇒ ④ 转红；给 `DlnaOptions` 加
+    ///   `rename_all = "camelCase"` ⇒ ① 转红；把 `ProbeResult` 字段改名 ⇒ ③ 转红。
+    #[test]
+    fn dlna_admin_section_keeps_the_dist_wire_names() {
+        use crate::dlna::model::{DlnaOptions, DlnaPhase, DlnaStatus};
+
+        // ① 入参：五字段 snake_case 必须解析成功且逐字段落位
+        let ok: DlnaOptions = serde_json::from_value(serde_json::json!({
+            "enabled": true,
+            "port": 17891,
+            "interface_id": "eth-1",
+            "name": "客厅",
+            "mpv_path": "C:\\mpv\\mpv.exe",
+        }))
+        .expect("`interface_id` / `mpv_path` 是本机命令真正接受的字段名");
+        assert_eq!(ok.interface_id, "eth-1");
+        assert_eq!(ok.mpv_path, "C:\\mpv\\mpv.exe");
+
+        // ② 拒绝档：驼峰写法必须失败，✗ 不得为迁就前端放宽 `deny_unknown_fields`
+        let camel = serde_json::from_value::<DlnaOptions>(serde_json::json!({
+            "enabled": true,
+            "port": 17891,
+            "interfaceId": "eth-1",
+            "name": "客厅",
+            "mpvPath": "mpv.exe",
+        }));
+        assert!(
+            camel.is_err(),
+            "驼峰键必须被拒：静默忽略会让界面把已选网卡显示成「自动」"
+        );
+
+        // ③ 回程：状态与探测结果的键名（设置页按名取值，`phase` 取小写串）
+        let status = serde_json::to_value(DlnaStatus {
+            desired: true,
+            phase: DlnaPhase::Stopped,
+            generation: 3,
+            address: None,
+            error: None,
+            transport: None,
+        })
+        .expect("DlnaStatus 必须可序列化");
+        let map = status.as_object().expect("状态载荷必须是对象");
+        assert_eq!(
+            map.get("phase").and_then(|v| v.as_str()),
+            Some("stopped"),
+            "phase 取小写串，✗ 既不是变体名也不是序号"
+        );
+        for key in ["desired", "generation", "address", "error", "transport"] {
+            assert!(map.contains_key(key), "状态载荷缺字段 {key}");
+        }
+        let probe = serde_json::to_value(crate::dlna::runtime::ProbeResult {
+            found: true,
+            path: "C:\\mpv\\mpv.exe".to_string(),
+            version: "v0.39".to_string(),
+        })
+        .expect("ProbeResult 必须可序列化");
+        assert_eq!(
+            probe.as_object().map(|m| m.len()),
+            Some(3),
+            "探测结果三字段恒给出：{probe}"
+        );
+
+        // ④ 钉调用点文本：JS 侧的形参名与字段名只能从这里对账
+        let js = include_str!("../dist/scripts/settings-dlna.js");
+        for banned in [
+            "interfaceId",
+            "mpvPath",
+            "invoke(\"set_dlna_options\", { options }",
+        ] {
+            assert!(
+                !js.contains(banned),
+                "settings-dlna.js 出现禁令串 {banned}：本机管理面是 snake_case + `opts` 口径"
+            );
+        }
+        for required in [
+            "invoke(\"set_dlna_options\", { opts })",
+            "invoke(\"probe_dlna_mpv\", { path:",
+            "invoke(\"get_dlna_status\")",
+            "interface_id",
+            "mpv_path",
+        ] {
+            assert!(
+                js.contains(required),
+                "settings-dlna.js 未出现应有调用 {required}"
             );
         }
     }

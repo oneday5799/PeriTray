@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/nickelpack/tauri-v2-docs/main/tauri.conf.schema.json",
   "productName": "PeriTray",
-  "version": "1.4.6",
+  "version": "1.4.7",
   "identifier": "com.peri.tray",
   "mainBinaryName": "PeriTray",
   "build": {
@@ -30,7 +30,8 @@
     "windows": {
       "nsis": {
         "installerIcon": "icons/icon.ico",
-        "languages": ["English", "SimpChinese"]
+        "languages": ["English", "SimpChinese"],
+        "installerHooks": "nsis/installer-hooks.nsh"
       }
     }
   }

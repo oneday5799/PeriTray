@@ -89,6 +89,17 @@
           </svg>
           <span class="label" data-i18n="settings.nav.audio">音量控制</span>
         </div>
+          <div class="win-nav-item" data-tab="remote" role="button" aria-selected="false" tabindex="-1">
+            <svg class="win-nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="8" y="2" width="8" height="20" rx="2"/>
+              <line x1="11" y1="18" x2="13" y2="18"/>
+              <line x1="4" y1="9" x2="4" y2="15"/>
+              <line x1="6.5" y1="7" x2="6.5" y2="17"/>
+              <line x1="17.5" y1="7" x2="17.5" y2="17"/>
+              <line x1="20" y1="9" x2="20" y2="15"/>
+            </svg>
+            <span class="label" data-i18n="settings.nav.remote">远程播控</span>
+          </div>
           <div class="win-nav-item" data-tab="shortcut" role="button" aria-selected="false" tabindex="-1">
             <svg class="win-nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <rect x="2" y="4" width="20" height="16" rx="2" ry="2"/>
@@ -137,113 +148,6 @@
           <input type="checkbox" id="toggle-autostart">
           <span class="slider"></span>
         </label>
-      </div>
-
-      <!-- 局域网控制：折叠卡，明细区的显隐由 settings-lan.js 单点驱动 -->
-      <div class="card expandable" id="lan-card">
-        <div class="card-left">
-          <div class="card-title"><span data-i18n="settings.lan.title">局域网控制</span>
-            <!-- 安全与防火墙两条提示收进 tooltip（形态照「低电量通知」），明细区只剩可操作的行 -->
-            <span class="tooltip-trigger" data-i18n-tip="settings.lan.security.tip" data-tip="页面走 HTTP 明文，仅适合可信局域网，请勿转发到公网。若其他设备打不开页面，请在 Windows 防火墙为 PeriTray 放行专用网络入站。">?</span>
-          </div>
-          <div class="card-desc" data-i18n="settings.lan.desc">开启后，同一局域网内的设备可访问本机的控制页面</div>
-        </div>
-        <div class="card-actions">
-          <label class="toggle">
-            <input type="checkbox" id="toggle-lan-control">
-            <span class="slider"></span>
-          </label>
-          <div class="card-arrow" id="arrow-lan">
-            <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2 4L6 8L10 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          </div>
-        </div>
-        <div class="card-items" id="lan-items">
-          <div class="card-item lan-status-line">
-            <span class="card-item-name" data-i18n="settings.lan.state">状态</span>
-            <span class="card-item-controls">
-              <span class="lan-status-text lan-phase-stopped" id="lan-status"></span>
-              <span class="lan-clients" id="lan-clients"></span>
-            </span>
-          </div>
-          <div class="card-item lan-error-line" hidden>
-            <span class="lan-error" id="lan-error"></span>
-            <button class="dialog-btn" id="btn-lan-retry" data-i18n="settings.lan.retry">重试</button>
-          </div>
-          <div class="lan-run" id="lan-run" hidden>
-            <div class="card-item" id="lan-address-row">
-              <div class="lan-row-left">
-                <span class="card-item-name" data-i18n="settings.lan.address">访问地址</span>
-                <!-- 端口取值范围走描述文字；「回到自动」是撤下自动条目后唯一的回档入口，
-                     由 lanRenderAddress 按 `desired.interface_id` 切 hidden（自动档下它无意义） -->
-                <span class="lan-note">
-                  <span data-i18n="settings.lan.port.hint">端口范围：1024-65535，修改后立即生效</span>
-                  <a href="#" class="setting-link lan-note-link" id="btn-lan-auto" hidden
-                     data-i18n="settings.lan.interface.auto-link">回到自动</a>
-                </span>
-              </div>
-              <div class="card-item-controls">
-                <div class="lan-addr-group">
-                  <div class="win-combo-box lan-addr-combo" id="combo-lan-interface">
-                    <button class="win-combo-btn" role="combobox" aria-expanded="false"
-                            aria-label="网卡" data-i18n-aria-label="settings.lan.interface">
-                      <!-- ✗ 本 span 不带 data-i18n：它是「生效 IP」的显示位，由 settings-lan.js::lanRenderAddress
-                           按状态写；挂着键就会被下一次 applyI18n() 翻回「自动选择」而谎报地址 -->
-                      <span class="win-combo-content"></span>
-                      <span class="win-combo-chevron">
-                        <svg width="12" height="12" viewBox="0 0 8.098 4.598" fill="none" xmlns="http://www.w3.org/2000/svg">
-                          <path d="M0.195 0.195C0.39 0 0.708 0 0.903 0.195L4.049 3.342 7.195 0.195C7.39 0 7.708 0 7.903 0.195C8.098 0.39 8.098 0.708 7.903 0.903L4.403 4.403C4.208 4.598 3.89 4.598 3.695 4.403L0.195 0.903C0 0.708 0 0.39 0.195 0.195Z" fill="currentColor"/>
-                        </svg>
-                      </span>
-                    </button>
-                    <div class="win-combo-flyout">
-                      <div class="win-combo-items-presenter">
-                        <!-- 本条同时是 settings-lan.js 克隆网卡条目的结构模板：枚举到网卡时它被摘出
-                             文档——列表只列 IP，「自动」不再是单独一项，回档入口改到下方描述行；
-                             一条网卡都没有时它留着，那是枚举失败档，「自动」是唯一可用档位。
-                             文本位空着：由 `lanRenderAddress` 填成生效 IP（判据见该函数） -->
-                        <button class="win-combo-item" data-value="">
-                          <span class="win-combo-item-layout">
-                            <span class="win-combo-item-pill"></span>
-                            <span class="win-combo-item-content"></span>
-                            <span class="lan-auto-tag" data-i18n="settings.lan.interface.auto">自动选择</span>
-                          </span>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                  <span class="lan-addr-sep">:</span>
-                  <input type="text" id="lan-port" class="dialog-input lan-field-narrow"
-                         inputmode="numeric" maxlength="5"
-                         aria-label="端口" data-i18n-aria-label="settings.lan.port">
-                </div>
-                <button class="dialog-btn" id="btn-lan-copy-address" data-i18n="common.copy">复制</button>
-              </div>
-            </div>
-          </div>
-          <div class="card-item" id="lan-access-row">
-            <div class="lan-row-left">
-              <span class="card-item-name" data-i18n="settings.lan.access-code">访问密码</span>
-              <!-- 说明走「标题下方描述行」（与端口那条同形）：一句话规则要一眼读到，✗ 不藏进 tooltip。
-                   两档口径下「留空 = 不需要访问码」就是唯一的回档出口，✗ 不得再加一枚「撤掉记住」的
-                   入口——它与留空是同一件事的两种说法 -->
-              <span class="lan-note" data-i18n="settings.lan.access-code.remember">自定义后离开输入框即保存，留空则不需要访问密码</span>
-            </div>
-            <span class="card-item-controls">
-              <span class="lan-code-box">
-                <input type="password" id="lan-access-code" class="dialog-input lan-field-code"
-                       maxlength="16" autocomplete="new-password" spellcheck="false"
-                       data-i18n-placeholder="settings.lan.access-code.placeholder">
-                <button type="button" class="lan-eye-btn" id="btn-lan-eye" aria-pressed="false"
-                        aria-label="显示或隐藏访问密码" data-i18n-aria-label="settings.lan.access-code.eye">
-                  <svg class="lan-eye-open" width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M1.4 8C3.1 5.1 5.5 3.8 8 3.8s4.9 1.3 6.6 4.2C12.9 10.9 10.5 12.2 8 12.2S3.1 10.9 1.4 8Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><circle cx="8" cy="8" r="2.1" fill="currentColor"/></svg>
-                  <svg class="lan-eye-off" width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M1.4 8C3.1 5.1 5.5 3.8 8 3.8s4.9 1.3 6.6 4.2C12.9 10.9 10.5 12.2 8 12.2S3.1 10.9 1.4 8Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><path d="M2.6 13.4 13.4 2.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
-                </button>
-              </span>
-              <button class="dialog-btn" id="btn-lan-copy-code" data-i18n="common.copy">复制</button>
-              <button class="dialog-btn" id="btn-lan-reset-code" data-i18n="settings.lan.access-code.reset">随机</button>
-            </span>
-          </div>
-        </div>
       </div>
 
       <div class="card">
@@ -571,6 +475,268 @@
       </div>
     </div>
 
+    <!-- 标签页：远程播控 -->
+    <div class="tab-content" id="tab-remote">
+      <!-- 局域网控制：折叠卡，明细区的显隐由 settings-lan.js 单点驱动 -->
+      <div class="card expandable" id="lan-card">
+        <div class="card-left">
+          <div class="card-title"><span data-i18n="settings.lan.title">局域网控制</span>
+            <!-- 安全与防火墙两条提示收进 tooltip（形态照「低电量通知」），明细区只剩可操作的行 -->
+            <span class="tooltip-trigger" data-i18n-tip="settings.lan.security.tip" data-tip="页面走 HTTP 明文，仅适合可信局域网，请勿转发到公网。若其他设备打不开页面，请在 Windows 防火墙为 PeriTray 放行专用网络入站。">?</span>
+          </div>
+          <div class="card-desc" data-i18n="settings.lan.desc">开启后，同一局域网内的设备可访问本机的控制页面</div>
+        </div>
+        <div class="card-actions">
+          <label class="toggle">
+            <input type="checkbox" id="toggle-lan-control">
+            <span class="slider"></span>
+          </label>
+          <div class="card-arrow" id="arrow-lan">
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2 4L6 8L10 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </div>
+        </div>
+        <div class="card-items" id="lan-items">
+          <div class="card-item lan-status-line">
+            <span class="card-item-name" data-i18n="settings.lan.state">状态</span>
+            <span class="card-item-controls">
+              <span class="lan-status-text lan-phase-stopped" id="lan-status"></span>
+              <span class="lan-clients" id="lan-clients"></span>
+            </span>
+          </div>
+          <!-- ✓ 地址行常驻、可见域与 phase 无关：停止态下拉标签落「无地址」、复制按钮 disabled，
+               端口与网卡仍是停止态就要改的配置，✗ 不得再用运行态块包一层把它收走 -->
+          <div class="card-item">
+            <div class="lan-row-left">
+              <span class="card-item-name" data-i18n="settings.lan.address">访问地址</span>
+              <!-- 端口取值范围走描述文字；「回到自动」是撤下自动条目后唯一的回档入口，
+                   由 lanRenderAddress 按 `desired.interface_id` 切 hidden（自动档下它无意义） -->
+              <span class="lan-note">
+                <span data-i18n="settings.lan.port.hint">端口范围：1024-65535，修改后立即生效</span>
+                <a href="#" class="setting-link lan-note-link" id="btn-lan-auto" hidden
+                   data-i18n="settings.lan.interface.auto-link">回到自动</a>
+              </span>
+            </div>
+            <div class="card-item-controls">
+              <div class="lan-addr-group">
+                <div class="win-combo-box lan-addr-combo" id="combo-lan-interface">
+                  <button class="win-combo-btn" role="combobox" aria-expanded="false"
+                          aria-label="网卡" data-i18n-aria-label="settings.lan.interface">
+                    <!-- ✗ 本 span 不带 data-i18n：它是「生效 IP」的显示位，由 settings-lan.js::lanRenderAddress
+                         按状态写；挂着键就会被下一次 applyI18n() 翻回「自动选择」而谎报地址 -->
+                    <span class="win-combo-content"></span>
+                    <span class="win-combo-chevron">
+                      <svg width="12" height="12" viewBox="0 0 8.098 4.598" fill="none" xmlns="http://www.w3.org/2000/svg">
+                        <path d="M0.195 0.195C0.39 0 0.708 0 0.903 0.195L4.049 3.342 7.195 0.195C7.39 0 7.708 0 7.903 0.195C8.098 0.39 8.098 0.708 7.903 0.903L4.403 4.403C4.208 4.598 3.89 4.598 3.695 4.403L0.195 0.903C0 0.708 0 0.39 0.195 0.195Z" fill="currentColor"/>
+                      </svg>
+                    </span>
+                  </button>
+                  <div class="win-combo-flyout">
+                    <div class="win-combo-items-presenter">
+                      <!-- 本条同时是 settings-lan.js 克隆网卡条目的结构模板：枚举到网卡时它被摘出
+                           文档——列表只列 IP，「自动」不再是单独一项，回档入口改到下方描述行；
+                           一条网卡都没有时它留着，那是枚举失败档，「自动」是唯一可用档位。
+                           文本位空着：由 `lanRenderAddress` 填成生效 IP（判据见该函数） -->
+                      <button class="win-combo-item" data-value="">
+                        <span class="win-combo-item-layout">
+                          <span class="win-combo-item-pill"></span>
+                          <span class="win-combo-item-content"></span>
+                          <span class="lan-auto-tag" data-i18n="settings.lan.interface.auto">自动选择</span>
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <span class="lan-addr-sep">:</span>
+                <input type="text" id="lan-port" class="dialog-input lan-field-narrow"
+                       inputmode="numeric" maxlength="5"
+                       aria-label="端口" data-i18n-aria-label="settings.lan.port">
+              </div>
+              <button class="dialog-btn" id="btn-lan-copy-address" data-i18n="common.copy">复制</button>
+            </div>
+          </div>
+          <div class="card-item" id="lan-access-row">
+            <div class="lan-row-left">
+              <span class="card-item-name" data-i18n="settings.lan.access-code">访问密码</span>
+              <!-- 说明走「标题下方描述行」（与端口那条同形）：一句话规则要一眼读到，✗ 不藏进 tooltip。
+                   两档口径下「留空 = 不需要访问码」就是唯一的回档出口，✗ 不得再加一枚「撤掉记住」的
+                   入口——它与留空是同一件事的两种说法 -->
+              <span class="lan-note" data-i18n="settings.lan.access-code.remember">自定义后离开输入框即保存，留空则不需要访问密码</span>
+            </div>
+            <span class="card-item-controls">
+              <span class="lan-code-box">
+                <input type="password" id="lan-access-code" class="dialog-input lan-field-code"
+                       maxlength="16" autocomplete="new-password" spellcheck="false"
+                       data-i18n-placeholder="settings.lan.access-code.placeholder">
+                <button type="button" class="lan-eye-btn" id="btn-lan-eye" aria-pressed="false"
+                        aria-label="显示或隐藏访问密码" data-i18n-aria-label="settings.lan.access-code.eye">
+                  <svg class="lan-eye-open" width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M1.4 8C3.1 5.1 5.5 3.8 8 3.8s4.9 1.3 6.6 4.2C12.9 10.9 10.5 12.2 8 12.2S3.1 10.9 1.4 8Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><circle cx="8" cy="8" r="2.1" fill="currentColor"/></svg>
+                  <svg class="lan-eye-off" width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M1.4 8C3.1 5.1 5.5 3.8 8 3.8s4.9 1.3 6.6 4.2C12.9 10.9 10.5 12.2 8 12.2S3.1 10.9 1.4 8Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><path d="M2.6 13.4 13.4 2.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
+                </button>
+              </span>
+              <button class="dialog-btn" id="btn-lan-copy-code" data-i18n="common.copy">复制</button>
+              <button class="dialog-btn" id="btn-lan-reset-code" data-i18n="settings.lan.access-code.reset">随机</button>
+            </span>
+          </div>
+        </div>
+      </div>
+      <!-- DLNA 投播接收：折叠卡，明细区显隐由 settings-dlna.js 单点驱动 -->
+      <div class="card expandable" id="dlna-card">
+        <div class="card-left">
+          <div class="card-title"><span data-i18n="settings.dlna.title">DLNA 投播接收</span>
+            <!-- 安全提示收进 tooltip（形态照「局域网控制」），明细区只剩可操作的行 -->
+            <span class="tooltip-trigger" data-i18n-tip="settings.dlna.tip" data-tip="投播请求无身份验证，仅适合可信局域网。若控制点搜不到本机，请在 Windows 防火墙为 PeriTray 放行专用网络入站。">?</span>
+          </div>
+          <div class="card-desc" data-i18n="settings.dlna.desc">开启后，局域网内的投播应用可把音频推送到本机播放</div>
+        </div>
+        <div class="card-actions">
+          <label class="toggle">
+            <input type="checkbox" id="toggle-dlna">
+            <span class="slider"></span>
+          </label>
+          <div class="card-arrow" id="arrow-dlna">
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2 4L6 8L10 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </div>
+        </div>
+        <div class="card-items" id="dlna-items">
+          <div class="card-item lan-status-line">
+            <span class="card-item-name" data-i18n="settings.dlna.state">状态</span>
+            <span class="card-item-controls">
+              <span class="lan-status-text lan-phase-stopped" id="dlna-status"></span>
+              <span class="lan-clients" id="dlna-transport"></span>
+            </span>
+          </div>
+          <!-- ✓ 可编辑行（端口 / 网卡 / 设备名 / mpv 路径 / 防火墙引导）的可见域必须与 phase 无关。
+               依据：失败提示整行已移除、改由 toast 承载（判据见 settings-dlna.js::dlnaApplyStatus），
+               用户读到的每一句修复指引（指定路径 / 换端口 / 换网卡）都要求对应入口当场可点——
+               路径框与探测按钮一旦被整块门控藏起来，等于把用户指到一个不存在的入口。
+               ✗ 不得再给这些行套一层整块 hidden 的门；同款判据的先例见
+               settings-lan.js::applyLanStatus 对 `#lan-access-row` 的处理。
+               仅运行有意义的呈现（当前曲目 / 生效地址 / 复制可用性）改在**各自行内腿**上切，
+               位置：settings-dlna.js::dlnaApplyStatus 与 settings-dlna.js::dlnaRenderAddress。 -->
+          <div class="card-item">
+            <div class="lan-row-left">
+              <span class="card-item-name" data-i18n="settings.dlna.address">设备地址</span>
+              <span class="lan-note">
+                <span data-i18n="settings.dlna.port.hint">端口范围：1024-65535，修改后立即生效</span>
+                <a href="#" class="setting-link lan-note-link" id="btn-dlna-auto" hidden
+                   data-i18n="settings.dlna.interface.auto-link">回到自动</a>
+              </span>
+            </div>
+            <div class="card-item-controls">
+              <div class="lan-addr-group">
+                <div class="win-combo-box lan-addr-combo" id="combo-dlna-interface">
+                  <button class="win-combo-btn" role="combobox" aria-expanded="false"
+                          aria-label="网卡" data-i18n-aria-label="settings.dlna.interface">
+                    <span class="win-combo-content"></span>
+                    <span class="win-combo-chevron">
+                      <svg width="12" height="12" viewBox="0 0 8.098 4.598" fill="none" xmlns="http://www.w3.org/2000/svg">
+                        <path d="M0.195 0.195C0.39 0 0.708 0 0.903 0.195L4.049 3.342 7.195 0.195C7.39 0 7.708 0 7.903 0.195C8.098 0.39 8.098 0.708 7.903 0.903L4.403 4.403C4.208 4.598 3.89 4.598 3.695 4.403L0.195 0.903C0 0.708 0 0.39 0.195 0.195Z" fill="currentColor"/>
+                      </svg>
+                    </span>
+                  </button>
+                  <div class="win-combo-flyout">
+                    <div class="win-combo-items-presenter">
+                      <!-- 本条同时是 settings-dlna.js 克隆网卡条目的结构模板：枚举到网卡时它被摘出 -->
+                      <button class="win-combo-item" data-value="">
+                        <span class="win-combo-item-layout">
+                          <span class="win-combo-item-pill"></span>
+                          <span class="win-combo-item-content"></span>
+                          <span class="lan-auto-tag" data-i18n="settings.dlna.interface.auto">自动选择</span>
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <span class="lan-addr-sep">:</span>
+                <input type="text" id="dlna-port" class="dialog-input lan-field-narrow"
+                       inputmode="numeric" maxlength="5"
+                       aria-label="端口" data-i18n-aria-label="settings.dlna.port">
+              </div>
+              <button class="dialog-btn" id="btn-dlna-copy-address" data-i18n="common.copy">复制</button>
+            </div>
+          </div>
+          <!-- ✓ 这里的 `maxlength="64"` 只是键入时提前拦一手，上限真值在 src-tauri/src/config.rs
+               的 `DLNA_NAME_MAX_CHARS`（保存腿按它截断，前端漏拦也会被归一）⇒ 改上限必须同批改两处，
+               ✗ 不得把 64 当独立真值；同款双写的登记见 settings-dlna.js::dlnaCommitPort 上对端口区间的注释。 -->
+          <div class="card-item">
+            <div class="lan-row-left">
+              <span class="card-item-name" data-i18n="settings.dlna.name">设备名称</span>
+              <span class="lan-note" data-i18n="settings.dlna.name.hint">投播时在控制点里显示的名字，离开输入框即保存</span>
+            </div>
+            <span class="card-item-controls">
+              <input type="text" id="dlna-name" class="dialog-input lan-field-code" maxlength="64"
+                     autocomplete="off" spellcheck="false"
+                     data-i18n-placeholder="settings.dlna.name.placeholder" placeholder="留空则显示 PeriTray">
+            </span>
+          </div>
+          <div class="card-item">
+            <div class="lan-row-left">
+              <span class="card-item-name" data-i18n="settings.dlna.mpv.path">mpv 路径</span>
+              <!-- ✗ 本 span 不带 data-i18n：它是 mpv 状态显示位（初始提示→probing→found/missing→
+                   安装进度），挂键会被 applyI18n 翻回初始句谎报状态；文案与标红唯一写手见
+                   settings-dlna.js::dlnaSetMpvStatus -->
+              <span class="lan-note" id="dlna-mpv-status"></span>
+            </div>
+            <span class="card-item-controls">
+              <input type="text" id="dlna-mpv-path" class="dialog-input lan-field-code"
+                     autocomplete="off" spellcheck="false"
+                     data-i18n-placeholder="settings.dlna.mpv.placeholder" placeholder="C:\path\to\mpv.exe">
+              <button class="dialog-btn" id="btn-dlna-probe" data-i18n="settings.dlna.mpv.probe">检测</button>
+              <!-- ✓ 默认显示：按钮只在「检测确认已有 mpv」时收起（可见域唯一口径 settings-dlna.js::dlnaApplyProbeResult） -->
+              <button class="dialog-btn" id="btn-dlna-install" data-i18n="settings.dlna.mpv.install">安装</button>
+            </span>
+          </div>
+          <div class="card-item">
+            <div class="lan-row-left">
+              <span class="lan-note" data-i18n="settings.dlna.firewall.hint">其他设备搜不到本机？可能被防火墙拦截，请尝试放行后重试</span>
+            </div>
+            <span class="card-item-controls">
+              <a href="#" class="setting-link" id="btn-dlna-firewall" data-i18n="settings.dlna.firewall.open">打开防火墙设置</a>
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div class="section-title" data-i18n="settings.device.a2dp.section">蓝牙音频接收功能</div>
+      <div class="card expandable" id="a2dp-card">
+        <div class="card-left">
+          <div class="card-title"><span data-i18n="settings.device.a2dp.title">蓝牙音频接收</span>
+            <span class="tooltip-trigger" data-i18n-tip="settings.device.a2dp.tip" data-tip="此功能需要 Windows 10 2004 及以上，手机需先与电脑蓝牙配对。">?</span>
+          </div>
+          <div class="card-desc" data-i18n="settings.device.a2dp.desc">实验性功能。把电脑当作蓝牙音箱，接收手机等设备播放的音频</div>
+        </div>
+        <div class="card-actions">
+          <div class="card-arrow" id="arrow-a2dp">
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2 4L6 8L10 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </div>
+        </div>
+        <div class="card-items" id="a2dp-device-items">
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-left">
+          <span class="card-title" data-i18n="settings.device.a2dp.reconnect-start.title">启动时恢复蓝牙音频连接</span>
+          <div class="card-desc" data-i18n="settings.device.a2dp.reconnect-start.desc">启动后自动连接上一次接收音频的设备</div>
+        </div>
+        <label class="toggle">
+          <input type="checkbox" id="toggle-a2dp-reconnect-start">
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <div class="card">
+        <div class="card-left">
+          <span class="card-title" data-i18n="settings.device.a2dp.reconnect-drop.title">蓝牙音频连接断开后自动重试</span>
+          <div class="card-desc" data-i18n="settings.device.a2dp.reconnect-drop.desc">手机走远或连接失败时自动重试，最多 3 次后停止并把发起权交还手机</div>
+        </div>
+        <label class="toggle">
+          <input type="checkbox" id="toggle-a2dp-reconnect-drop">
+          <span class="slider"></span>
+        </label>
+      </div>
+    </div>
+
     <!-- 标签页：快捷键 -->
     <div class="tab-content" id="tab-shortcut">
       <div class="section-title" data-i18n="settings.shortcut.basic.section">基础快捷键</div>
@@ -769,45 +935,6 @@
           </div>
         </div>
         <div class="card-items" id="low-battery-items"></div>
-      </div>
-
-      <div class="section-title" data-i18n="settings.device.a2dp.section">蓝牙音频接收功能</div>
-      <div class="card expandable" id="a2dp-card">
-        <div class="card-left">
-          <div class="card-title"><span data-i18n="settings.device.a2dp.title">蓝牙音频接收</span>
-            <span class="tooltip-trigger" data-i18n-tip="settings.device.a2dp.tip" data-tip="此功能需要 Windows 10 2004 及以上，手机需先与电脑蓝牙配对。">?</span>
-          </div>
-          <div class="card-desc" data-i18n="settings.device.a2dp.desc">实验性功能。把电脑当作蓝牙音箱，接收手机等设备播放的音频</div>
-        </div>
-        <div class="card-actions">
-          <div class="card-arrow" id="arrow-a2dp">
-            <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2 4L6 8L10 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          </div>
-        </div>
-        <div class="card-items" id="a2dp-device-items">
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-left">
-          <span class="card-title" data-i18n="settings.device.a2dp.reconnect-start.title">启动时恢复蓝牙音频连接</span>
-          <div class="card-desc" data-i18n="settings.device.a2dp.reconnect-start.desc">启动后自动连接上一次接收音频的设备</div>
-        </div>
-        <label class="toggle">
-          <input type="checkbox" id="toggle-a2dp-reconnect-start">
-          <span class="slider"></span>
-        </label>
-      </div>
-
-      <div class="card">
-        <div class="card-left">
-          <span class="card-title" data-i18n="settings.device.a2dp.reconnect-drop.title">蓝牙音频连接断开后自动重试</span>
-          <div class="card-desc" data-i18n="settings.device.a2dp.reconnect-drop.desc">手机走远或连接失败时自动重试，最多 3 次后停止并把发起权交还手机</div>
-        </div>
-        <label class="toggle">
-          <input type="checkbox" id="toggle-a2dp-reconnect-drop">
-          <span class="slider"></span>
-        </label>
       </div>
 
       <div class="section-title" data-i18n="settings.device.list.section">设备信息页设备列表</div>
@@ -1098,7 +1225,7 @@
           <!-- 按钮里的中文版本串 ✗ 不得挪进语言包：它是 tools/check.mjs 第 6 类「五处
                版本号一致」对本文件的取数字面量，挪走该检查就取不到数；运行时由
                settings-about.js 以带语言的产物覆盖，中文只作首帧占位 -->
-          <button class="add-device-btn" id="about-version-btn">版本 v1.4.6</button>
+          <button class="add-device-btn" id="about-version-btn">版本 v1.4.7</button>
           <div class="card-arrow expanded" id="arrow-about">
             <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2 4L6 8L10 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </div>
@@ -1179,6 +1306,7 @@
   <script src="scripts/i18n.js"></script>
   <script src="scripts/common.js"></script>
   <script src="scripts/settings-lan.js"></script>
+  <script src="scripts/settings-dlna.js"></script>
   <script src="scripts/settings-general.js"></script>
   <script src="scripts/settings-shortcut.js"></script>
   <script src="scripts/settings-devices.js"></script>

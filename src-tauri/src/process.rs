@@ -775,6 +775,9 @@ unsafe extern "system" fn session_watch_wnd_proc(
         //   能把这枚动作 poll 掉；投在 `exit(0)` 之后就是空投。本函数只有 `hwnd`，
         //   故走与 `audio_notify` / `a2dp_sink` 同族的无参入口。
         crate::lan_control::request_shutdown();
+        // 投播关停紧随局域网：同一条判据（`dlna::request_shutdown`），本函数只有 `hwnd`，
+        // 故同样走无参入口。
+        crate::dlna::request_shutdown();
         std::thread::spawn(|| {
             flush_log();
             crate::config::flush_persist();

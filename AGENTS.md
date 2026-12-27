@@ -99,9 +99,9 @@ body 只留
 `方案 D` /「自里程碑 3 起」——剥离编号、判据保留）、外部项目出处（FluentFlyout / StockBar /
 OpenRazer / `ck/` …）。这些一律进 Wiki，代码里最多留一句 `→ Wiki NN §x.y`。
 ⚠ **只有日期形态接了机械防线**：`check-comment-invariants.mjs` 断言⑥ 扫生产作者侧
-（`DATE_DIRS` = `src-tauri/src` + `src-tauri/dist`，另补 `src-tauri/build.rs` 与
+（`DATE_DIRS` = `src-tauri/src` + `src-tauri/dist` + `src-tauri/nsis`，另补 `src-tauri/build.rs` 与
 `src-tauri/tao-fork/`）注释里的 `20YY-MM` / `20YY-MM-DD`，命中即红；
-7 条夹具按注释形态与「年份区间」两向钉住命中数，防「没扫到」冒充「干净」。
+8 条夹具按注释形态与「年份区间」两向钉住命中数，防「没扫到」冒充「干净」。
 ✗ **编号形态不做闸门**：`P2` / `T2-5` / `方案 D` 一类短标记与合法标识符同形，
 假红多于真红 ⇒ 接进去等于把人训练成无视闸门，这条靠评审兜（量级见 Wiki 17 §9.2）。
 裸年份（`2026`）与平台构建号（`26300`）**不属日期形态**，是要保留的可复核依据。

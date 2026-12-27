@@ -1,6 +1,6 @@
 [package]
 name = "PeriTray"
-version = "1.4.6"
+version = "1.4.7"
 edition = "2021"
 
 [dependencies]
@@ -13,9 +13,16 @@ tauri-winrt-notification = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = { version = "1", features = ["serde"] }
-tokio = { version = "1", features = ["rt", "time", "net", "sync"] }
+# DLNA 渲染腿 `src-tauri/src/dlna/mpv.rs` 直接吃 `tokio::io`（`split` / `AsyncReadExt` /
+# `AsyncWriteExt`），该特性属 `io-util`。
+# ✓ 特性必须显式声明：上游（axum / tauri / hyper）哪天摘掉 `io-util` 就会让整块编不过。
+tokio = { version = "1", features = ["rt", "time", "net", "sync", "io-util"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 tokio-stream = { version = "0.1", default-features = false }
+# DLNA 投播接收的 SOAP 请求体解析（`src-tauri/src/dlna/soap.rs`）：只读树、纯 Rust。
+# ✓ 只用于**入参**解析；出参（description.xml / SCPD / SOAP 响应 / LastChange）仍走
+#   字符串模板 + 转义 helper——本 crate 不提供写侧。
+roxmltree = "0.21"
 regex = "1"
 wmi = "0.18"
 image = "0.25"
@@ -66,6 +73,10 @@ windows-sys = { version = "0.61.2", features = [
     # Kernel / Storage_FileSystem / Memory feature；ProcessStatus 提供出错模块定位
     # （EnumProcessModules 全家）。
     "Win32_System_Diagnostics_Debug",
+    # DLNA 渲染腿的子进程随父终止（src-tauri/src/dlna/mpv.rs 的 kill-on-close 作业对象）：
+    # CreateJobObjectW / SetInformationJobObject / AssignProcessToJobObject 只在这个模块里声明，
+    # ✗ 别删：少了它 mpv 子进程在进程终止后继续出声。
+    "Win32_System_JobObjects",
     "Win32_System_Kernel",
     "Win32_System_Memory",
     "Win32_System_ProcessStatus",

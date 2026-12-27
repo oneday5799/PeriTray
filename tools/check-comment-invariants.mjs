@@ -50,8 +50,8 @@ const WIKI_DIR = path.resolve(ROOT, "..", "PeriTray.wiki");
 //   ✗ 不得在别处再拼一份文件列表（判据与名单分两处 = 必然漂移）。
 const REGISTRY_DIRS = ["src-tauri/src", "tools"];
 const REGISTRY_EXTS = [".rs", ".mjs"];
-const SYMBOL_DIRS = [...REGISTRY_DIRS, "src-tauri/dist", "src-tauri/msix"];
-const SYMBOL_EXTS = [...REGISTRY_EXTS, ".js", ".html", ".css", ".py", ".ps1"];
+const SYMBOL_DIRS = [...REGISTRY_DIRS, "src-tauri/dist", "src-tauri/msix", "src-tauri/nsis"];
+const SYMBOL_EXTS = [...REGISTRY_EXTS, ".js", ".html", ".css", ".py", ".ps1", ".nsh"];
 const SYMBOL_FILES = ["tools/pre-commit"];
 
 const MOD_RE = /^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z0-9_]+)/;
@@ -81,9 +81,12 @@ const LEX_HTML = { line: [], block: [["<!--", "-->"]], str: [] };
 // 位置：两套词法分别由 `LEX_HASH` / `LEX_PS` 承担，选择点只有 `LEX_BY_EXT` / `LEX_BY_NAME`。
 const LEX_HASH = { line: ["#"], block: [], str: ['"', "'"] };
 const LEX_PS = { line: ["#"], block: [["<#", "#>"]], str: ['"', "'"] };
+// ⚠ NSIS（`.nsh`）行注释符是 `;`、块注释 `/* */`、字符串只有双引号；
+//   走缺省 LEX_C_LIKE 会把整文件的 `;` 注释判据行静默漏掉。
+const LEX_NSIS = { line: [";"], block: [["/*", "*/"]], str: ['"'] };
 const LEX_BY_EXT = {
   ".rs": LEX_C_LIKE, ".mjs": LEX_C_LIKE, ".js": LEX_C_LIKE,
-  ".py": LEX_PY, ".css": LEX_CSS, ".html": LEX_HTML, ".ps1": LEX_PS,
+  ".py": LEX_PY, ".css": LEX_CSS, ".html": LEX_HTML, ".ps1": LEX_PS, ".nsh": LEX_NSIS,
 };
 // 无后缀文件按**文件名**取词法（`eachFile` 按后缀过滤，这类文件只能走 `SYMBOL_FILES`）
 const LEX_BY_NAME = { "pre-commit": LEX_HASH };
@@ -370,14 +373,20 @@ const LEX_CASES = [
   },
   { name: "css 块注释", lex: LEX_CSS, want: [1], lines: [".a { /* ✓ 注释 */ }"] },
   { name: "html 注释", lex: LEX_HTML, want: [1], lines: ["<!-- ✓ 注释 -->"] },
+  {
+    name: "nsis 分号行注释与块续行",
+    lex: LEX_NSIS,
+    want: [1, 2, 3],
+    lines: ["; ✓ 分号行注释", "/* ✓ 块首行", "✓ 块续行 */"],
+  },
 ];
 
 /** 跑全部夹具，返回不符项（空数组 = 全中）。✗ 不得在此 `process.exit`：常规校验也要调它。 */
 function lexSelftest() {
   // ✓ 夹具条数与登记表 FLOOR 同口径按**下界**断言：空表 / 删用例都会让「全绿」变成自证。
   //   依据：本仓已踩两次「注入没命中 ⇒ 0 条不符 ⇒ 判绿」。
-  const bad = LEX_CASES.length < 18
-    ? [`夹具只剩 ${LEX_CASES.length} 条（下界 18）⇒ 自检本身失效，✗ 不得删用例让它变绿`]
+  const bad = LEX_CASES.length < 19
+    ? [`夹具只剩 ${LEX_CASES.length} 条（下界 19）⇒ 自检本身失效，✗ 不得删用例让它变绿`]
     : [];
   for (const c of LEX_CASES) {
     const src = `${c.lines.join("\n")}\n`;
@@ -703,7 +712,7 @@ for (const rec of symbolScanned.values()) {
 // ✓ 位置：日期形态只在下面四个常量里，✗ 不得在文档里另抄一份正则（双源必然漂移）。
 // ⚠ `tools/` 不在口径内：一次性验收脚本的日期与提交号是「证据位置」本身（AGENTS 注释三段
 //   里的「位置」段），钉成硬零会毁掉可复核性；而且本条的夹具自己就得含日期。
-const DATE_DIRS = ["src-tauri/src", "src-tauri/dist"];
+const DATE_DIRS = ["src-tauri/src", "src-tauri/dist", "src-tauri/nsis"];
 // ✓ 生产侧还有两处不在 `SYMBOL_DIRS` 里、必须单独补扫：`src-tauri/build.rs`（仓根单文件）
 //   与 `src-tauri/tao-fork/`（vendored 树——上游文件不受本仓符号纪律约束，故**不进**符号体检，
 //   但我们自己加的中文注释里的日期照样属演进史）。
@@ -726,13 +735,14 @@ const DATE_CASES = [
   { name: "裸年份与构建号不算", lex: LEX_C_LIKE, lines: ["// 26300 与 2026 都不是日期"], want: 0 },
   { name: "四位年份区间不算日期", lex: LEX_C_LIKE, lines: ["// 覆盖 2020-2025 与 2021-2024 两段"], want: 0 },
   { name: "两位结尾的区间按年月命中", lex: LEX_C_LIKE, lines: ["// 区间 2025-27 会被当成年月"], want: 1 },
+  { name: "nsis 分号注释里的日期", lex: LEX_NSIS, lines: ["; 记于 2026-09-28"], want: 1 },
 ];
 
 /** 跑日期夹具，返回不符项（空数组 = 全中）。✗ 不得在此 `process.exit`：断言⑥ 每次都要调它。 */
 function dateSelftest() {
   // ✓ 条数按下界断言（同 `lexSelftest`）：删夹具会让自检当场失效。
-  const bad = DATE_CASES.length < 7
-    ? [`日期夹具只剩 ${DATE_CASES.length} 条（下界 7）⇒ 自检本身失效，✗ 不得删用例让它变绿`]
+  const bad = DATE_CASES.length < 8
+    ? [`日期夹具只剩 ${DATE_CASES.length} 条（下界 8）⇒ 自检本身失效，✗ 不得删用例让它变绿`]
     : [];
   for (const c of DATE_CASES) {
     const src = `${c.lines.join("\n")}\n`;

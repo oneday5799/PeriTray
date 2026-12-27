@@ -459,6 +459,8 @@ pub fn init_auto_start() {
 struct MenuTexts {
     show: MenuItem<tauri::Wry>,
     volume: MenuItem<tauri::Wry>,
+    /// 「远程播控」直达项（跳设置页 remote 标签，口径同「关于」）
+    cast: MenuItem<tauri::Wry>,
     settings: MenuItem<tauri::Wry>,
     about: MenuItem<tauri::Wry>,
     exit: MenuItem<tauri::Wry>,
@@ -504,6 +506,13 @@ fn build_full_menu(
         true,
         None::<&str>,
     )?;
+    let cast_i = MenuItem::with_id(
+        app,
+        "remote_cast",
+        i18n::t("tray.remote-playback"),
+        true,
+        None::<&str>,
+    )?;
     let about_i = MenuItem::with_id(app, "about", i18n::t("tray.about"), true, None::<&str>)?;
     let auto_i = MenuItem::with_id(app, "auto_start", auto_text, true, None::<&str>)?;
     let exit_i = MenuItem::with_id(app, "exit", i18n::t("tray.exit"), true, None::<&str>)?;
@@ -515,6 +524,7 @@ fn build_full_menu(
     *crate::state::lock_unpoisoned(texts_slot) = Some(MenuTexts {
         show: show_i.clone(),
         volume: volume_i.clone(),
+        cast: cast_i.clone(),
         settings: settings_i.clone(),
         about: about_i.clone(),
         exit: exit_i.clone(),
@@ -532,6 +542,7 @@ fn build_full_menu(
         &[
             &show_i,
             &volume_i,
+            &cast_i,
             &sep1,
             audio_devices_menu,
             &win_sound_menu,
@@ -590,6 +601,11 @@ pub fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 "volume" => {
                     let app = app.clone();
                     std::thread::spawn(move || crate::popup::open_popup(&app, "volume"));
+                }
+                "remote_cast" => {
+                    // 与「关于」同一腿：已有设置窗只切标签，没有则带着标签开新窗
+                    let app = app.clone();
+                    std::thread::spawn(move || windows::open_settings_tab(&app, "remote"));
                 }
                 "settings" => {
                     let app = app.clone();
@@ -810,6 +826,7 @@ pub fn rebuild_menu_texts(_app: &tauri::AppHandle) {
     let Some(texts) = texts else { return };
     apply_text(&texts.show, &i18n::t("common.device-info"));
     apply_text(&texts.volume, &i18n::t("tray.volume-control"));
+    apply_text(&texts.cast, &i18n::t("tray.remote-playback"));
     apply_text(&texts.settings, &i18n::t("tray.settings"));
     apply_text(&texts.about, &i18n::t("tray.about"));
     apply_text(&texts.exit, &i18n::t("tray.exit"));

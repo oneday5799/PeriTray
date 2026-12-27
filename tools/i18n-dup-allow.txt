@@ -25,3 +25,17 @@ lan.submit	popup.device.connect	连接	Connect	Connect	刻意同值：同一个�
 settings.lan.title	lan.title	局域网控制	LAN control	LAN control	刻意同值：设置页卡片标题与登录页标题指同一功能名，本机面与远程面各留一键（✗ 不得跨页共用）
 settings.lan.access-code	lan.placeholder	访问密码	Access password	Access password	刻意同值：同一词在设置页字段名与登录页输入框占位符两处 UI，两页键不共用
 popup.music.empty	taskbar.music.not-playing	未在播放	Not playing	Not playing	刻意同值：手机底栏音乐条空态与任务栏音乐组件空态表达同一含义，跨面不合并成一键
+settings.dlna.copied	settings.lan.copied	已复制	Copied	Copied	刻意同值：DLNA 卡引入，surface 不同刻意各留一键
+settings.dlna.interface	settings.lan.interface	网卡	Network adapter	Network adapter	刻意同值：DLNA 卡引入，surface 不同刻意各留一键
+settings.dlna.interface.auto	settings.lan.interface.auto	自动选择	Auto	Auto	刻意同值：DLNA 卡引入，surface 不同刻意各留一键
+settings.dlna.port	settings.lan.port	端口	Port	Port	刻意同值：DLNA 卡引入，surface 不同刻意各留一键
+settings.dlna.state	settings.lan.state	状态	Status	Status	刻意同值：DLNA 卡引入，surface 不同刻意各留一键
+settings.dlna.status.failed	settings.lan.status.failed	启动失败	Failed to start	Failed to start	刻意同值：DLNA 卡引入，surface 不同刻意各留一键
+settings.dlna.status.running	settings.lan.status.running	运行中	Running	Running	刻意同值：DLNA 卡引入，surface 不同刻意各留一键
+settings.dlna.status.starting	settings.lan.status.starting	正在启动	Starting	Starting	刻意同值：DLNA 卡引入，surface 不同刻意各留一键
+settings.dlna.status.stopped	settings.lan.status.stopped	未开启	Off	Off	刻意同值：DLNA 卡引入，surface 不同刻意各留一键
+settings.dlna.status.stopping	settings.lan.status.stopping	正在停止	Stopping	Stopping	刻意同值：DLNA 卡引入，surface 不同刻意各留一键
+settings.dlna.address.none	settings.lan.address.none	暂无可用网卡地址	No adapter address available	No usable network address	语义分档：DLNA 卡引入，surface 不同刻意各留一键
+settings.dlna.interface.auto-link	settings.lan.interface.auto-link	回到自动	Back to auto	Use auto	语义分档：DLNA 卡引入，surface 不同刻意各留一键
+settings.dlna.port.hint	settings.lan.port.hint	端口范围：1024-65535，修改后立即生效	Port range: 1024-65535; applies immediately	Port range: 1024-65535; applies immediately	刻意同值：两卡端口范围提示同一口径，surface 不同刻意各留一键
+settings.nav.remote	tray.remote-playback	远程播控	Remote playback	Remote playback	刻意同值：托盘直达项与设置页标签名是同一概念，必须同句

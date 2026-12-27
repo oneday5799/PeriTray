@@ -206,26 +206,42 @@ pub fn origin_allowed(origin: &str, bound_ip: &str, port: u16) -> bool {
 ///   172.21.240.1 这种手机侧不可达的地址。字典序兜并列是为了**可复现**——枚举顺序由系统决定，
 ///   同一台机器两次调用可能不同序。
 /// 位置：默认档判定只在此处，✗ 界面侧不得再写一套排序；实体 / 虚拟的原料口径见
-///   `connector_present`。
+///   `connector_present`；谓词与档位键落在 `auto_candidate` / `rank_key`，`display_order` 与之同源。
 pub fn pick_default_interface(list: &[LanInterface]) -> Option<LanInterface> {
-    // 档位键：实体=0、虚拟=1，先比档再比跃点——降档不改变同档内的原有次序。
-    let tier = |row: &LanInterface| u8::from(!row.physical);
     list.iter()
-        .filter(|row| {
-            let usable_prefix = (1..=32).contains(&row.prefix_len);
-            usable_prefix
-                && row
-                    .address
-                    .parse::<Ipv4Addr>()
-                    .is_ok_and(|ip| is_private_v4(&ip))
-        })
-        .min_by(|a, b| {
-            tier(a)
-                .cmp(&tier(b))
-                .then_with(|| a.metric.cmp(&b.metric))
-                .then_with(|| a.id.cmp(&b.id))
-        })
+        .filter(|row| auto_candidate(row))
+        .min_by(|a, b| rank_key(a).cmp(&rank_key(b)))
         .cloned()
+}
+
+/// 判据：自动档候选 ⇔ 前缀可用（1..=32）∧ 私网 IPv4，唯一实现点在本函数——
+///   `pick_default_interface` 的过滤与 `display_order` 的分段必须共用它，✗ 不得各写一份谓词。
+fn auto_candidate(row: &LanInterface) -> bool {
+    (1..=32).contains(&row.prefix_len)
+        && row
+            .address
+            .parse::<Ipv4Addr>()
+            .is_ok_and(|ip| is_private_v4(&ip))
+}
+
+/// 判据：排序键 = 实体优先（实体=0、虚拟=1）→ 指标升序 → `id` 字典序，唯一实现点在本函数；
+///   降档不改变同档内次序。
+fn rank_key(row: &LanInterface) -> (u8, u32, &str) {
+    (u8::from(!row.physical), row.metric, row.id.as_str())
+}
+
+/// 判据：枚举出口的展示序 = 「自动档候选按 `rank_key` 升序」接「其余行保持系统序」——
+///   首行恒等于 `pick_default_interface` 的结果，前端「停止态预测地址 = 列表首行」只靠这条
+///   同源性质成立，✗ 不得在前端再写一套排序或过滤（判据同 `pick_default_interface` 位置段）。
+/// 依据：不可选行（公网 / 前缀失效）仍要留在下拉里供手选与排查，✗ 不得整体丢弃。
+/// 位置：唯一消费点 = `commands.rs::get_lan_control_interfaces`。
+pub fn display_order(list: &[LanInterface]) -> Vec<LanInterface> {
+    let mut picked: Vec<LanInterface> =
+        list.iter().filter(|r| auto_candidate(r)).cloned().collect();
+    picked.sort_by(|a, b| rank_key(a).cmp(&rank_key(b)));
+    let rest = list.iter().filter(|r| !auto_candidate(r)).cloned();
+    picked.extend(rest);
+    picked
 }
 
 // ── 网卡枚举 ────────────────────────────────────────────
@@ -842,6 +858,26 @@ mod tests {
             "eth",
             "档位腿：实体卡在末位也一样胜出"
         );
+    }
+
+    /// 判据：**展示序同源腿**——`display_order` 首行恒等于 `pick_default_interface` 的结果，
+    ///   非候选行（公网 / 前缀失效）沉到尾部并两两保持系统序。
+    /// 依据：前端把「停止态预测地址」取成该出口的首行，两条判定不同源就会显示一张
+    ///   服务实际不会绑的网卡；候选内部次序 = 档位→跃点→id，与默认档完全一致。
+    /// 可证伪：`display_order` 改成透传 ⇒ 首行成 `"hyper"`；丢弃非候选 ⇒ 全长断言转红。
+    #[test]
+    fn display_order_leads_with_the_auto_pick() {
+        let list = vec![
+            virtual_row("hyper", "172.21.240.1", 24, 15),
+            row("wlan", "192.168.6.142", 24, 30),
+            row("pub", "8.8.8.8", 24, 10),
+            row("bad", "192.168.9.9", 0, 5),
+            row("eth", "10.0.0.9", 24, 40),
+        ];
+        let ordered = display_order(&list);
+        let ids: Vec<&str> = ordered.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["wlan", "eth", "hyper", "pub", "bad"]);
+        assert_eq!(pick_default_interface(&list).unwrap().id, ordered[0].id);
     }
 
     /// 判据：整表都是虚拟卡时仍要挑得出一张——降档 ≠ 排除。

@@ -65,7 +65,7 @@
 ## 五、本机脚本类
 
 - `local/` —— 自包含脚本（`probe_*` / `verify-*` / `inject-*` / `shot-*` / `measure-*` / `diag-*` / `cdp-*` /
-  `hover-repro` 等家族；**总数以 `ls tools/local/*.py tools/local/*.mjs | wc -l` 为准，不在文档写死**）
+  `hover-repro` / `dlna_*` 等家族；**总数以 `ls tools/local/*.py tools/local/*.mjs | wc -l` 为准，不在文档写死**）
   + 归档与活体两类 `verify-*.mjs`（见上表）。✗ **全是本机口径**（写死 DPI 125%、任务栏 2560 宽、具体设备名）
   ⇒ 换机器必须重跑并复核期望值。见 `local/README.md`。
 - `local/verify-lan-routes.mjs` —— 局域网控制的十一类路由断言（`node:http` 真请求打真服务）。

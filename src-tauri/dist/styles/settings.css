@@ -733,23 +733,25 @@ html[data-theme="dark"] .win-infobar.win-infobar-error {
     display: none;
   }
 }
-/* ── 局域网控制卡片（设置页·通用） ─────────────────────── */
+/* ── 远程播控两张卡（局域网控制 + DLNA 投播） ───────────────── */
 /* ✓ 本段只管几何与状态色：控件外观（边框 / 底色 / 聚焦下划线 / 字号）的唯一口径是
    base.css 的 `.dialog-input`(770) 与 `.dialog-btn`(646)，折叠骨架与行式布局走
    `.card.expandable`(313) / `.card-item`(411) 一族；✗ 不得在本段再写第二份 chrome。
-   依据：主页面与弹窗共用这两个共享类，第二份 chrome 必然与它们漂移（令牌名写错更是静默无色）。
-   ✓ 状态色只跟 `phase` 走；整块的显隐由 settings-lan.js 的 applyLanStatus 切 hidden，
-   ✗ 不得在这里再判一次开关。 */
+   依据：设置页各标签页与弹窗对话框共用这两个共享类，第二份 chrome 必然与它们漂移（令牌名写错更是静默无色）。
+   ✓ 状态色只跟 `phase` 走；块内条目的显隐只在 JS 侧切 `hidden`（「回到自动」链接两卡各自落在
+   `settings-lan.js::lanRenderAddress` 与 `settings-dlna.js::dlnaRenderAddress`，安装按钮落在
+   `settings-dlna.js::dlnaSetInstallVisible`），✗ 不得在本段按 `phase` / 开关再写一条 display 规则。 */
 
-/* ✓ 靠 `hidden` 开关的块只要写了作者级 `display`，就必须同批补一条 `[hidden]` 兜底规则。
+/* ✓ 靠 `hidden` 开关的块只要写了作者级 `display`，就必须同批在本清单补一条 `[hidden]` 兜底规则。
    依据：作者正常声明在层叠中恒胜过 UA 的 `[hidden] { display: none }`（层叠起源优先级，
-   与特异度无关），漏一条那块就常显；`.lan-error-line` 吃 `.card-item`(base.css:411) 的
-   `display: flex`，`.lan-run` 自己声明了 `display: flex`，两条都在列表里。
+   与特异度无关），漏一条那块就常显。本清单按「凡吃作者级 display 即登记」维护，✗ 头里不数条数
+   （数了必随新增过期）：`#btn-dlna-install` 吃 `.dialog-btn` 的 `inline-flex`。
    位置：本页先例见 `.win-infobar.win-infobar-card[hidden]`；显隐开关仍是 JS 的 `el.hidden`。
-   ⚠ 地址行的复制按钮不在本列表：它用 `disabled` 表达「无地址可复制」，摘出文档才会同时踩到
+   ✓ 兜底选择器优先类形态；所在类下还有常驻节点时改用 id 形态（按 `.dialog-btn` / `.lan-note`
+   这类整页共享类兜底会把那些常驻节点一起收掉）。本段的层叠依据只写在这一处，JS 侧只留指针。
+   ⚠ 地址行的复制按钮不在本清单：它用 `disabled` 表达「无地址可复制」，摘出文档才会同时踩到
    「不再吃 `applyI18n()`」与「要补兜底规则」两个坑。 */
-.lan-error-line[hidden],
-.lan-run[hidden] {
+#btn-dlna-install[hidden] {
   display: none;
 }
 
@@ -759,14 +761,39 @@ html[data-theme="dark"] .win-infobar.win-infobar-error {
   gap: 10px;
 }
 
+/* ✓ 状态行的控件列必须放开收缩，曲目名才换得到行：`.card-item-controls` 是
+   `flex-shrink: 0` 的内容宽列（base.css:457），不放开时列宽恒等于内容宽，文本没有换行约束，
+   超出部分改由 `.card.expandable` 的 `overflow: hidden`（base.css:313）裁掉。
+   ✓ `min-width: 0` 同因必给：弹性项的自动最小尺寸是 min-content，不归零就顶回内容宽。
+   位置：两卡的状态行同吃本类（`#lan-clients` 与 `#dlna-transport`），换行口径只在本段一处。 */
+.lan-status-line .card-item-controls {
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+/* ✓ 状态行的标题必须钉成内容宽：全局 `.card-item-name` 是 `flex: 1`（即 1 1 0%，base.css:437），
+   宽度全靠吃行内剩余空间；而本行控件列一放开收缩，长文本的 max-content basis 就把整行打成
+   亏空——0 基宽的项分不到生长也吸不到收缩，实测标题被挤成 0 宽消失（x==right==291）。
+   改本行不涨不缩后，「标题内容宽」就是控件列的左界，长曲名只能在余宽内折行。 */
+.lan-status-line .card-item-name {
+  flex: 0 0 auto;
+}
+
 .lan-status-text {
   font-size: 13px;
   font-weight: 600;
+  /* ✓ 状态词是这一行的主干（运行中 / 启动失败读错代价最大），永不参与收缩；
+     与上一条「只放开列的收缩」配对——缺 `flex: none` 时挤掉的就是状态词本身。 */
+  flex: none;
 }
 
+/* ✓ 曲目 / 来源过长走自动换行（✗ 不得改回省略号截断，用户裁定）：`min-width: 0` 让本项
+   在列宽约束内折行，撑高的是整行而非顶走状态词——状态词不参与收缩的判据见
+   `.lan-status-text` 那条规则。 */
 .lan-clients {
   font-size: 12px;
   color: var(--text-secondary, #666);
+  min-width: 0;
 }
 
 .lan-phase-stopped { color: var(--text-tertiary, #888); }
@@ -775,25 +802,10 @@ html[data-theme="dark"] .win-infobar.win-infobar-error {
 .lan-phase-running { color: var(--accent); }
 .lan-phase-failed { color: var(--danger); }
 
-.lan-error-line {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.lan-error {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-size: 12px;
-  line-height: 1.4;
+/* ✓ mpv 状态行的红态只以类开关（唯一写手 settings-dlna.js::dlnaSetMpvStatus）：
+   「未检测到 / 安装中 / 失败」三档共用，文案与红态同笔赋值。 */
+#dlna-mpv-status.mpv-bad {
   color: var(--danger);
-}
-
-.lan-run {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
 
 /* ✓ 地址行是一整块不可拆的控件：下拉 + 冒号 + 端口框用本类包成一个 flex 子项，
@@ -895,8 +907,10 @@ html[data-theme="dark"] .win-infobar.win-infobar-error {
    依据：按 `.dialog-btn` 的 `padding: 5px 11px 6px` + 14px 字号估料 ≈ 90px，两枚加 2×10px
    间距加输入框 ≈ 370px；地址行 172 + 6 + 96 + 10 + 90 ≈ 374px——加字段名在窄窗里仍会顶到
    内容列，而 `.card.expandable` 带 `overflow: hidden`，撑不下的控件不是换行而是被裁掉。
-   位置：共享的 `.card-item-controls`(base.css:457) 不改，只在本卡的行内放开。 */
-#lan-items .card-item-controls {
+   位置：共享的 `.card-item-controls`(base.css:457) 不改，只在本卡的行内放开。
+   ✓ 状态行必须排除：本卡状态行与 DLNA 卡同吃 `.lan-status-line` 口径（状态词与长文本同行、
+   长文本在余宽内折行），带上 wrap 会把状态词与设备列表拆成两行，与 DLNA 卡不一致。 */
+#lan-items .card-item:not(.lan-status-line) .card-item-controls {
   flex-wrap: wrap;
 }
 

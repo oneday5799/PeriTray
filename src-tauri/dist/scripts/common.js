@@ -4,7 +4,7 @@
  *            设备显示名解析（simplifyDeviceName/lookupDeviceAlias/formatDeviceName/getDisplayName）/
  *            对话框与 toast/快捷键录制器（码表为本文件内部实现细节，不对外）/
  *            共享数据（CATEGORIES 设备分类/A2DP_ACTIVE_STATES Sink 占用态/enumLabel 枚举显示名）
- * 加载序 popup 3/8（i18n.js → lan-transport.js → 本文件）· settings 2/10（i18n.js → 本文件）
+ * 加载序 popup 3/8（i18n.js → lan-transport.js → 本文件）· settings 2/11（i18n.js → 本文件）
  *             · 提供：window 全局 API —— CATEGORIES/A2DP_ACTIVE_STATES/enumLabel/enumOptions/initTheme/applyThemeMode/applyMaterialMode/
  *             getInvoke/getDisplayName/simplifyDeviceName/lookupDeviceAlias/formatDeviceName/
  *             attachTooltip/
@@ -830,8 +830,8 @@ window.bindComboBox = function (combo, selectedValue, onChange) {
     // 判据：模型侧改了「选中值」时必须走本函数同步高亮，✗ 调用点不得自己切 `.selected` 类。
     // 依据：`currentValue` 是本闭包的私有状态，条目点击是它唯一的改点；绕过本函数改类，
     //   下一次开合浮层 `selectItem(currentValue)` 就把界面顶回旧值，两份选中口径必然漂移。
-    // 位置：唯一外部消费点 = settings-lan.js::lanRenderAddress（网卡下拉已撤下「自动」条目，
-    //   回档走描述行的链接，那条腿不经过条目点击）。
+    // 位置：外部消费点有两处 = settings-lan.js::lanRenderAddress 与 settings-dlna.js::dlnaRenderAddress
+    //   （两卡的网卡下拉都已撤下「自动」条目，回档走描述行的链接，那条腿不经过条目点击）。
     selectExternal: (value) => { selectItem(value); },
     // ✓ 宿主关闭时必须调用：开启浮层会把 flyout **搬到 document.body**、并挂上
     //   document 级 pointerdown / scroll / resize 监听 —— 对话框 remove 掉自身

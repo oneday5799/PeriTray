@@ -1,10 +1,12 @@
 /* settings.js — 设置页·入口框架：init 装配/导航与 tab 切换/ComboBox 装配薄壳/更新检测横切流程/
  *            NumberBox 焦点装配/材质浮层背景/config-changed 与 locale-changed 与 settings-tab 监听/自绘标题栏装配
- * 加载序 10/10（最后执行，调用各分区脚本提供的 init 系列与刷新函数）
+ * 加载序 11/11（最后执行，调用各分区脚本提供的 init 系列与刷新函数）
  * 提供：saveConfig/createCheckableMenu/bindToggle/createToggle/createExpandableCard/
  *       initComboBox/runUpdateCheck/copyToClipboard/showUpdateErrorFlyout/renderUpdateInfobar/
- *       updateFlyoutBackdrop 等框架级共享函数
- * 依赖：common.js 全局 API + 各分区脚本(settings-lan/general/shortcut/devices/audio/taskbar/about) */
+ *       updateFlyoutBackdrop 等框架级共享函数，以及远程播控两张卡的共享口径
+ *       remoteEventPayload/remotePhaseTextKey/remotePhaseClass/makeFailureToaster
+ * 依赖：common.js 全局 API + 各分区脚本(settings-lan/settings-dlna/general/shortcut/devices/
+ *       audio/taskbar/about) */
 let config = null;
 // 「基线副本」= 本页**上次从后端收到的整份快照**。
 // saveConfig() 会把它随请求一起发回，后端据此算出用户真正改了哪些字段，
@@ -264,13 +266,74 @@ function createExpandableCard(items, arrow) {
 // 对话框与设置页共用同一份开合/定位/动画实现，✗ 两页不许各写一份。
 // 本页只剩按 id 装配的薄壳（静态标记在 settings.html）。
 /// 判据：本函数必须把 `bindComboBox` 的句柄回给调用方；不需要句柄的调用方忽略返回值即可。
-/// 依据：要「由模型反向同步选中项」的调用方（局域网网卡下拉）拿不到句柄就只能自己切
+/// 依据：要「由模型反向同步选中项」的调用方（两张卡的网卡下拉）拿不到句柄就只能自己切
 ///   `.selected` 类——那是把闭包私有的 `currentValue` 抄成第二份，下一次开合浮层就被旧值顶回去。
-/// 位置：唯一的句柄消费点在 settings-lan.js::lanLoadInterfaces，同步动作见同文件::lanRenderAddress。
+/// 位置：句柄消费点有两处 = settings-lan.js::lanLoadInterfaces 与 settings-dlna.js::dlnaLoadInterfaces，
+///   同步动作分别见同文件::lanRenderAddress 与 ::dlnaRenderAddress。
 function initComboBox(comboId, selectedValue, onChange) {
   const combo = document.getElementById(comboId);
   if (!combo) return null;
   return window.bindComboBox(combo, selectedValue, onChange);
+}
+
+// ── 远程播控两张卡的共享口径（事件解包 / 相位档位 / 失败 toast 去重）──────
+// ✓ 本节是「本机状态卡」两张卡（settings-lan.js 的局域网控制、settings-dlna.js 的 DLNA 投播）
+//   四条逻辑腿的唯一实现点：状态事件载荷解包、相位 → 文案键、相位 → CSS 类、failed toast 去重位。
+// 依据：两卡是同构呈现——`LanStatus` 与 `DlnaStatus` 的 `phase` 是同样的五档 snake_case 枚举，
+//   状态节点共用 settings.css 的 `.lan-status-text` / `.lan-phase-*` 一族（样式表里没有任何
+//   `.dlna-` 类）。分两份写时新增一档相位必然只改一侧（表现是一卡变色、另一卡落回灰）。
+// ⚠ 两支卡片脚本在本页**先于** settings.js 执行（加载序 3/11、4/11，宿主 11/11），所以引用本节
+//   符号只许写在函数体里、由各卡 `init*Tab()` 的装配序列驱动；模块顶层求值会 `ReferenceError`，
+//   而 check.mjs 的加载序审计拦不住它（AGENTS「防护边界」）。
+// 位置：消费点只有两卡的渲染腿与事件订阅腿——settings-lan.js::applyLanStatus / initLanTab，
+//   settings-dlna.js::dlnaApplyStatus / dlnaInitTab；✗ 不得在两卡脚本里再抄一份档位表。
+
+/// 判据：Tauri 状态事件的载荷解包只在本函数做一次——✗ 两卡 handler 不得各写一份 `"payload" in e`。
+/// 依据：`common.js::onTauriEvent` 把 handler 原样交给 `ev.listen`，本机腿收到的是 `{ event, id, payload }`
+///   包装；命令返回值那条腿没有包装 ⇒ 无 `payload` 字段时原样回落。
+function remoteEventPayload(e) {
+  if (e && typeof e === "object" && "payload" in e) return e.payload;
+  return e;
+}
+
+/// 判据：phase → 文案键的五档链只在本函数落，两卡按自己的键前缀取词；
+///   ✗ 调用点不得各写一份 phase → 文案的映射。
+/// 依据：未知档位（含状态未到的 `undefined`）一律落 `stopped` 档，与 `remotePhaseClass` 的兜底档
+///   同向——✗ 不得回空串，那会把「已停止」读成「这一行没渲染」。
+/// ⚠ 键是拼接形态，`check-i18n.mjs` 判据 5 够不到它（该判据的引用提取只匹配 `t("字面量")`，
+///   即脚本里的 `REF_BARE` 常量）⇒ 前端侧无防线，但 Rust 侧有机械对账：改本函数取键链、
+///   双包键或 `DlnaPhase`/`LanPhase` 档位，必须同批改 `dlna/model.rs::dlna_phase_keys_reconcile_with_both_packs`
+///   与 `lan_control/model.rs::lan_phase_keys_reconcile_with_both_packs`（本表是两用例后缀表的唯一前端口径）。
+function remotePhaseTextKey(phase, prefix) {
+  if (phase === "starting") return prefix + ".starting";
+  if (phase === "running") return prefix + ".running";
+  if (phase === "stopping") return prefix + ".stopping";
+  if (phase === "failed") return prefix + ".failed";
+  return prefix + ".stopped";
+}
+
+/// 判据：状态节点的 class 串只在本函数拼——✗ 两卡不得各写一份 `"lan-status-text lan-phase-"` 字面量。
+/// 依据：`lan-phase-` 前缀在 settings.css 与 JS 两侧必须逐字相同，抄第二份就是「改一侧静默无色」。
+function remotePhaseClass(phase) {
+  return "lan-status-text lan-phase-" + (phase || "stopped");
+}
+
+/// 判据：failed 错误码的一次性 toast 去重位只由本工厂给出，每卡持一个闭包位；
+///   ✗ 调用点不得再判一次「码变没变」（两份位必然各自漂移成漏报或刷屏）。
+/// 依据：failed 期间状态事件会反复推同一载荷（开关回灌 / 手动刷新），同码只报一次；
+///   位随「码变或离 failed」复位（离 failed 时取到的 `code` 是空串），新一轮失败要再报。
+/// 位置：载荷取法（`s.phase` / `s.error.code` / `s.error.message`）也在这里，两卡同形；
+///   工厂只能在函数体内调用（本节头注释的加载序判据）。
+function makeFailureToaster() {
+  let notified = "";
+  return (s) => {
+    const failed = s.phase === "failed" && s.error;
+    const message = failed ? String(s.error.message || "").trim() : "";
+    const code = failed ? String(s.error.code || "") : "";
+    if (code === notified) return;
+    notified = code;
+    if (message !== "") showToast(message, null, true);
+  };
 }
 
 function initNavigation() {
@@ -730,6 +793,7 @@ async function init() {
 
     applyThemeMode(config.theme_mode || "follow_system");
     initLanTab();
+    dlnaInitTab();
     initGeneralTab();
     initUpdateSettings();
     initLogSettings();
@@ -806,6 +870,11 @@ onTauriEvent("config-changed", async (event) => {
   // 但服务可能在这趟广播前被别处启停 ⇒ 状态整份重读一次，口径同任务栏已添加清单。
   if (typeof window.refreshLanStatus === "function") {
     window.refreshLanStatus();
+  }
+  // DLNA 卡的可编辑项（端口/网卡/设备名/mpv 路径）不在 DlnaStatus 里，只在 config；
+  //   外部改配置回灌后重读一次，口径同局域网卡片（见上）。
+  if (typeof window.dlnaRefreshStatus === "function") {
+    window.dlnaRefreshStatus();
   }
   const listEl = document.getElementById("device-shortcut-list");
   if (listEl) initDeviceShortcutSettings();
