@@ -210,7 +210,7 @@ beta 跳过 Wiki 校准轮，正式版必做。**详见 Wiki 09。**
 ## NSIS 安装器 / 卸载器界面（`src-tauri/nsis/`）
 
 单页自绘安装界面（无框圆角、原地进度胶囊、无分页向导），由自定义模板 + 钩子实现：
-`installer.nsi`（上游 CLI 模板 + 12 处「PeriTray 改动」）、`installer-ui.nsh`（界面全部）、
+`installer.nsi`（上游 CLI 模板 + 20 处「PeriTray 改动」）、`installer-ui.nsh`（界面全部）、
 `installer-hooks.nsh`（入口 + 前/后钩子宏）。按钮 / 进度胶囊的圆角底色由**运行期纯 GDI32 现画 HBITMAP**
 （`PT_MakePill`，无位图资源、不引 gdiplus）。判据全文见 **Wiki 08 §10**。
 
@@ -229,11 +229,21 @@ beta 跳过 Wiki 校准轮，正式版必做。**详见 Wiki 09。**
   把语言包 / define 里的 `0xRRGGBB` 喂 `CreateSolidBrush` 前 ✓ 必须换序，否则蓝画成橙。
 - ✓ **任何路径都不得弹确认框**：运行中的程序直接结束，强杀失败只在主按钮上方提示行写红字、页面
   原地不动；⚠ 段内 `Abort "msg"` 非静默模式不弹框，失败态由 `PT_InstLeave` 经 `IfAbort` 接成。
+- ✓ **安装段每处 `File` / `WriteUninstaller` 前必须 `ClearErrors`、抽取后接 `PT_CHK_FILE`
+  （IfErrors → DetailPrint + Abort）**：NSIS 3.11/3.13 没有 FileErrors 类指令，致命 File 写失败
+  只置 Errors 并**继续跑段**（静默探针实测：后继指令照跑、退出码 0）；✗ 指望内核自动终止 =
+  失败被当成成功走到完成页。Error 标志是全局残留位：插件调用查不到进程即置位、`File` 成功不清，
+  ✗ 受测指令前不清零 = 把上游 helper 的残留误判成本条抽取失败（实测 `--real` 全场景被误中止）。
+  接线后静默失败退出码 2，与失败页点叉号同一出口语义；⚠ UI 态内核会弹 A/R/I 错误框，属上游
+  `File` 行为、不在自绘页控制面内（→ Wiki 08 §10）。
 - ✗ **开发机上绝不运行真实 PeriTray 安装器**（会覆盖用户正在用的应用）；验收一律走
   `tools/local/nsis-dryrun.mjs` 的 PeriTrayProto 隔离样本（矩阵判据见 `nsis_audit.py`）。
 - ✓ **安装器界面文案的唯一来源是 `PT_DECLARE_LANG` 的 `LangString`**（zh + en 两套）——
   这是「界面文案纪律」的**例外**：安装期应用语言包尚未就位，NSIS 拿不到
   `src-tauri/locales/*.json`，故文案独立在 nsh 里；✗ 与前端 i18n 不共享，改一处不联动另一处。
+  ⚠ 例外中的例外：卸载页「删除应用程序数据」勾选复用模板内置 `$(deleteAppData)` 文案与
+  `$DeleteAppDataCheckboxState` 状态变量——它与内核清理段同源，✗ 不得在 `PT_DECLARE_LANG`
+  另立同义第二套（两套勾一漏一即界面承诺与实际清理脱钩）。
 - ✓ **`.nsi` / `.nsh` 的承重注释进 `check-comment-invariants.mjs` 的 `SYMBOL_EXTS`**（`.nsi` 本批新登记）。
 
 ## 提交自动闸门（强制）

@@ -107,6 +107,21 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !include "{{installer_hooks}}"
 {{/if}}
 
+; PeriTray 改动：安装段每处 File 抽取后的显式中止接线。
+; ✗ 不得依赖内核自动终止：NSIS 3.11/3.13 没有 FileErrors 类指令，致命 File 写失败
+;   实测（静默）只置 Errors 并继续跑段、退出码 0 ⇒ 不接线失败会被当成成功走到完成页；
+;   接线后静默失败退出码 2，与失败页点叉号的出口语义一致。
+; ✓ 受测指令前一行必须 ClearErrors：Error 标志是全局残留位，插件调用（实测
+;   nsis_tauri_utils::FindProcessCurrentUser 查不到进程即置位）与多数指令成功都不清零，
+;   ✗ 不清就接线会把「上游 helper 的残留」误判成「本条 File 失败」。
+; ⚠ UI 态下内核 File 失败会弹 Abort/Retry/Ignore 错误框，属上游 File 指令行为，不在本页控制面内。
+!macro PT_CHK_FILE
+  ${If} ${Errors}
+    DetailPrint "$(PT_WriteFailed)"
+    Abort
+  ${EndIf}
+!macroend
+
 ; Uninstaller signing command
 !if "${UNINSTALLERSIGNCOMMAND}" != ""
   !uninstfinalize '${UNINSTALLERSIGNCOMMAND}'
@@ -179,7 +194,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 ; 原有的「重装 / 卸载旧版」询问页由升级前静默卸载取代（installer-hooks.nsh 的 PREINSTALL 钩子）。
 !insertmacro PT_DECLARE_PAGES
 
-; 完成页「立即启动」经 PT_FN_RUN_APP 调用
+; PeriTray 改动：完成页「立即启动」经 PT_FN_RUN_APP 调用
 Function RunMainBinary
   nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
 FunctionEnd
@@ -354,6 +369,9 @@ Section WebView2
             ${If} $1 = 0
               DetailPrint "$(webview2InstallSuccess)"
             ${Else}
+              ; PeriTray 改动注：全界面唯一保留的弹窗。只在 MINIMUMWEBVIEW2VERSION 已配置、
+              ; 系统已装 WebView2 但版本不够、且 Edge 更新器升级失败时可达；当前 tauri.conf
+              ; 未设该项，此支不参与编译（✗ 若日后启用，需连同自绘页口径一并复核）。
               MessageBox MB_ICONEXCLAMATION|MB_ABORTRETRYIGNORE "$(webview2InstallError)" IDIGNORE ignore IDRETRY update_webview
               Quit
               ignore:
@@ -379,19 +397,28 @@ Section Install
   ; Copy main executable
   ${PT_SetStage} PT_StgCopy
   ${PT_SetProgress} 8
+  ; PeriTray 改动：主程序抽取失败显式中止（判据见 PT_CHK_FILE 定义处）
+  ClearErrors
   File "${MAINBINARYSRCPATH}"
+  !insertmacro PT_CHK_FILE
 
   ; Copy resources
   {{#each resources_dirs}}
     CreateDirectory "$INSTDIR\\{{this}}"
   {{/each}}
   {{#each resources}}
+    ; PeriTray 改动：资源抽取失败显式中止（PT_CHK_FILE，清标志判据同定义处）
+    ClearErrors
     File /a "/oname={{this.[1]}}" "{{no-escape @key}}"
+    !insertmacro PT_CHK_FILE
   {{/each}}
 
   ; Copy external binaries
   {{#each binaries}}
+    ; PeriTray 改动：外部二进制抽取失败显式中止（PT_CHK_FILE，清标志判据同定义处）
+    ClearErrors
     File /a "/oname={{this}}" "{{no-escape @key}}"
+    !insertmacro PT_CHK_FILE
   {{/each}}
   ${PT_SetProgress} 60
 
@@ -411,7 +438,11 @@ Section Install
   {{/each}}
 
   ; Create uninstaller
+  ; PeriTray 改动：卸载器写出失败显式中止（实测写坏路径：Errors 置位、段继续、退出码 0
+  ; ——不拦就得到一个没有卸载器的"成功"安装；PT_CHK_FILE，清标志判据同定义处）
+  ClearErrors
   WriteUninstaller "$INSTDIR\uninstall.exe"
+  !insertmacro PT_CHK_FILE
   ${PT_SetProgress} 72
 
   ; Save $INSTDIR in registry for future installations
@@ -424,7 +455,10 @@ Section Install
   !endif
 
   ; Remove old main binary if it doesn't match new main binary name
+  ; PeriTray 改动：键不存在是正常路径，但 ReadRegStr 会置 Errors——不清掉会把噪音
+  ; 带进下方注册表写入簇的 IfErrors 判定
   ReadRegStr $OldMainBinaryName SHCTX "${UNINSTKEY}" "MainBinaryName"
+  ClearErrors
   ${If} $OldMainBinaryName != ""
   ${AndIf} $OldMainBinaryName != "${MAINBINARYNAME}.exe"
     Delete "$INSTDIR\$OldMainBinaryName"
@@ -453,6 +487,12 @@ Section Install
     WriteRegStr SHCTX "${UNINSTKEY}" "URLUpdateInfo" "${HOMEPAGE}"
     WriteRegStr SHCTX "${UNINSTKEY}" "HelpLink" "${HOMEPAGE}"
   !endif
+
+  ; PeriTray 改动：注册表写入簇失败必须显式中止——没有卸载登记的应用无法从「添加或删除程序」移除
+  ${If} ${Errors}
+    DetailPrint "$(PT_WriteFailed)"
+    Abort
+  ${EndIf}
 
   ${PT_SetProgress} 85
   ; Create start menu shortcut
