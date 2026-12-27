@@ -31,7 +31,9 @@
       "nsis": {
         "installerIcon": "icons/icon.ico",
         "languages": ["English", "SimpChinese"],
-        "installerHooks": "nsis/installer-hooks.nsh"
+        "installerHooks": "nsis/installer-hooks.nsh",
+        "template": "nsis/installer.nsi",
+        "uninstallerIcon": "icons/icon.ico"
       }
     }
   }
