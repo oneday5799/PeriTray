@@ -1,6 +1,7 @@
 // nsis-dryrun.mjs — NSIS 安装器 / 卸载器干跑样本构建 + 验收矩阵驱动（本机验收工具，不进 CI）
 // 职责：把 tauri build 的渲染产物按「身份隔离 + 段模拟」变换成 PeriTrayProto 干跑样本（变体集见 VARIANTS），
-//       驱动 nsis_audit.py 跑完安装器 / 卸载器矩阵并汇总，结束时清干净全部现场痕迹。
+//       驱动 nsis_audit.py 跑完安装器 / 卸载器矩阵并汇总，收尾跑 nsis-browse-probe.py 现代目录框腿，
+//       结束时清干净全部现场痕迹。
 // 用法：node tools/local/nsis-dryrun.mjs [--audit] [--only <前缀子串>]（--real 场景不受 --only 过滤：场景间有装机依赖，恒全跑）
 // 依赖：先跑 `npm run tauri build -- --bundles nsis`（渲染脚本在 src-tauri/target/release/nsis/x64/）；
 //       makensis（%LOCALAPPDATA%\tauri\NSIS）；python + 同目录 nsis_audit.py。
@@ -90,6 +91,8 @@ const dryDefines = [
   "Var PT_DryCurY",
   "Var PT_DryCurL",
   "Var PT_DryBlur",
+  "Var PT_DryCurH",
+  "Var PT_DryCurRef",
 ].join("\n");
 
 const hasChromeTick = readNoBom(uiFile).includes("Function ${P}PT_ChromeTick");
@@ -155,23 +158,20 @@ const dryFuncs = [
   "      Call ${P}PT_Dry_Drive",
   "      ${NSD_CreateTimer} ${P}PT_BtnHoverTimer 30",
   ...(hasChromeTick ? ['      ${NSD_CreateTimer} ${P}PT_ChromeTick 15'] : []),
-  "    ${ElseIf} $PT_DryL0 = 5",
-  "      System::Call '*(i $PT_DryL1, i $PT_DryL2) p .r0'",
-  "      System::Call 'user32::ScreenToClient(p $PT_hBtnBmp, p r0)'",
-  "      System::Call '*$0(i .r1, i .r2)'",
-  "      StrCpy $PT_DryL1 $1",
-  "      StrCpy $PT_DryL2 $2",
-  "      System::Call 'user32::GetClientRect(p $PT_hBtnBmp, @r3)'",
-  "      System::Call '*$3(i, i, i .R4, i .R5)'",
-  "      StrCpy $PT_DryL3 $R4",
-  "      System::Free $0",
-  "      System::Free $3",
   "    ${ElseIf} $PT_DryL0 = 6",
   "      StrCpy $PT_DryBlur 1",
   "      Call ${P}PT_Dry_Drive",
   "    ${EndIf}",
+  // 光标取证与 Drive 同线程同拍：进程外（审计脚本线程）读不到样本线程的光标，只有写进回执才可靠。
+  // ✓ 用 GetCursor（本线程最后一次 SetCursor 的句柄）而不是 GetCursorInfo：
+  //   后者返回「当前显示」的共享光标，仅在输入队列获得前台派发后更新，后台样本线程读它拿到的是旧值
+  //   （矩阵复跑实测：命中与 LH 翻转都正确，GetCursorInfo 整批读回箭头）。跨调用值走 .r0 + 命名 Var。
+  "    System::Call 'user32::LoadCursorW(p 0, p 32649) p .r0'",
+  "    StrCpy $PT_DryCurRef $0",
+  "    System::Call 'user32::GetCursor() p .r0'",
+  "    StrCpy $PT_DryCurH $0",
   "    FileOpen $PT_DryFh $PT_DryProbeDone w",
-  '    FileWrite $PT_DryFh "$PT_DryL0$\\r$\\n$PT_BtnHover$\\r$\\n$PT_DryL1 $PT_DryL2 $PT_DryL3 $R5$\\r$\\n"',
+  '    FileWrite $PT_DryFh "$PT_DryL0$\\r$\\n$PT_BtnHover$\\r$\\n$PT_DryL1 $PT_DryL2 $PT_DryL3 $R5$\\r$\\n$PT_DryCurH $PT_DryCurRef$\\r$\\n"',
   "    FileClose $PT_DryFh",
   "  FunctionEnd",
   "!macroend",
@@ -343,6 +343,13 @@ function writeEnSupportFiles() {
   probeJobs.sub("探针-卸载欢迎页挂钩",
     /  Call un\.PT_BuildDataOption\n\n  nsDialogs::Show/,
     '  Call un.PT_BuildDataOption\n\n  Call un.PT_Dry_StartProbe\n  nsDialogs::Show');
+  // ✓ 完成页也要重新起探针：NSD 定时器随欢迎页对话框销毁，不补挂钩则 done 页光标腿读不到回执
+  probeJobs.sub("探针-安装完成页挂钩",
+    /  \$\{NSD_Check\} \$PT_LaunchChk\n\n  nsDialogs::Show/,
+    '  ${NSD_Check} $PT_LaunchChk\n\n  Call PT_Dry_StartProbe\n  nsDialogs::Show');
+  probeJobs.sub("探针-卸载完成页挂钩",
+    /  !insertmacro _PT_MainButton "un\." un\.PT_OnUnFinish\n\n  nsDialogs::Show/,
+    '  !insertmacro _PT_MainButton "un." un.PT_OnUnFinish\n\n  Call un.PT_Dry_StartProbe\n  nsDialogs::Show');
   probeJobs.sub("探针-主按钮合成光标",
     /Function \$\{P\}PT_BtnHoverTimer\n    System::Call 'user32::GetCursorPos\(@r0\)'/,
     "Function ${P}PT_BtnHoverTimer\n    System::Call '*(i $PT_DryCurX, i $PT_DryCurY) p .r0'");
@@ -929,6 +936,18 @@ function main() {
           }
         }
         results.push({ prefix: s.prefix, passed });
+      }
+      // ✓ 浏览现代框腿并入矩阵：进程外由 nsis-browse-probe.py 驱动——模态循环里页面定时器停摆，
+      //   进程内握手自死锁（判据在该脚本头注释），只能外部断言。样本走 zh 基础形态。
+      {
+        const probePy = path.join(repoRoot, "tools", "local", "nsis-browse-probe.py");
+        const probeExe = path.join(outDir, "PeriTrayProto-dryrun.exe");
+        const r = spawnSync("python", ["-X", "utf8", probePy, probeExe], { encoding: "utf8", timeout: 180000, cwd: repoRoot });
+        const tail = String(r.stdout || "").trim().split("\n").pop() || "";
+        results.push({ prefix: "browse-probe", passed: r.status === 0 });
+        if (r.status === 0) console.log(`browse-probe: PASS ${tail}`);
+        else console.log(`browse-probe: FAIL exit=${r.status}\n${String(r.stdout || "").slice(-600)}\n${String(r.stderr || "").slice(-300)}`);
+        purgeReal();
       }
     }
     if (optReal) {

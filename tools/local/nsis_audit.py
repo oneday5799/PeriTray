@@ -12,6 +12,11 @@
       [--mode installer|uninstaller] [--decoy <诱饵.exe>] [--guard] [--check-data]
       [--kill-fail] [--no-shots] [--close-at welcome|installing|done] [--args "/NS"]
       [--gone <安装目录>]（卸载器正常结束后该目录必须消失）
+      [--ui-interact]（跑行内编辑 / 悬停 / 拖动交互腿）
+      [--expect-btn-text <文案>]（主按钮文字断言：升级 / 降级场景）
+      [--data-marker <文件>]（--check-data 勾选清理的正向标记）
+      [--expect-kernel-box]（预期内核 A/R/I 错误框出现，如坏盘写失败场景）
+      [--preflight]（只探读屏通道可用性：锁屏 / 显示关闭时 exit 3）
 
 退出码：0 全部通过；2 有失败项；1 流程没走通（找不到窗口 / 没到完成页）。
 
@@ -371,7 +376,8 @@ def read_layout():
     # ✓ 允许行首缩进：PT_WIN_W 一类带 !ifndef 守卫的写在块内
     defs = {k: int(v) for k, v in re.findall(r"^[ \t]*!define\s+(PT_[A-Z_0-9]+)\s+(\d+)\s*$", UI_NSH.read_text(encoding="utf-8"), re.M)}
     need = ["PT_WIN_W", "PT_ICON", "PT_Y_ICON", "PT_Y_TITLE", "PT_H_TITLE", "PT_Y_SUB", "PT_H_SUB", "PT_Y_NOTE",
-            "PT_H_NOTE", "PT_W_BTN", "PT_H_BTN", "PT_Y_ROW5", "PT_H_ROW5", "PT_Y_ROW6", "PT_H_ROW6", "PT_Y_LOG"]
+            "PT_H_NOTE", "PT_Y_VERSION", "PT_H_VERSION", "PT_W_BTN", "PT_H_BTN", "PT_Y_ROW5", "PT_H_ROW5",
+            "PT_Y_ROW6", "PT_H_ROW6", "PT_Y_LOG"]
     missing = [n for n in need if n not in defs]
     if missing:
         sys.exit(f"installer-ui.nsh 里缺少版式常量：{missing}")
@@ -503,12 +509,16 @@ def key_rects(s):
     title = [c for c in v if c.cls == "Static" and c.w == LAYOUT.PT_WIN_W and c.ht == LAYOUT.PT_H_TITLE]
     sub = [c for c in v if c.cls == "Static" and c.w == LAYOUT.PT_WIN_W and c.ht == LAYOUT.PT_H_SUB]
     note = note_of(s)
+    # 版本号常驻标签：整行宽 + 专属高度 + 专属纵坐标三条件定位（PT_H_VERSION 与提示行/第 5 行同值，✗ 不得只按高度）
+    ver = [c for c in v if c.cls == "Static" and c.w == LAYOUT.PT_WIN_W and c.ht == LAYOUT.PT_H_VERSION
+           and c.t == LAYOUT.PT_Y_VERSION]
     btn = [c for c in v if is_pill(c, LAYOUT)]
     row5 = [c for c in v if c.t == LAYOUT.PT_Y_ROW5]
     row6 = [c for c in v if c.t == LAYOUT.PT_Y_ROW6]
     return {
         "Icon": uniq(rect(c) for c in icon), "Title": uniq(rect(c) for c in title),
         "Sub": uniq(rect(c) for c in sub), "Note": rect(note) if note else "",
+        "Ver": uniq(rect(c) for c in ver),
         "Btn": uniq(rect(c) for c in btn),
         "Row5": uniq(f"{c.t}-{c.b}" for c in row5), "Row6": uniq(f"{c.t}-{c.b}" for c in row6),
         "Row6R": uniq(rect(c) for c in row6),
@@ -922,8 +932,104 @@ def check_caption_hover(root, pid):
         probe_roundtrip(pid, 2)
 
 
+def check_hand_cursor(root, pid, mode):
+    """悬停手型光标必须覆盖欢迎页全部可点控件：主按钮、−/×、勾选框（BUTTON 类）、更改链路与编辑行的浏览/取消；
+    纯文本标签（版本行）与离开窗口区一律箭头。✓ 判定只读样本线程回执的光标两列（进程外读不到样本线程光标），
+    ✗ 控件定位只按类名 + 几何（文案随界面语言变，行内取「最右」一类几何锚点）。
+    ✓ mode 非 "installer" 时跳过「更改/编辑行」腿（完成页第 6 行的行内静态是勾选框文字标签，不是链接）。"""
+
+    def probe_cursor_at(x, y):
+        parts = probe_roundtrip(pid, 1, int(x), int(y), 0)
+        if len(parts) < 8:
+            return None, parts
+        if parts[6] == 0 or parts[7] == 0:
+            return None, parts  # 光标句柄为 0 = 取证失败，✗ 不得拿「两 0 相等」冒充手型命中
+        return parts[6] == parts[7], parts
+
+    def row_statics(y):
+        return sorted((c for c in vis(snap(root)) if c.cls == "Static" and abs(c.t - y) <= LAYOUT.px(2) and c.w > 0), key=lambda c: c.l)
+
+    def _dbg_echo(sx, sy, ctl):
+        # ✓ 光标腿失败必须回显注入坐标、控件几何与进程外 WindowFromPoint 命中对比：
+        #   本机混合 DPI 会让同一脚本在 dpi120/dpi97 两态漂移，无此现场则「命中偏移」类失败无法归因。
+        bits = [f"inject=({sx},{sy})", f"ctl={ctl.h} t={ctl.t} l={ctl.l} w={ctl.w}", f"dpi={LAYOUT.dpi}"]
+        try:
+            wf = WindowFromPoint(wt.POINT(int(sx), int(sy)))
+            bits.append(f"pyWFP={wf}(==ctl:{wf == ctl.h})")
+        except Exception as e:
+            bits.append(f"pyWFP!{e}")
+        return " ".join(bits)
+
+    def expect(tag, ctl, want_hand):
+        # ✓ 每腿先打远点清场：断言的光标必须由本次注入的状态翻转产生。
+        #   依据：PostMessage 的点击会让系统向根对话框派发 WM_SETCURSOR 置回箭头，
+        #   若不清场，上一腿残留的 LH=1 会让本腿 Drive 无翻转、跳过 SetCursor，读到的就是残留态。
+        probe_cursor_at(-20000, -20000)
+        sx, sy = _pt_screen_center(root, ctl)
+        hand, parts = probe_cursor_at(sx, sy)
+        if hand is None:
+            fail(f"hand-cursor[{tag}]: 光标取证无效（回执缺列或句柄为 0）{parts}")
+        elif hand == want_hand:
+            ok(f"hand-cursor[{tag}]: {'手型' if want_hand else '箭头'}符合")
+        else:
+            fail(f"hand-cursor[{tag}]: 期望{'手型' if want_hand else '箭头'}，实际{'手型' if hand else '箭头'} | {_dbg_echo(sx, sy, ctl)}")
+
+    try:
+        probe_roundtrip(pid, 0)
+        s0 = snap(root)
+        btn = next((c for c in vis(s0) if c.cls == "Static" and is_pill(c, LAYOUT)), None)
+        if btn is None:
+            fail("hand-cursor: 找不到主按钮")
+            return
+        expect("主按钮", btn, True)
+        mn, ck = _find_min_close(s0)
+        if mn is not None:
+            expect("最小化", mn, True)
+        else:
+            fail("hand-cursor[最小化]: 未定位到控件")
+        if ck is not None:
+            expect("关闭键", ck, True)
+        else:
+            fail("hand-cursor[关闭键]: 未定位到控件")
+        chks = [c for c in vis(snap(root)) if c.cls == "Button"]
+        if not chks:
+            fail("hand-cursor: 页面上没有 Button 类勾选框（BUTTON 类腿失去覆盖）")
+        for c in chks:
+            # 禁用勾选框（无应用数据可删）按「灰=不可点」保持箭头
+            expect(f"勾选框#{c.h & 0xFFFF:04x}", c, bool(c.en))
+        if mode == "installer":
+            row6 = row_statics(LAYOUT.PT_Y_ROW6)
+            if len(row6) >= 2:
+                expect("更改", row6[-1], True)
+                click(row6[-1].h)
+                time.sleep(0.25)
+                edit_row = row_statics(LAYOUT.PT_Y_ROW6)
+                if len(edit_row) >= 2:
+                    expect("浏览", edit_row[-2], True)
+                    expect("取消", edit_row[-1], True)
+                else:
+                    fail(f"hand-cursor[编辑行]: 展开后行内静态不足两枚（{len(edit_row)}）")
+                cancel = row_statics(LAYOUT.PT_Y_ROW6)
+                if cancel:
+                    click(cancel[-1].h)  # 行内最右 = 取消，收起编辑行恢复展示态
+                    time.sleep(0.2)
+        ver = next((c for c in vis(snap(root)) if c.cls == "Static" and c.w == LAYOUT.PT_WIN_W
+                    and c.ht == LAYOUT.PT_H_VERSION and abs(c.t - LAYOUT.PT_Y_VERSION) <= 2), None)
+        if ver is not None:
+            expect("版本标签", ver, False)
+        hand, parts = probe_cursor_at(-20000, -20000)
+        if hand is None:
+            fail(f"hand-cursor[离窗]: 光标取证无效 {parts}")
+        elif hand:
+            fail("hand-cursor[离窗]: 指针离开控件区后仍是手型（恢复腿失守）")
+        else:
+            ok("hand-cursor[离窗]: 离开后回箭头")
+    finally:
+        probe_roundtrip(pid, 2)
+
+
 def check_loc_edit(root, pid):
-    """「更改」= 行内编辑：编辑框必须预填当前安装位置、可手输、确定回写、取消还原、非法路径拒绝并留提示。
+    """「更改」= 行内编辑：编辑框必须预填当前安装位置、可手输、失焦自动回写、取消还原、非法路径拒绝并留提示。
 
     ✓ 全程不弹文件对话框：nsDialogs 的弹窗编辑框恒隐藏（实测 vis=0），既看不到现值也无法手输，
       判据只认行内编辑这条腿。
@@ -990,14 +1096,27 @@ def check_loc_edit(root, pid):
         fail(f"locedit: 进入编辑态前提示行应为空，实际 {note_texts()}")
 
     # 两枚链接（浏览/取消）的横向间隙必须等于设计 12 逻辑像素（±4 容差）
+    # ✓ len<2 必须 fail：旧版静默跳过 = 「浏览没建出来」也能走完版式腿
     row = sorted((c for c in statics_at_row6() if c.text in ("浏览", "取消")), key=lambda c: c.l)
-    if len(row) >= 2:
+    if len(row) < 2:
+        fail(f"locedit: 编辑行链接少于两枚（{sorted(c.text for c in statics_at_row6())}）")
+    else:
         gap1 = row[1].l - row[0].r
         want = LAYOUT.px(12)
         if abs(gap1 - want) <= 4:
             ok(f"locedit: 链接间隙 {gap1}px ≈ 设计 {want}px")
         else:
             fail(f"locedit: 链接间隙异常（{gap1}px，期望 {want}±4）")
+        # ✓ 整行（编辑框 + 两链接）横向居中：三段坐标由 PT_CenterX 一次算出，
+        #   只断间隙防不住「整体偏右」——居中轴取主窗中线 ±6px（无框窗外框 = 客户区）
+        wr = window_rect(root)
+        lo = min(e.l, row[0].l)
+        hi = max(e.r, row[-1].r)
+        off = (lo + hi) // 2 - (wr.right - wr.left) // 2
+        if abs(off) <= 6:
+            ok(f"locedit: 编辑行整体居中（偏移 {off}px）")
+        else:
+            fail(f"locedit: 编辑行整体不居中（偏移 {off}px，容差 ±6）")
 
     # ✗ 不得在审计里真点「浏览」：模态框会挂停页面定时器，探针 .done 握手随之停摆自死锁。
     #   弹框与「关闭后存活」两条回归由独立脚本 tools/local/nsis-browse-probe.py 从进程外驱动。
@@ -1294,6 +1413,7 @@ def run(args):
         if args.ui_interact and st == "welcome":
             check_main_btn_hover_text(root, pid)
             check_caption_hover(root, pid)
+            check_hand_cursor(root, pid, args.mode)
             check_caption_drag(root, pid)
             if args.mode == "installer":
                 check_loc_edit(root, pid)
@@ -1399,6 +1519,10 @@ def run(args):
                     fail("installing: 没有关闭键")
                 elif x.en:
                     fail("installing: 关闭键仍可点")
+                elif x.text != "×":
+                    # ✓ 断文字不只断存在：内核切页对 id=2 SetDlgItemText 会把「取消」刷到 × 上，
+                    #   销毁腿失守即在此现形（英文环境同样成立，✗ 不得比对中文「取消」）
+                    fail(f"installing: 关闭键文字应为「×」，实际「{x.text}」（× 销毁腿失守）")
                 else:
                     ok("installing: 关闭键已置灰")
                 # 先注入再截图：截图要等窗口不被别的窗口盖住（最长 2.5s），而模拟安装 1.4s 左右就跑完，
@@ -1456,6 +1580,8 @@ def run(args):
             fail(f"{st}: 没有关闭键")
         elif not x.en:
             fail(f"{st}: 关闭键仍是置灰的")
+        elif x.text != "×":
+            fail(f"{st}: 关闭键文字应为「×」，实际「{x.text}」（判据同 installing 腿）")
         else:
             ok(f"{st}: 关闭键已恢复可点")
         if args.decoy and not args.kill_fail:
@@ -1474,13 +1600,24 @@ def run(args):
             for prop, val in keys[name].items():
                 print(f"  {prop:<5} {val}")
         names = list(states)
-        for prop in ("Icon", "Title", "Sub", "Note", "Btn"):
+        for prop in ("Icon", "Title", "Sub", "Note", "Ver", "Btn"):
             vals = sorted({keys[n][prop] for n in names})
             detail = "  ".join(f"{n}={keys[n][prop]}" for n in names)
             if len(vals) != 1 or vals[0] == "":
                 fail(f"版式：{prop} 在各状态不一致 / 缺失 → {detail}")
             else:
                 ok(f"版式：{prop} 各状态一致 {vals[0]}")
+        # ✓ 版本号常驻标签必须各态在场且文字是版本号：矩形断言只证「有整行控件」，
+        #   ✗ 不得让它被任何同矩形空 Static 顶替
+        ver_ok = True
+        for name in names:
+            verc = [c for c in vis(states[name]) if c.cls == "Static" and c.w == LAYOUT.PT_WIN_W
+                    and c.ht == LAYOUT.PT_H_VERSION and c.t == LAYOUT.PT_Y_VERSION]
+            if not verc or not re.match(r"^\d+\.\d+", verc[0].text):
+                fail(f"版本标签：[{name}] 态不在场或非版本号文字 → {[c.text for c in verc]}")
+                ver_ok = False
+        if ver_ok:
+            ok("版本标签：各态在场且为版本号文字")
         for prop in ("Row5", "Row6"):
             for name in names:
                 vals = [v for v in keys[name][prop].split(";") if v]
@@ -1544,6 +1681,9 @@ def run(args):
                     ok(f"done: 「创建桌面快捷方式」勾选态 = {want}")
                 else:
                     fail(f"done: 「创建桌面快捷方式」勾选态应为 {want}（BM_GETCHECK={chk}）")
+            # 完成页的勾选框与主按钮同样要过手型光标判据（mode 传非 installer：跳过「更改/编辑行」腿）
+            if args.ui_interact and st == "done":
+                check_hand_cursor(root, pid, "done")
         if args.data_marker:
             time.sleep(0.3)
             want = "1" if args.check_data else "0"

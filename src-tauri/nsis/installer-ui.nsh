@@ -48,10 +48,10 @@
   !define PT_FN_RUN_APP "RunMainBinary"
 !endif
 
-; 版式（逻辑像素）：图标 / 标题 / 小字 / 提示行 / 按钮 / 第 5 行 / 第 6 行的纵坐标与尺寸
-; ✓ 各页各状态只许引用这组常量：
-;   依据：欢迎、安装中、失败、完成四种状态的同一行必须落在同一位置。
-; ✗ 页面代码不得另写坐标。
+; 版式（逻辑像素）：图标 / 标题 / 小字 / 提示行 / 按钮 / 版本号 / 第 5 行 / 第 6 行的纵坐标与尺寸
+; ✓ 各页各状态只许引用这组常量，✗ 页面代码不得另写坐标。
+;   依据：跨状态同行同位是 tools/local/nsis_audit.py check_layout 的硬断言（逐态比对矩形），
+;   另写坐标即断言两态不等直接转红。
 !define PT_ICON 104
 !define PT_Y_ICON 84
 !define PT_Y_TITLE 220
@@ -71,6 +71,10 @@
 !define PT_H_ROW5 24
 !define PT_Y_ROW6 514
 !define PT_H_ROW6 24
+; 编辑框回读容量单一口径：PT_EDITCAP = WM_GETTEXT 的字符数上限，PT_EDITBYTES = 缓冲字节数
+; ✓ 两处长度参数与分配都由此派生，✗ 不得再写字面量（旧版分配 200B 却收 512 字符 ⇒ 长路径必越界毁堆）
+!define PT_EDITCAP 512
+!define PT_EDITBYTES 1024
 ; 失败态露出内核详情列表的洞：从第 6 行起开到底
 !define PT_Y_HOLE 496
 ; 失败态露出的内核详情日志矩形（逻辑像素）：左 / 上边距、上沿、下边距
@@ -227,9 +231,22 @@ Var PT_IFD
 Var PT_SI
 Var PT_BrowsePath
 Var PT_CoOwned
+; 主按钮放行标志：PT_OnInstall 全部闸门通过才置 1，欢迎页 LEAVE 据此拦下 Enter 等旁路 IDOK
+Var PT_Ready
+; WM_GETTEXT 缓冲（LocalAlloc，函数内即还）
+Var PT_EdBuf
+; 悬停轮询命名 Var：✓ 跨 System::Call 存活的指针与数值一律走这组（AGENTS「System::Call 破坏 $0-$9」）
+Var PT_HvPt0
+Var PT_HvPt3
+Var PT_HvX
+Var PT_HvY
+Var PT_HvW
+Var PT_HvH
 Var PT_hLic
 Var PT_hPriv
 Var PT_LinkHover
+Var PT_CurId
+Var PT_CurH
 Var PT_DeskChk
 Var PT_LaunchChk
 Var PT_DataChk
@@ -377,7 +394,7 @@ Var PT_PillRect
 
 ; ── 页面声明 ───────────────────────────────────────────────────────────────────
 !macro PT_DECLARE_PAGES
-  Page custom PT_WelcomeCreate PT_PageLeave
+  Page custom PT_WelcomeCreate PT_WelcomeLeave
   ; ✗ 安装页不得挂「被动即跳过」的 PRE：被动模式靠这一页执行安装段。
   !define MUI_PAGE_CUSTOMFUNCTION_SHOW PT_InstShow
   !define MUI_PAGE_CUSTOMFUNCTION_LEAVE PT_InstLeave
@@ -400,7 +417,7 @@ Var PT_PillRect
 !macroend
 
 !macro PT_DECLARE_UNPAGES
-  UninstPage custom un.PT_WelcomeCreate un.PT_PageLeave
+  UninstPage custom un.PT_WelcomeCreate un.PT_WelcomeLeave
   !define MUI_PAGE_CUSTOMFUNCTION_SHOW un.PT_InstShow
   !define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.PT_InstLeave
   !insertmacro MUI_UNPAGE_INSTFILES
@@ -559,8 +576,8 @@ Var PT_PillRect
   ; ✓ 2× 画 + StretchBlt(HALFTONE) 降采样：拿到抗锯齿圆角边，
   ;   ✗ 直接 1× FillRgn 圆角区域是硬边（无 GdiPlus 平滑）。
   ; ✓ 四角先按 GetSysColor(COLOR_BTNFACE) 铺底：位图无 alpha，角色须等于页面对话框底色才不露脏边。
-  ; ⚠ 不判 GDI 句柄空：GetDC / CreateBitmap 只在桌面窗口站资源耗尽时建不出来，届时整套界面都不可用，
-  ;   胶囊退化为无色块，✗ 不值得为它铺失败分支。
+  ; ✗ 不得为 GDI 句柄为空铺失败分支：GetDC / CreateBitmap 只在桌面窗口站资源耗尽时建不出来，
+  ;   届时整套界面都不可用，胶囊退化为无色块——不值得为它加防御代码。
   Function ${P}PT_MakePill
     ; 入 $PT_mkW/$PT_mkH/$PT_mkC（调用点先写入，色为 0xRRGGBB）；出 $R0=HBITMAP。
     ; ✓ 先转 COLORREF：SetCtlColors 用 0xRRGGBB，GDI 画刷用 0x00BBGGRR（红蓝反序），
@@ -752,13 +769,21 @@ Var PT_PillRect
     System::Call 'user32::SetWindowPos(p r9, p 0, i 0, i 0, i 0, i 0, i 0x37)'
   FunctionEnd
 
-  ; 页面容器撑满客户区，并在其上建 nsDialogs 对话框；句柄存 $PT_Dialog
-  Function ${P}PT_OpenDialog
-    ; 关闭键挂在主窗口上，✗ 不随页面对话框销毁，换页时在这里收掉上一页那一个
+  ; 关闭键销毁唯一实现点。
+  ; ✓ 任何离页路径都必须销毁 ×：它的控件 id = IDCANCEL，内核切页会 SetDlgItemText(2,"取消")+ShowWindow，
+  ;   × 还活着就会被刷成「取消」闪一帧；销毁后内核这次操作落到被页面对话框盖住的真实取消键上（不可见），
+  ;   新页 PT_BuildHeader 再重建 ×。位置：必须在内核 show 下一页之前，故放 Leave / 翻页收尾，不放 Show。
+  Function ${P}PT_KillClose
     ${If} $PT_hClose <> ""
       System::Call 'user32::DestroyWindow(p $PT_hClose) i .R0'
       StrCpy $PT_hClose ""
     ${EndIf}
+  FunctionEnd
+
+  ; 页面容器撑满客户区，并在其上建 nsDialogs 对话框；句柄存 $PT_Dialog
+  Function ${P}PT_OpenDialog
+    ; 关闭键挂在主窗口上，✗ 不随页面对话框销毁，换页时在这里收掉上一页那一个
+    Call ${P}PT_KillClose
     ; 提示行与链接随页面对话框销毁，句柄一并作废：悬停轮询拿链接句柄比对，旧句柄值可能被新页面的窗口复用
     StrCpy $PT_hNote ""
     StrCpy $PT_hLic ""
@@ -768,6 +793,11 @@ Var PT_PillRect
     StrCpy $PT_hBrowse ""
     StrCpy $PT_hLocCancel ""
     StrCpy $PT_hMin ""
+    ; ✓ 勾选框句柄与链接同理作废：悬停轮询按句柄比对，旧句柄值可能被新页面的窗口复用
+    StrCpy $PT_AgreeChk ""
+    StrCpy $PT_DeskChk ""
+    StrCpy $PT_LaunchChk ""
+    StrCpy $PT_DataChk ""
     StrCpy $PT_CapHover 0
     GetDlgItem $0 $HWNDPARENT 1018
     System::Call 'user32::MoveWindow(p r0, i 0, i 0, i $PT_ClientW, i $PT_ClientH, i 1)'
@@ -850,7 +880,7 @@ Var PT_PillRect
   ; ✓ 必须在 PT_BuildHeader 之后调用：关闭键随页头重建，页头之前 $PT_hClose 为空。
   Function ${P}PT_SetCloseEnabled
     ${If} $9 = 1
-      System::Call 'user32::DestroyWindow(p $PT_hClose) i .R0'
+      Call ${P}PT_KillClose
       StrCpy $9 $PT_FontCap
       Call ${P}PT_CreateCloseButton
     ${Else}
@@ -894,19 +924,25 @@ Var PT_PillRect
     ${EndIf}
   FunctionEnd
 
-  ; 链接悬停光标：输入 $9 = 1 手型 / 0 箭头，改的是 Static 类的光标并立即生效
+  ; 悬停光标：输入 $9 = 1 手型 / 0 箭头，改 STATIC 与 BUTTON 两个窗口类的光标并立即生效
   ; ✓ 改类光标而不是只调 SetCursor：鼠标每动一下 DefWindowProc 都按类光标重设，单调 SetCursor 只能撑到下一条鼠标消息。
-  ;   依据：SetClassLong 改的是本进程内的类副本，其他进程的 Static 不受影响。
+  ;   依据：SetClassLong 改的是本进程内的类副本，其他进程的 Static / Button 不受影响。
   ;   GCL_HCURSOR = -12，IDC_HAND = 32649，IDC_ARROW = 32512
   ;   ✗ 不得把箭头写成 32650：那是 IDC_APPSTARTING（箭头带转圈），离开链接后光标会一直转圈
+  ; ✓ 两个类必须一并写：STATIC 类管链接 / 标题键 / 主按钮，BUTTON 类管勾选框——
+  ;   漏掉哪个，指针在对应控件上移动时该类光标就把手型刷回箭头（轮询只在静止瞬间 SetCursor）。
+  ; ✓ BUTTON 类句柄用内核 IDOK 当探针：它随主对话框全程存活；✗ 不得借页面勾选框变量取句柄（跨页有消失期）
   Function ${P}PT_LinkCursor
-    StrCpy $R1 32512
+    StrCpy $PT_CurId 32512
     ${If} $9 = 1
-      StrCpy $R1 32649
+      StrCpy $PT_CurId 32649
     ${EndIf}
-    System::Call 'user32::LoadCursorW(p 0, p R1) p .R2'
-    System::Call 'user32::SetClassLongW(p $PT_hBtnBmp, i -12, p R2)'
-    System::Call 'user32::SetCursor(p R2)'
+    System::Call 'user32::LoadCursorW(p 0, p $PT_CurId) p .r0'
+    StrCpy $PT_CurH $0
+    System::Call 'user32::SetClassLongW(p $PT_hBtnBmp, i -12, p $PT_CurH)'
+    GetDlgItem $0 $HWNDPARENT 1
+    System::Call 'user32::SetClassLongW(p r0, i -12, p $PT_CurH)'
+    System::Call 'user32::SetCursor(p $PT_CurH)'
   FunctionEnd
 
   ; 主按钮三态位图：禁用态优先于悬停态
@@ -1095,23 +1131,67 @@ Var PT_PillRect
 
   Function ${P}PT_BtnHoverTimer
     System::Call 'user32::GetCursorPos(@r0)'
-    ; 链接悬停：指针落在任一链接上就换手型光标，离开时换回箭头
+    ; ✓ POINT 缓冲指针在后续任何 System::Call 之前先转存命名 Var：跨调用存活值不得留在 $0-$9（AGENTS）
+    StrCpy $PT_HvPt0 $0
+    ; ✓ 浏览弹窗期间整段跳过（与 PT_ChromeTick 同一门槛，判据见 PT_OnBrowseDir 的 PT_BrowseBusy）：
+    ;   不跳过则手型类光标会经弹窗内的同类控件复活——类副本按窗口类全进程共享，shell 对话框同进程
+    ${If} $PT_BrowseBusy <> 0
+      System::Free $PT_HvPt0
+      Return
+    ${EndIf}
+    ; 悬停手型光标：指针落在任一可点控件上就换手型，离开换回箭头。覆盖清单：
+    ; 链接（协议 / 隐私 / 更改 / 浏览 / 取消）、标题条「− / ×」、勾选框（协议 / 桌面 / 启动 / 删数据）
+    ; ✓ 新增可点控件必须同批改这份清单与主按钮矩形命中——漏列的控件永远箭头，评审是唯一防线
     ; ✓ 只能轮询：System 插件的回调只在 System::Call 执行期间派发，NSIS 函数当不了异步的窗口过程，
     ;   给链接子类化处理 WM_SETCURSOR 走不通。
-    ; ✓ 必须用 ScreenToClient 之前的屏幕坐标：ScreenToClient 会把缓冲区原地改写成客户区坐标。
     ; ✓ WindowFromPoint 的 POINT 按值原样入栈（两个 32 位，导出名 WindowFromPoint@8）
     ;   依据：传指针少压 4 字节，stdcall 让被调方多弹 4 字节，System 插件每次调用都栈失衡，
     ;   注入实测取回的句柄恒为 0。
     ; ✗ 不得把 POINT 的指针传给 WindowFromPoint
-    System::Call '*$0(i .R0, i .R1)'
+    ; ✓ 置灰控件天然箭头：WindowFromPoint 不返回禁用窗口（安装中的 ×、失败的勾选框即此路径），
+    ;   与「灰 = 不可点」一致，✗ 不得改用 ChildWindowFromPointEx 之类能命中禁用窗口的变体
+    System::Call '*$PT_HvPt0(i .R0, i .R1)'
     System::Call 'user32::WindowFromPoint(i R0, i R1) p .R0'
     StrCpy $7 0
     ${If} $R0 <> 0
       ${If} $R0 = $PT_hLic
       ${OrIf} $R0 = $PT_hPriv
       ${OrIf} $R0 = $PT_hChange
+      ${OrIf} $R0 = $PT_hBrowse
+      ${OrIf} $R0 = $PT_hLocCancel
+      ${OrIf} $R0 = $PT_hMin
+      ${OrIf} $R0 = $PT_hClose
+      ${OrIf} $R0 = $PT_AgreeChk
+      ${OrIf} $R0 = $PT_DeskChk
+      ${OrIf} $R0 = $PT_LaunchChk
+      ${OrIf} $R0 = $PT_DataChk
         StrCpy $7 1
       ${EndIf}
+    ${EndIf}
+    ; ScreenToClient 把缓冲原地改写成客户区坐标（上一步已用它取过屏幕坐标，此处起读的是换算结果）
+    System::Call 'user32::ScreenToClient(p $PT_hBtnBmp, p $PT_HvPt0)'
+    System::Call '*$PT_HvPt0(i .r1, i .r2)'
+    StrCpy $PT_HvX $1
+    StrCpy $PT_HvY $2
+    System::Call 'user32::GetClientRect(p $PT_hBtnBmp, @r3)'
+    StrCpy $PT_HvPt3 $3
+    ; System 插件寄存器名区分大小写：下方取宽高用 $R4 / $R5，这里必须写 .R4 / .R5（探针实测 .r4 落到 $4）
+    System::Call '*$PT_HvPt3(i, i, i .R4, i .R5)'
+    StrCpy $PT_HvW $R4
+    StrCpy $PT_HvH $R5
+    StrCpy $6 0
+    ${If} $PT_HvX >= 0
+    ${AndIf} $PT_HvX < $PT_HvW
+    ${AndIf} $PT_HvY >= 0
+    ${AndIf} $PT_HvY < $PT_HvH
+      StrCpy $6 1
+    ${EndIf}
+
+    ; ✓ 主按钮与填充悬停共用同一门槛后并入手型：未同意协议是禁用态不给手型
+    ;   （与 PT_BtnRefresh「禁用态优先于悬停态」同一判据，两态必须一起变，否则灰按钮配手型）
+    ${If} $6 = 1
+    ${AndIf} $PT_AgreeState = 1
+      StrCpy $7 1
     ${EndIf}
     ${If} $7 <> $PT_LinkHover
       StrCpy $PT_LinkHover $7
@@ -1119,21 +1199,8 @@ Var PT_PillRect
       Call ${P}PT_LinkCursor
     ${EndIf}
 
-    System::Call 'user32::ScreenToClient(p $PT_hBtnBmp, p r0)'
-    System::Call '*$0(i .r1, i .r2)'
-    System::Call 'user32::GetClientRect(p $PT_hBtnBmp, @r3)'
-    ; System 插件寄存器名区分大小写：下方比较用 $R4 / $R5，这里必须写 .R4 / .R5（探针实测 .r4 落到 $4）
-    System::Call '*$3(i, i, i .R4, i .R5)'
-    StrCpy $6 0
-    ${If} $1 >= 0
-    ${AndIf} $1 < $R4
-    ${AndIf} $2 >= 0
-    ${AndIf} $2 < $R5
-      StrCpy $6 1
-    ${EndIf}
-
-    System::Free $0
-    System::Free $3
+    System::Free $PT_HvPt0
+    System::Free $PT_HvPt3
 
     ${If} $6 != $PT_BtnHover
       StrCpy $PT_BtnHover $6
@@ -1142,6 +1209,8 @@ Var PT_PillRect
   FunctionEnd
 
   ; 最小化：✓ 只许用不占寄存器、不动栈的指令——本回调在界面线程执行，安装段可能正在另一线程跑
+  ; ⚠ 无边框（GuiInit 已清 WS_CAPTION）没有系统最小化/恢复动画，本机量测证实该动画以保留 WS_CAPTION
+  ;   为前提；接回原生动画需子类化窗口过程接 WM_NCCALCSIZE，NSIS 纯脚本无回调机制，裁定接受无动画。
   Function ${P}PT_OnMinimize
     ShowWindow $HWNDPARENT ${SW_MINIMIZE}
   FunctionEnd
@@ -1150,13 +1219,8 @@ Var PT_PillRect
   Function ${P}PT_PageLeave
     ${NSD_KillTimer} ${P}PT_BtnHoverTimer
     ${NSD_KillTimer} ${P}PT_ChromeTick
-    ; ✓ 离页即销毁关闭键：× 的控件 id = IDCANCEL，内核切到安装页会 SetDlgItemText(2,"取消")+ShowWindow，
-    ;   × 还活着就会被刷成「取消」闪一帧。先销毁，内核的这次操作落到被页面对话框盖住的真实取消键上（不可见），
-    ;   新页 PT_BuildHeader 再重建 ×。位置：必须在内核 show 下一页之前，故放 Leave 不放 Show。
-    ${If} $PT_hClose <> ""
-      System::Call 'user32::DestroyWindow(p $PT_hClose) i .R0'
-      StrCpy $PT_hClose ""
-    ${EndIf}
+    ; ✓ 离页即销毁关闭键（判据见 ${P}PT_KillClose）
+    Call ${P}PT_KillClose
     ; 类光标不随页面销毁，✗ 不换回箭头会让下一页的 Static 继续显示手型
     ${If} $PT_LinkHover = 1
       StrCpy $PT_LinkHover 0
@@ -1450,15 +1514,14 @@ Var PT_PillRect
       Return
     ${EndIf}
     StrCpy $PT_Installing 0
-    ; ✓ 成败只看 Abort 标志，✗ 不得用 ${Errors} 判失败：
-    ;   依据：NSIS 3.11 / 3.13 都没有 IfFileErrors 一类指令，致命 File 写失败只置 Errors
-    ;   并继续跑段（静默探针实测：后继指令照跑、退出码 0），WriteUninstaller / WriteRegStr
-    ;   失败同样继续——失败路径已全部由模板侧 IfErrors 接线显式 Abort（PT_CHK_FILE 与
-    ;   WriteUninstaller / 注册表簇两处），到这里 IfAbort 就能接全。
+    ; ✓ 成败只看 Abort 标志，✗ 不得用 ${Errors} 判失败：失败点已全部由模板侧 IfErrors
+    ;   接线显式 Abort（判据全文见 AGENTS「NSIS 安装器 / 卸载器界面」），这里 IfAbort 一次接全。
     ; 失败之外的路径都要离开本页：✗ 本页对话框不随翻页销毁（没走 nsDialogs::Show），不在这里销毁就会盖在完成页上
     IfAbort pt_failed
     ${NSD_KillTimer} ${P}PT_ChromeTick
     Call ${P}PT_DestroyPill
+    ; ✓ 成功翻页同样要收 ×：本页没挂 PT_PageLeave，销毁腿必须在这里走（判据见 ${P}PT_KillClose）
+    Call ${P}PT_KillClose
     System::Call 'user32::DestroyWindow(p $PT_Dialog) i .R0'
     StrCpy $PT_Dialog ""
     Return
@@ -1626,7 +1689,7 @@ FunctionEnd
 
 ; 升级前移除旧版：由安装段的 PREINSTALL 钩子调用。
 ; ✓ 同版本重装不卸载，与原「添加/重新安装组件」口径一致。
-; ✓ 旧版卸载失败不得中止：原界面允许「不卸载直接安装」，这里沿用覆盖安装。
+; ✓ 旧版卸载失败不得中止：沿用覆盖安装。
 Function PT_RemovePrevious
   Call PT_DetectPrevious
   ${If} $PT_IsUpgrade = 0
@@ -1694,7 +1757,8 @@ Function PT_BuildLocation
   ${NSD_CreateLabel} 0 $R2 $R4 $R3 "$(PT_InstallTo) $INSTDIR"
   Pop $PT_hLoc
   ${NSD_AddStyle} $PT_hLoc ${SS_LEFT}|${SS_CENTERIMAGE}|${SS_PATHELLIPSIS}
-  SetCtlColors $PT_hLoc ${PT_ColorFaint} transparent
+  ; ✓ 底色取页面同色实底：透明底 Static 改文字不擦旧字（与提示行、阶段文字同一判据），✗ 不得用 transparent
+  SetCtlColors $PT_hLoc ${PT_ColorFaint} ${PT_ColorBg}
   SendMessage $PT_hLoc ${WM_SETFONT} $PT_FontSmall 1
   StrCpy $R7 0
   ${PT_Px} 46 $R4
@@ -1806,7 +1870,11 @@ FunctionEnd
 ; 「更改」= 行内编辑：隐藏展示行，原位建「编辑框 + 浏览 + 取消」，编辑框预填当前 $INSTDIR。
 ; ✓ 控件必须直接建在最终居中坐标：✗ 不得先建在别处再 MoveWindow（实测会闪一帧错位、且首帧偏左）。
 ; ✓ 先量宽再算坐标：PT_TextWidth 经 System::Call 冲 $R1-$R9/$1-$9，量宽与建控件之间不得依赖寄存器。
-; ✓ 编辑框样式 ✗ 不得含 ES_UPPERCASE(0x8)：那是「路径全大写」的根因（0x5400000C 低位 0xC=MULTILINE|UPPERCASE）。
+; ✓ 编辑框样式取单行 + 自动横滚 = 0x54000080（WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_AUTOHSCROLL）：
+;   ✗ 不得含 ES_MULTILINE(0x4)（长路径换行、看不到尾部）与 ES_UPPERCASE(0x8)（「路径全大写」的根因，
+;   0x5400000C 低位 0xC=MULTILINE|UPPERCASE）。
+; ✓ Enter 的提交点在页 LEAVE（PT_WelcomeLeave），不指望编辑框拦键：单行 EDIT 把 Enter 直接发成
+;   对话框默认按钮 IDOK，那正是内核翻页通道——闸门做在 leave 侧才盖得住全部旁路。
 ; 提交入口改为「失焦自动确认」（见 PT_ChromeTick），故不再有「确定」链接。
 Function PT_OnChangeDir
   ${If} $PT_hLocEdit <> ""
@@ -1852,7 +1920,7 @@ Function PT_OnChangeDir
   ; ③ 直接落最终坐标建控件
   ; ✓ CreateControl 无 parent 参数（签名 = class style exstyle x y w h text，控件自动挂当前 nsDialogs 页）；
   ;   ✗ 不得把 $PT_Dialog 塞进参数列——会把 x 顶成句柄值、整体错位到屏幕外（实测编辑框 x=26214 消失）
-  nsDialogs::CreateControl EDIT 0x54000004, 0x200, $PT_LayX0, $PT_LayY, $PT_LayWE, $PT_LayH, ""
+  nsDialogs::CreateControl EDIT 0x54000080 0x200 $PT_LayX0 $PT_LayY $PT_LayWE $PT_LayH ""
   Pop $PT_hLocEdit
   ${NSD_SetText} $PT_hLocEdit "$INSTDIR"
   SendMessage $PT_hLocEdit ${WM_SETFONT} $PT_FontSmall 1
@@ -1904,12 +1972,15 @@ FunctionEnd
 ; 读编辑框文本到 $9：✗ 不得用 SendMessage WM_GETTEXT 直写变量
 ;   依据：实测 NSIS 只把指针串写进变量，且它按 512 字符越界覆写变量的窄缓冲，
 ;   紧随其后的 nsDialogs::SelectFolderDialog 必崩（最小样本复现，退出码 0xC000041D）
+; ✓ 缓冲按 PT_EDITCAP 口径分配 PT_EDITBYTES 字节（= ×2，UTF-16），拷贝与取串共用同一常量：
+;   分配与 count 不同源即堆越界（旧版 200B 缓冲接 512 字符，浏览回填 260+ 字符长路径必毁堆）
 Function PT_ReadEditOut
-  System::Call '*(i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0,) p .R7'
-  System::Call 'user32::SendMessageW(p $PT_hLocEdit, i 0x000D, i 512, p R7) i .R8'
-  System::Call 'kernel32::lstrcpynW(t .r9, p R7, i 512) i .R8'
-  StrCpy $9 "$9"
-  System::Free $R7
+  System::Call 'kernel32::LocalAlloc(i 0, i ${PT_EDITBYTES}) p .r0'
+  StrCpy $PT_EdBuf $0
+  System::Call 'user32::SendMessageW(p $PT_hLocEdit, i 0x000D, i ${PT_EDITCAP}, p $PT_EdBuf) i .r0'
+  System::Call 'kernel32::lstrcpynW(t .r9, p $PT_EdBuf, i ${PT_EDITCAP}) i .r0'
+  System::Call 'kernel32::LocalFree(p $PT_EdBuf) i .r0'
+  StrCpy $PT_EdBuf ""
 FunctionEnd
 
 ; 提交编辑框：$0 = 1 已写入 $INSTDIR（或本就无编辑态）/ 0 路径无效（编辑行保持打开）
@@ -1922,28 +1993,59 @@ Function PT_LocCommit
   ${EndIf}
   Call PT_ReadEditOut
   StrCpy $1 $9
-  StrLen $2 $1
-  StrCpy $3 $1 1 1
-  ; ✓ 校验只认盘符绝对路径：总长 ≥3 且第 2 字符为冒号；相对路径与 UNC 一律拒绝
-  ${If} $2 < 3
-  ${OrIf} $3 != ":"
-    StrCpy $0 0
-    StrCpy $9 "$(PT_LocBad)"
-    Call PT_SetNote
-    Return
-  ${EndIf}
+  ; ✓ 先规范化再校验：剥尾部 \ / 与空格，光杆盘符回补成根目录。
+  ;   依据：尾分隔符让拼接出 C:\foo\\uninstall.exe、注册表 InstallLocation 带引号尾斜杠；
+  ;   裸 "C:" 剥不成根 ⇒ 回补 "C:\"，否则装到当前目录下的相对 \ 路径
+  pt_lc_trim:
+    StrCpy $3 $1 1 -1
+    ${If} $3 == "\\"
+    ${OrIf} $3 == "/"
+    ${OrIf} $3 == " "
+      StrCpy $1 $1 -1
+      Goto pt_lc_trim
+    ${EndIf}
+    StrCpy $3 $1 1 1
+    ${If} $3 == ":"
+      StrCpy $1 "$1\\"
+    ${EndIf}
+  ; ✓ 含引号一律判非法：Windows 目录名字法禁 "（NTFS），放行只会把引号带进带引号的
+  ;   UninstallString / 注册表值破坏引号结构，拒绝比清洗便宜
+  StrCpy $4 0
+  pt_lc_scan:
+    StrCpy $3 $1 1 $4
+    ${If} $3 == ""
+      Goto pt_lc_check
+    ${EndIf}
+    ${If} $3 == '"'
+      Goto pt_lc_bad
+    ${EndIf}
+    IntOp $4 $4 + 1
+    Goto pt_lc_scan
+  pt_lc_check:
+    StrLen $2 $1
+    StrCpy $3 $1 1 1
+    ${If} $2 < 3
+    ${OrIf} $3 != ":"
+      Goto pt_lc_bad
+    ${EndIf}
   StrCpy $INSTDIR $1
   Call PT_LocEditEnd
   StrCpy $9 ""
   Call PT_SetNote
   StrCpy $0 1
+  Return
+  pt_lc_bad:
+  StrCpy $0 0
+  StrCpy $9 "$(PT_LocBad)"
+  Call PT_SetNote
 FunctionEnd
 
-; ── 「浏览…」：纯脚本 IFileOpenDialog 现代框 ──────────────────────────────
+; ── 「浏览」：纯脚本 IFileOpenDialog 现代框 ──────────────────────────────
 ; 现代框（Vista+ 通用项对话框）天生带可见可输入的「文件夹:」路径框，直接满足「弹窗内看路径 +
 ;   手输路径」，✗ 不得再退回 nsDialogs 旧式树 + 助手实例跨进程显形那套（已退役）。
-; ✓ 全程用 System 插件手工搭 COM vtable 调用，✗ 不引第三方二进制插件；任一步 COM 失败即回退
-;   旧 nsDialogs 腿，✗ 不得让「浏览…」点了没反应。依据：最小样本实测全链 S_OK 并正确取回路径。
+; ✓ 全程用 System 插件手工搭 COM vtable 调用，✗ 不引第三方二进制插件；✗ 不得让「浏览」点了没反应。
+; ✓ CoInitialize / CoCreateInstance / SetOptions / Show 任一步失败即降级旧 nsDialogs 腿；
+;   SetTitle / SetFolder 属外观性调用，失败仅落对话框默认标题 / 默认位置，✗ 不得因它们降级。
 ; ✓ 接口指针跨 System::Call 必须放命名 Var（System 破坏 $0-$9），捕获先落寄存器再 StrCpy 转存。
 ; IFileOpenDialog 的 CLSID/IID 与 IShellItem 的 IID
 !define PT_CLSID_FOD "{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}"
@@ -1970,6 +2072,13 @@ Function PT_OnBrowseDir
   ; ✓ 弹窗期间挂起 PT_ChromeTick：现代框的模态循环仍派发页面 WM_TIMER，不挂起则拖动弹窗会
   ;   连带拖动安装窗（实测），且编辑框失焦会被误判成「提交」。收尾统一在 pt_browse_close 复位。
   StrCpy $PT_BrowseBusy 1
+  ; ✓ 进模态前把类光标冻结回箭头：此刻轮询即将被上面的 BrowseBusy 门槛停摆，
+  ;   若停在手型，弹窗里的 shell 同类控件（STATIC/BUTTON 类副本全进程共享）会一路手型到框关
+  ${If} $PT_LinkHover = 1
+    StrCpy $PT_LinkHover 0
+    StrCpy $9 0
+    Call PT_LinkCursor
+  ${EndIf}
   Call PT_ReadEditOut
   StrCpy $PT_BrowsePath $9
   StrCpy $PT_CoOwned 0
@@ -1987,12 +2096,16 @@ Function PT_OnBrowseDir
   StrCpy $PT_IFD $1
 
   ; SetOptions(FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM)：只要文件夹且限文件系统路径
+  ; ✓ 失败必须降级：选项没设上的对话框是文件选择框，回填文件路径当安装目录即缺陷
   StrCpy $0 "$PT_IFD"
   System::Call '$0->${PT_IFD_SetOptions}(i ${PT_FOS_FOLDER}) i .r0'
-  ; SetTitle：复用「安装位置」语言包文案（单一口径）
+  ${If} $0 <> 0
+    Goto pt_browse_fallback
+  ${EndIf}
+  ; SetTitle 复用「安装位置」语言包文案；失败保持对话框默认标题，不判返回值（判据见节头）
   StrCpy $0 "$PT_IFD"
   System::Call '$0->${PT_IFD_SetTitle}(w "$(PT_InstallTo)") i .r0'
-  ; SetFolder(当前路径)：路径非法/空则跳过，对话框落系统默认位置
+  ; SetFolder：预定位当前路径；路径非法/空则跳过，失败落系统默认位置，不判返回值（判据见节头）
   ${If} $PT_BrowsePath != ""
     System::Call 'shell32::SHCreateItemFromParsingName(w "$PT_BrowsePath", p 0, g "${PT_IID_SI}", *p .r1) i .r0'
     ${If} $0 = 0
@@ -2043,10 +2156,15 @@ pt_browse_fallback:
   ${If} $1 == "error"
     Goto pt_browse_close
   ${EndIf}
-  ; ✓ 回填前验目录存在：旧框文本非法时 shell 也可能带残留串关闭，✗ 不得直接回填垃圾
+  ; ✓ 回填前必须是真实目录：旧框文本非法时 shell 也可能带残留串关闭，✗ 不得直接回填垃圾。
+  ;   目录位必须判：GetFileAttributesW 对不存在的 PATH 返 -1，但 -1 & 0x10 = 0x10 ——
+  ;   ✗ 只判目录位会把无效路径放行，先排 -1 再看 FILE_ATTRIBUTE_DIRECTORY(0x10)
   System::Call 'kernel32::GetFileAttributesW(t r1) i .r2'
   ${If} $2 <> -1
-    SendMessage $PT_hLocEdit ${WM_SETTEXT} 0 STR:$1
+    IntOp $3 $2 & 0x10
+    ${If} $3 = 0x10
+      SendMessage $PT_hLocEdit ${WM_SETTEXT} 0 STR:$1
+    ${EndIf}
   ${EndIf}
 
 pt_browse_close:
@@ -2066,11 +2184,6 @@ pt_browse_close:
   StrCpy $PT_BrowseBusy 0
 FunctionEnd
 
-
-; 「浏览…」入口 PT_OnBrowseDir 见上；COM 现代框失败时其内部已回退旧 nsDialogs 腿。
-
-
-
 Function PT_OnLocCancel
   Call PT_LocEditEnd
   StrCpy $9 ""
@@ -2083,6 +2196,26 @@ FunctionEnd
 
 Function PT_OnPrivacy
   ExecShell "open" "${PT_URL_PRIVACY}"
+FunctionEnd
+
+; 欢迎页 LEAVE：✓ 主按钮是唯一合法出口，未放行的 IDOK 一律 Abort 拦下。
+;   依据：单行 EDIT 把 Enter 直接发成对话框默认按钮 IDOK，不经 PT_OnInstall 就绕过
+;   提交 / 协议 / 强杀 / 降级全部闸门，静默开装旧 $INSTDIR——界面与行为脱钩。
+;   编辑态开着先提交再拦：Enter 等于「确认这条路径」，但发起安装必须落回按钮。
+Function PT_WelcomeLeave
+  ${If} $PassiveMode = 1
+    Return
+  ${EndIf}
+  ${If} ${Silent}
+    Return
+  ${EndIf}
+  ${If} $PT_hLocEdit <> ""
+    Call PT_LocCommit
+  ${EndIf}
+  ${If} $PT_Ready <> 1
+    Abort
+  ${EndIf}
+  Call PT_PageLeave
 FunctionEnd
 
 ; 「安装 / 升级 / 降级」：全部检查通过后结束运行中的程序，发 IDOK 离开本页，安装段在下一页执行。
@@ -2126,6 +2259,8 @@ Function PT_OnInstall
     ${EndIf}
   ${EndIf}
 
+  ; 全部闸门通过：置放行标志再发 IDOK，欢迎页 LEAVE 据此放行（顺序 ✗ 不得颠倒）
+  StrCpy $PT_Ready 1
   System::Call 'user32::PostMessageW(p $HWNDPARENT, i ${WM_COMMAND}, p 1, p 0)'
 FunctionEnd
 
@@ -2222,6 +2357,20 @@ Function un.PT_WelcomeCreate
   nsDialogs::Show
 FunctionEnd
 
+; 卸载欢迎页 LEAVE：同一闸门（判据见 PT_WelcomeLeave）；卸载页无行内编辑，只拦未放行的 IDOK
+Function un.PT_WelcomeLeave
+  ${If} $PassiveMode = 1
+    Return
+  ${EndIf}
+  ${If} ${Silent}
+    Return
+  ${EndIf}
+  ${If} $PT_Ready <> 1
+    Abort
+  ${EndIf}
+  Call un.PT_PageLeave
+FunctionEnd
+
 ; 「卸载」：结束运行中的程序，记下数据选项，发 IDOK 进入卸载段
 ; ✓ 结束失败只在本页提示行写红字、页面原地不动（与安装器同一口径）
 ; ✗ 不得弹窗
@@ -2241,6 +2390,8 @@ Function un.PT_OnUninstall
   StrCpy $DeleteAppDataCheckboxState 0
   ${NSD_GetState} $PT_DataChk $DeleteAppDataCheckboxState
   StrCpy $PT_DataState $DeleteAppDataCheckboxState
+  ; 全部闸门通过：置放行标志再发 IDOK（判据见 PT_OnInstall）
+  StrCpy $PT_Ready 1
   System::Call 'user32::PostMessageW(p $HWNDPARENT, i ${WM_COMMAND}, p 1, p 0)'
 FunctionEnd
 
