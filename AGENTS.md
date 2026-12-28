@@ -210,7 +210,7 @@ beta 跳过 Wiki 校准轮，正式版必做。**详见 Wiki 09。**
 ## NSIS 安装器 / 卸载器界面（`src-tauri/nsis/`）
 
 单页自绘安装界面（无框圆角、原地进度胶囊、无分页向导），由自定义模板 + 钩子实现：
-`installer.nsi`（上游 CLI 模板 + 20 处「PeriTray 改动」）、`installer-ui.nsh`（界面全部）、
+`installer.nsi`（上游 CLI 模板 + 以「PeriTray 改动」注释为逐处锚点）、`installer-ui.nsh`（界面全部）、
 `installer-hooks.nsh`（入口 + 前/后钩子宏）。按钮 / 进度胶囊的圆角底色由**运行期纯 GDI32 现画 HBITMAP**
 （`PT_MakePill`，无位图资源、不引 gdiplus）。判据全文见 **Wiki 08 §10**。
 

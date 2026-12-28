@@ -1,7 +1,7 @@
 // nsis-dryrun.mjs — NSIS 安装器 / 卸载器干跑样本构建 + 验收矩阵驱动（本机验收工具，不进 CI）
-// 职责：把 tauri build 的渲染产物按「身份隔离 + 段模拟」变换成 PeriTrayProto 干跑样本（8 变体），
+// 职责：把 tauri build 的渲染产物按「身份隔离 + 段模拟」变换成 PeriTrayProto 干跑样本（变体集见 VARIANTS），
 //       驱动 nsis_audit.py 跑完安装器 / 卸载器矩阵并汇总，结束时清干净全部现场痕迹。
-// 用法：node tools/local/nsis-dryrun.mjs [--audit] [--only <前缀子串>]
+// 用法：node tools/local/nsis-dryrun.mjs [--audit] [--only <前缀子串>]（--real 六场景不受 --only 过滤：场景间有装机依赖，恒全跑）
 // 依赖：先跑 `npm run tauri build -- --bundles nsis`（渲染脚本在 src-tauri/target/release/nsis/x64/）；
 //       makensis（%LOCALAPPDATA%\tauri\NSIS）；python + 同目录 nsis_audit.py。
 // ✗ 开发机上不得运行真实 PeriTray 安装器：本工具产出并只运行 PeriTrayProto 隔离样本。
@@ -263,7 +263,7 @@ function writeEnSupportFiles() {
 }
 
 // ── 变体矩阵 ────────────────────────────────────────────────────────────────
-// 9 变体 = 基础 × {无, PT_DRY_FAIL, PT_DRY_BADWRITE}（zh 腿）× {zh, en} × {无, PT_DRY_UN [+ PT_DRY_UN_FAIL]}；
+// 变体集 = {zh, en} × {成功, PT_DRY_FAIL, PT_DRY_BADWRITE(仅 zh 腿)} × 卸载器腿 {无, PT_DRY_UN, PT_DRY_UN+PT_DRY_UN_FAIL}；
 // un-*-fail 用独立干跑目录（与成功版分目录，防卸载器样本互踩）
 const VARIANTS = [
   { exe: "PeriTrayProto-dryrun", lang: "zh", flags: [], dir: dryDirs[0] },
@@ -509,7 +509,7 @@ function cleanup(beforeUn) {
 // ── 真实安装段隔离样本（--real）───────────────────────────────────────────────
 // 保留真实 Section Install / Uninstall，装的是 ping.exe 改名的 PeriTrayProto.exe，
 // 身份全隔离（HKCU\Software\ptproto\PeriTrayProto + 卸载键 + %LOCALAPPDATA%\PeriTrayProto）。
-// 场景：/S 静默（A1）、/P 被动（A2）、旧版→新版升级（A4）、静默写入失败（PT_CHK_FILE 接线）、
+// 场景：/S 静默、/P 被动、旧版→新版升级、静默写入失败（PT_CHK_FILE 接线）、
 //       带 UI 完整流程（真实段 × 自绘页链）与卸载器 UI 流程。
 const realExe = () => path.join(outDir, "PeriTrayProto-real.exe");
 const oldExe = () => path.join(outDir, "PeriTrayProto-old.exe");
@@ -613,7 +613,7 @@ function checkReal(label, results, body) {
 
 function runRealScenarios(results) {
   const ver = realVersion();
-  // ① /S 静默：退出 0 + 文件 + 注册表 + ✗ 无标记（A1：静默不跑页面回调）+ 卸载清干净
+  // ① /S 静默：退出 0 + 文件 + 注册表 + ✗ 无标记（静默不跑页面回调）+ 卸载清干净
   checkReal("real-silent", results, (fail) => {
     purgeReal();
     if (runInstaller(realExe(), ["/S", "/NS"]) !== 0) fail("静默安装退出码非 0");
@@ -621,21 +621,21 @@ function runRealScenarios(results) {
     if (!fs.existsSync(path.join(realInstallDir, "uninstall.exe"))) fail("卸载器没写出");
     if (regValue(regUninstallKey, "DisplayVersion") !== ver) fail(`DisplayVersion 应为 ${ver}`);
     if (fs.existsSync(path.join(tempDir, "pt-dry-desktop.txt")) || fs.existsSync(path.join(tempDir, "pt-dry-run.txt")))
-      fail("静默模式出现了完成页标记（A1 破：页面回调被跑了）");
+      fail("静默模式出现了完成页标记（静默模式不该跑页面回调）");
     if (!uninstallSilent()) fail("静默卸载后安装目录仍在");
     if (regValue(regUninstallKey, "DisplayName") !== null) fail("卸载后注册表卸载键仍在");
     purgeReal();
   });
-  // ② /P 被动：退出 0（A2 链：自定义页 Abort/Return → 系统进度页 → SetAutoClose）
+  // ② /P 被动：退出 0（链：自定义页 Abort/Return → 系统进度页 → SetAutoClose）
   checkReal("real-passive", results, (fail) => {
     purgeReal();
-    if (runInstaller(realExe(), ["/P", "/NS"]) !== 0) fail("被动安装退出码非 0（A2 破）");
+    if (runInstaller(realExe(), ["/P", "/NS"]) !== 0) fail("被动安装退出码非 0");
     if (!fs.existsSync(path.join(realInstallDir, "PeriTrayProto.exe"))) fail("被动安装没装出主程序");
     if (regValue(regUninstallKey, "DisplayVersion") !== ver) fail("被动安装 DisplayVersion 不对");
     if (!uninstallSilent()) fail("被动安装后静默卸载没清干净");
     purgeReal();
   });
-  // ③ 升级：先装旧版 0.9.0 → 新版静默装 → DisplayVersion 变新 + 只有一个 uninstall.exe（A4）
+  // ③ 升级：先装旧版 0.9.0 → 新版静默装 → DisplayVersion 变新 + 只有一个 uninstall.exe
   checkReal("real-upgrade", results, (fail) => {
     purgeReal();
     if (runInstaller(oldExe(), ["/S", "/NS"]) !== 0) fail("旧版安装退出码非 0");

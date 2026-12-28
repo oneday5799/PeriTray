@@ -76,7 +76,7 @@
   ⚠ 上面两支脚本的 **live 腿在本特性批次内未对真服务 / 真浏览器执行过** ⇒ **首次执行即验收
   本身**：红与跳都要按判据口径复核，✗ 不得为了让脚本绿而改断言（`--selftest` 只证判据逻辑没坏）。
 - `local/nsis-dryrun.mjs` —— NSIS 单页安装器 / 卸载器的**干跑构建 + 矩阵驱动**：把 `tauri build`
-  渲染产物按「身份隔离（PeriTrayProto）+ 段模拟」变换成 8 变体样本，`--audit` 串起安装器 / 卸载器
+  渲染产物按「身份隔离（PeriTrayProto）+ 段模拟」变换成整套变体样本，`--audit` 串起安装器 / 卸载器
   各场景调 `nsis_audit.py`，跑完清现场。前置 `npm run tauri build -- --bundles nsis`。
   ✓ 只产隔离样本，✗ 开发机上绝不跑真实 PeriTray 安装器（详见 AGENTS.md NSIS 节）。
 - `local/nsis_audit.py` —— 单页界面的本机验收器（版式矩形逐状态相等 / 状态机 / 全程无对话框 /

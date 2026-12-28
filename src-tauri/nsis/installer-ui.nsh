@@ -245,8 +245,9 @@ Var PT_PillH
   Pop $9
 !macroend
 
-; 安装阶段文字：NAME 为 LangString 名。安装页可能不存在（被动 / 静默 / 尚未进入），句柄为空即跳过。
-; ✓ 只在安装线程的节点上使用（用法与 PT_SetProgress 相同）。
+; 页头阶段提示行文字：NAME 为 LangString 名。安装 / 卸载**同名共用**（卸载段用法见
+; installer-hooks.nsh 的 POSTUNINSTALL）；目标页可能不存在（被动 / 静默 / 尚未进入），句柄为空即跳过。
+; ✓ 只在安装 / 卸载线程的节点上使用（用法与 PT_SetProgress 相同）。
 ; ✗ 不得由定时器驱动。
 !macro _PT_SetStage NAME
   ${If} $PT_hHint <> ""
@@ -289,6 +290,7 @@ Var PT_PillH
   ${NSD_OnClick} $PT_hBtnBmp ${HANDLER}
   ${NSD_CreateLabel} $R0 $R2 $R1 $R3 $9
   Pop $PT_hBtnText
+  ; SWP_NOSIZE|SWP_NOMOVE|SWP_NOZORDER = 0x1|0x2|0x10
   System::Call 'user32::SetWindowPos(p $PT_hBtnText, p 0, i 0, i 0, i 0, i 0, i 0x13)'
   ; 真实点击命中的是文字层（WS_EX_TRANSPARENT 只管绘制顺序，不让鼠标穿透）⇒ 两层都绑
   ${NSD_OnClick} $PT_hBtnText ${HANDLER}

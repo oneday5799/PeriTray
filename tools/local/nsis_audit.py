@@ -533,6 +533,7 @@ expect_kernel_box = False
 kernel_box_hits = 0
 kernel_box_dismissed = None  # 已点过 Ignore 的框句柄——忽略生效前框还在，不得重复计数
 topmost_hwnd = None  # 场景期间被置 TOPMOST 的主窗，收尾必须还原（见 run 内设置点判据）
+L = None  # 版式常量表（Layout），run() 认出主窗宽度后才实例化；裸读它的函数都只在窗口出现后被调
 
 
 def fail(msg):
