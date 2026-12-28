@@ -356,6 +356,8 @@ Var PT_PillH
   LangString PT_Install       ${LANG_SIMPCHINESE} "安装"
   LangString PT_Update        ${LANG_ENGLISH}     "Update"
   LangString PT_Update        ${LANG_SIMPCHINESE} "升级"
+  LangString PT_Downgrade     ${LANG_ENGLISH}     "Downgrade"
+  LangString PT_Downgrade     ${LANG_SIMPCHINESE} "降级"
   LangString PT_Agree         ${LANG_ENGLISH}     "I agree to the"
   LangString PT_Agree         ${LANG_SIMPCHINESE} "同意"
   LangString PT_License       ${LANG_ENGLISH}     "License"
@@ -383,6 +385,8 @@ Var PT_PillH
   LangString PT_StgInstall    ${LANG_SIMPCHINESE} "正在安装"
   LangString PT_StgUpdate     ${LANG_ENGLISH}     "Updating"
   LangString PT_StgUpdate     ${LANG_SIMPCHINESE} "正在升级"
+  LangString PT_StgDowngrade  ${LANG_ENGLISH}     "Downgrading"
+  LangString PT_StgDowngrade  ${LANG_SIMPCHINESE} "正在降级"
   LangString PT_StgUninstall  ${LANG_ENGLISH}     "Uninstalling"
   LangString PT_StgUninstall  ${LANG_SIMPCHINESE} "正在卸载"
   LangString PT_StgPrepare    ${LANG_ENGLISH}     "Preparing"
@@ -1423,13 +1427,18 @@ Function PT_WelcomeCreate
   StrCpy $PT_FailText "$(PT_InstallFailed)"
   Call PT_BuildHeader
 
-  ; 主按钮：首装「安装」，有旧版「升级」；胶囊动词与之同口径。
+  ; 主按钮：无旧版「安装」，有旧版按 $PT_VerCmp 分「降级」（-1）与「升级」（其余）；胶囊动词与之同口径。
   ; 协议位先置为已同意：下方协议行默认勾选，而按钮位图在创建时就按协议位取色
   StrCpy $PT_AgreeState 1
   StrCpy $9 "$(PT_Install)"
   ${If} $PT_IsUpgrade = 1
-    StrCpy $9 "$(PT_Update)"
-    StrCpy $PT_ProgVerb "$(PT_StgUpdate)"
+    ${If} $PT_VerCmp = -1
+      StrCpy $9 "$(PT_Downgrade)"
+      StrCpy $PT_ProgVerb "$(PT_StgDowngrade)"
+    ${Else}
+      StrCpy $9 "$(PT_Update)"
+      StrCpy $PT_ProgVerb "$(PT_StgUpdate)"
+    ${EndIf}
   ${EndIf}
   !insertmacro _PT_MainButton "" PT_OnInstall
 
@@ -1515,7 +1524,7 @@ Function PT_OnPrivacy
   ExecShell "open" "${PT_URL_PRIVACY}"
 FunctionEnd
 
-; 「安装 / 升级」：全部检查通过后结束运行中的程序，发 IDOK 离开本页，安装段在下一页执行。
+; 「安装 / 升级 / 降级」：全部检查通过后结束运行中的程序，发 IDOK 离开本页，安装段在下一页执行。
 ; ✓ 运行中的程序必须在进入安装段前结束
 ;   依据：安装段开头还有一道 PT_ENSURE_NOT_RUNNING，在那里失败只会中止安装，页面给不出原因。
 ; ✓ 结束失败只在本页提示行写红字、页面原地不动：关掉程序后再点一次即可
