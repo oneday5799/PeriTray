@@ -1,4 +1,4 @@
-; PeriTray 安装器 / 卸载器单页界面：欢迎 → 原地安装 → 完成，自绘，无分页向导
+﻿; PeriTray 安装器 / 卸载器单页界面：欢迎 → 原地安装 → 完成，自绘，无分页向导
 ; 加载序：installer.nsi 在全部 !define / Var / 插件目录登记之后 !include installer-hooks.nsh，
 ;         后者再 !include 本文件；
 ;         页面声明处 !insertmacro PT_DECLARE_PAGES 与 PT_DECLARE_UNPAGES；
@@ -61,6 +61,9 @@
 ; 提示行：小字与主按钮之间，各状态默认空白，只承载「无法结束运行中的程序」这类原地提示
 !define PT_Y_NOTE 314
 !define PT_H_NOTE 24
+; 版本号常驻标签：提示行与主按钮之间的空白区居中，各状态页随页头一起重建 ⇒ 全程显示
+!define PT_Y_VERSION 350
+!define PT_H_VERSION 24
 !define PT_W_BTN 318
 !define PT_H_BTN 57
 !define PT_Y_BTN 384
@@ -93,6 +96,10 @@
 ;   内部换序成 COLORREF；✗ 按 0x00BBGGRR 抄进来会画成反色（实测悬停蓝画成橙色）
 !define PT_ColorBtnHover "0x106EBE"
 !define PT_ColorBtnDisabled "0xC5C7CC"
+; 最小化键悬停底色：比页底 COLOR_BTNFACE(#F0F0F0) 深 11，关态/离开态用页底色恢复
+!define PT_ColorCapHover "0xE5E5E5"
+; 顶部可拖动标题条逻辑高度：最小化 / 关闭键位于 y=8..44 逻辑像素内
+!define PT_CAPTION_H 52
 ; 不透明底的控件取页面对话框的背景色。系统色只认数字索引（SYSCLR:15 = COLOR_BTNFACE）：
 ; 写颜色名不报错但落到索引 0（滚动条色，实测 #C8C8C8）
 !define PT_ColorBg "SYSCLR:15"
@@ -126,6 +133,38 @@ Var PT_hBtnBmp
 Var PT_hBtnText
 Var PT_BtnCur
 Var PT_BtnHover
+Var PT_hMin
+Var PT_CapHover
+; PT_ChromeTick 的游标输入：生产由 GetCursorPos / GetAsyncKeyState 写入，干跑探针改写为合成值
+Var PT_CurX
+Var PT_CurY
+Var PT_CurL
+Var PT_Dragging
+Var PT_DragLDown
+Var PT_DragOffX
+Var PT_DragOffY
+Var PT_chHwnd
+Var PT_chHit
+Var PT_chL
+Var PT_chT
+Var PT_chR
+Var PT_chB
+Var PT_chTarget
+Var PT_chDown
+Var PT_chTmp
+Var PT_chNx
+Var PT_chNy
+Var PT_chBandH
+Var PT_chPt
+Var PT_chCapX
+Var PT_chCapY
+Var PT_locPathW
+Var PT_locLinkW
+Var PT_locCap
+Var PT_locX
+Var PT_locY
+Var PT_locH
+Var PT_locLinkX
 ; 纯 GDI 现画的胶囊位图（进程内一次建、多页复用；✗ 不再随页加载/删除，退出由系统回收）
 Var PT_ImgPrimary
 Var PT_ImgHover
@@ -169,6 +208,25 @@ Var PT_gX
 Var PT_gY
 Var PT_hLoc
 Var PT_hChange
+Var PT_hLocEdit
+Var PT_hBrowse
+Var PT_hLocCancel
+Var PT_BrowseBusy
+Var PT_LayHadFocus
+Var PT_LayY
+Var PT_LayH
+Var PT_LayWE
+Var PT_LayWB
+Var PT_LayWC
+Var PT_LayPad
+Var PT_LayGap
+Var PT_LayX0
+Var PT_LayX1
+Var PT_LayX2
+Var PT_IFD
+Var PT_SI
+Var PT_BrowsePath
+Var PT_CoOwned
 Var PT_hLic
 Var PT_hPriv
 Var PT_LinkHover
@@ -190,6 +248,9 @@ Var PT_hPillText
 Var PT_hFillText
 Var PT_PillW
 Var PT_PillH
+Var PT_PillX
+Var PT_PillY
+Var PT_PillRect
 
 ; ── 通用宏 ───────────────────────────────────────────────────────────────────
 ; 逻辑像素 -> 物理像素。
@@ -270,11 +331,14 @@ Var PT_PillH
 ;   依据：NSD_CreateLink 建的是 SysLink，自带上下留白，同一行里它的字比 Static 高出一截（协议行 / 安装位置行实测）。
 ; ✗ 不得改回 NSD_CreateLink。
 !macro _PT_Link HANDLER FONT
-  ${NSD_CreateLabel} $R7 $R2 $R4 $R3 $9
+  ; ✓ 先建空标签、定色定字体后再塞文字：直接带文字创建会先按默认字体黑色画一遍，
+  ;   运行期新建的链接（如编辑行浏览/取消）没有页面首绘覆盖，黑字底会留成偏移鬼影
+  ${NSD_CreateLabel} $R7 $R2 $R4 $R3 ""
   Pop $R8
   ${NSD_AddStyle} $R8 ${SS_CENTER}|${SS_CENTERIMAGE}
   SetCtlColors $R8 ${PT_ColorLink} transparent
   SendMessage $R8 ${WM_SETFONT} ${FONT} 1
+  SendMessage $R8 ${WM_SETTEXT} 0 "STR:$9"
   ${NSD_OnClick} $R8 ${HANDLER}
 !macroend
 
@@ -372,6 +436,12 @@ Var PT_PillH
   LangString PT_InstallTo     ${LANG_SIMPCHINESE} "安装位置："
   LangString PT_Change        ${LANG_ENGLISH}     "Change"
   LangString PT_Change        ${LANG_SIMPCHINESE} "更改"
+  LangString PT_Browse        ${LANG_ENGLISH}     "Browse"
+  LangString PT_Browse        ${LANG_SIMPCHINESE} "浏览"
+  LangString PT_LocCancel     ${LANG_ENGLISH}     "Cancel"
+  LangString PT_LocCancel     ${LANG_SIMPCHINESE} "取消"
+  LangString PT_LocBad        ${LANG_ENGLISH}     "Invalid path. Use the drive:\folder form."
+  LangString PT_LocBad        ${LANG_SIMPCHINESE} "路径无效，须为「盘:\文件夹」形式的绝对路径。"
   LangString PT_UnknownVer    ${LANG_ENGLISH}     "unknown"
   LangString PT_UnknownVer    ${LANG_SIMPCHINESE} "未知"
   LangString PT_NewerInstalled ${LANG_ENGLISH}    "A newer version is already installed."
@@ -408,8 +478,8 @@ Var PT_PillH
   LangString PT_DoneInstall   ${LANG_SIMPCHINESE} "安装完成"
   LangString PT_DoneUpdate    ${LANG_ENGLISH}     "Updated"
   LangString PT_DoneUpdate    ${LANG_SIMPCHINESE} "升级完成"
-  LangString PT_DoneSub       ${LANG_ENGLISH}     "${PT_DisplayName} ${VERSION} is ready to use."
-  LangString PT_DoneSub       ${LANG_SIMPCHINESE} "${PT_DisplayName} ${VERSION} 已准备就绪。"
+  LangString PT_DoneSub       ${LANG_ENGLISH}     "${PT_DisplayName} is ready to use."
+  LangString PT_DoneSub       ${LANG_SIMPCHINESE} "${PT_DisplayName} 已准备就绪。"
   LangString PT_Desktop       ${LANG_ENGLISH}     "Create a desktop shortcut"
   LangString PT_Desktop       ${LANG_SIMPCHINESE} "创建桌面快捷方式"
   LangString PT_Launch        ${LANG_ENGLISH}     "Launch ${PT_DisplayName}"
@@ -423,8 +493,8 @@ Var PT_PillH
 
   LangString PT_UnTitle       ${LANG_ENGLISH}     "Uninstall ${PT_DisplayName}"
   LangString PT_UnTitle       ${LANG_SIMPCHINESE} "卸载 ${PT_DisplayName}"
-  LangString PT_UnSub         ${LANG_ENGLISH}     "${PT_DisplayName} ${VERSION} will be removed from this PC."
-  LangString PT_UnSub         ${LANG_SIMPCHINESE} "${PT_DisplayName} ${VERSION} 将从电脑中移除。"
+  LangString PT_UnSub         ${LANG_ENGLISH}     "${PT_DisplayName} will be removed from this PC."
+  LangString PT_UnSub         ${LANG_SIMPCHINESE} "${PT_DisplayName} 将从电脑中移除。"
   LangString PT_Uninstall     ${LANG_ENGLISH}     "Uninstall"
   LangString PT_Uninstall     ${LANG_SIMPCHINESE} "卸载"
   LangString PT_UnDone        ${LANG_ENGLISH}     "Uninstall complete"
@@ -694,6 +764,11 @@ Var PT_PillH
     StrCpy $PT_hLic ""
     StrCpy $PT_hPriv ""
     StrCpy $PT_hChange ""
+    StrCpy $PT_hLocEdit ""
+    StrCpy $PT_hBrowse ""
+    StrCpy $PT_hLocCancel ""
+    StrCpy $PT_hMin ""
+    StrCpy $PT_CapHover 0
     GetDlgItem $0 $HWNDPARENT 1018
     System::Call 'user32::MoveWindow(p r0, i 0, i 0, i $PT_ClientW, i $PT_ClientH, i 1)'
     nsDialogs::Create 1018
@@ -721,18 +796,19 @@ Var PT_PillH
     SendMessage $R0 ${STM_SETICON} $R5 0
   FunctionEnd
 
-  ; 在当前页面对话框的右上角建「—」最小化键，各页同一位置同一字体
+  ; 在当前页面对话框的右上角建「−」最小化键，各页同一位置同一字体
+  ; ✓ 字形用 U+2212 减号、✗ 用 em dash「—」：em dash 实测宽 20px 对 × 的 8px，视觉重量失衡；减号实测 10px 与 × 同量级（位置：两键同用 $PT_FontCap）
   Function ${P}PT_CreateMinimize
     ${PT_Px} -92 $R1
     ${PT_Px} 8 $R2
     ${PT_Px} 44 $R3
     ${PT_Px} 36 $R4
-    ${NSD_CreateLabel} $R1 $R2 $R3 $R4 —
-    Pop $R8
-    ${NSD_AddStyle} $R8 ${SS_CENTER}|${SS_CENTERIMAGE}
-    SetCtlColors $R8 ${PT_ColorText} transparent
-    SendMessage $R8 ${WM_SETFONT} $PT_FontCap 1
-    ${NSD_OnClick} $R8 ${P}PT_OnMinimize
+    ${NSD_CreateLabel} $R1 $R2 $R3 $R4 −
+    Pop $PT_hMin
+    ${NSD_AddStyle} $PT_hMin ${SS_CENTER}|${SS_CENTERIMAGE}
+    SetCtlColors $PT_hMin ${PT_ColorText} ${PT_ColorBg}
+    SendMessage $PT_hMin ${WM_SETFONT} $PT_FontCap 1
+    ${NSD_OnClick} $PT_hMin ${P}PT_OnMinimize
   FunctionEnd
 
   ; 关闭键：STATIC(SS_NOTIFY) 类、id=IDCANCEL、父窗口为主窗口。输入 $9 = 字体句柄
@@ -757,6 +833,9 @@ Var PT_PillH
     ; 置顶：内核按 id 查找「取消」按钮时先命中本控件，✗ 不置顶会把被隐藏的那个重新显示出来
     System::Call 'user32::SetWindowPos(p R0, p 0, i 0, i 0, i 0, i 0, i 0x13)'
     SendMessage $R0 ${WM_SETFONT} $9 1
+    SetCtlColors $PT_hClose ${PT_ColorText} ${PT_ColorBg}
+    ; ✓ 关闭键重建后必须把 $PT_CapHover 归零：句柄已换，不归零会让仍悬停的新键跳过首次上色
+    StrCpy $PT_CapHover 0
   FunctionEnd
 
   ; 关闭键启停：输入 $9 = 1 可点 / 0 置灰不可点
@@ -799,6 +878,13 @@ Var PT_PillH
     ; 提示行建成错误红 + 不透明底：强杀失败的红字写在这一行，底色不透明才能在清除时擦掉旧字
     !insertmacro _PT_CenteredText "" ${PT_Y_NOTE} ${PT_H_NOTE} $PT_FontBody "${PT_ColorError}" "${PT_ColorBg}"
     StrCpy $PT_hNote $R8
+    ; 版本号常驻：固定在提示行与主按钮之间的空白区居中，随页头每状态重建 ⇒ 安装/卸载全程可见
+    !insertmacro _PT_CenteredText "${VERSION}" ${PT_Y_VERSION} ${PT_H_VERSION} $PT_FontSmall "${PT_ColorFaint}" transparent
+    ${NSD_KillTimer} ${P}PT_ChromeTick
+    ; ✓ 页头轮询节拍取 15ms 而非 30ms：30ms 把标题栏拖动封顶在 33fps（实测中位 31ms），
+    ;   15ms 实测中位 16ms≈63fps、消息洪水下 p95 仍 16ms；System 插件非线程安全，
+    ;   安装段执行期间本定时器必须整体停摆（唯一口径见 PT_InstShow）。
+    ${NSD_CreateTimer} ${P}PT_ChromeTick 15
   FunctionEnd
 
   ; 提示行写文字：输入 $9 = 文字（空串 = 清除）。颜色在建行时已定（错误红 + 不透明底），提示行不在场时为空操作。
@@ -845,6 +931,166 @@ Var PT_PillH
       StrCpy $R9 $PT_ImgPrimary
     ${EndIf}
     SendMessage $PT_hBtnBmp ${STM_SETIMAGE} 0 $R9
+    ; ✓ 换底图后必须立即重绘上层透明文字层：RDW_INVALIDATE|RDW_ERASE|RDW_UPDATENOW = 0x105
+    ;   依据：STM_SETIMAGE 只触发位图层重绘，透明 Static 不会自动补画，实测换图后白字像素从 4.48% 掉到 0，重绘文字层即恢复
+    System::Call 'user32::RedrawWindow(p $PT_hBtnText, p 0, p 0, i 0x105) i .'
+  FunctionEnd
+
+  ; 输入 $PT_chHwnd 与屏幕坐标 $PT_CurX/$PT_CurY，输出 $PT_chHit = 1（点落在窗口矩形内且窗口有效）/ 0
+  ; ✓ 跨 System::Call 的矩形值一律经命名 Var 传递（依据：System::Call 会破坏 $0-$9 / $R0-$R9，位置：PT_ChromeHitWnd）
+  Function ${P}PT_ChromeHitWnd
+    StrCpy $PT_chHit 0
+    ${If} $PT_chHwnd = ""
+      Return
+    ${EndIf}
+    System::Call 'user32::IsWindow(p $PT_chHwnd) i .r0'
+    ${If} $0 <> 0
+      System::Call 'user32::GetWindowRect(p $PT_chHwnd, @r0)'
+      System::Call '*$0(i .r1, i .r2, i .r3, i .r4)'
+      StrCpy $PT_chL $1
+      StrCpy $PT_chT $2
+      StrCpy $PT_chR $3
+      StrCpy $PT_chB $4
+      System::Free $0
+      ${If} $PT_CurX >= $PT_chL
+      ${AndIf} $PT_CurX < $PT_chR
+      ${AndIf} $PT_CurY >= $PT_chT
+      ${AndIf} $PT_CurY < $PT_chB
+        StrCpy $PT_chHit 1
+      ${EndIf}
+    ${EndIf}
+  FunctionEnd
+
+
+  ; 页头悬停与标题条拖动：由页头定时器驱动，干跑探针把输入块替换成合成坐标（锚点 PT_CHROME_INPUT）
+  ; ✓ SetCtlColors 分支只写字面量色值（含 ${PT_Color...} 宏常量，依据：传变量解析成 0 画成黑底，位置：PT_ChromeTick 各分支）
+  Function ${P}PT_ChromeTick
+    ; ✓ 浏览弹窗期间整段跳过：现代框模态循环仍派发本页 WM_TIMER，不跳过则拖动弹窗会连带拖动
+    ;   安装窗、编辑框失焦会被误判成提交（判据见 PT_OnBrowseDir 的 PT_BrowseBusy）
+    ${If} $PT_BrowseBusy <> 0
+      Return
+    ${EndIf}
+    ; PT_CHROME_INPUT_BEGIN
+    System::Call 'user32::GetCursorPos(@r0)'
+    System::Call '*$0(i .r1, i .r2)'
+    StrCpy $PT_CurX $1
+    StrCpy $PT_CurY $2
+    System::Free $0
+    System::Call 'user32::GetAsyncKeyState(i 1) i .r0'
+    IntOp $PT_CurL $0 & 0x8000
+    ; PT_CHROME_INPUT_END
+
+    ; ✓ 拖动期间跳过悬停切换：窗口随光标移动会让静止光标扫过按钮、误点亮起，原生标题栏拖动同样不响应悬停
+    ${If} $PT_Dragging = 0
+      StrCpy $PT_chTarget 0
+      StrCpy $PT_chHwnd $PT_hMin
+      Call ${P}PT_ChromeHitWnd
+      ${If} $PT_chHit = 1
+        StrCpy $PT_chTarget 1
+      ${Else}
+        StrCpy $PT_chHwnd $PT_hClose
+        Call ${P}PT_ChromeHitWnd
+        ${If} $PT_chHit = 1
+          System::Call 'user32::IsWindowEnabled(p $PT_hClose) i .r0'
+          ${If} $0 <> 0
+            StrCpy $PT_chTarget 2
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+      ${If} $PT_chTarget != $PT_CapHover
+        ${If} $PT_CapHover = 1
+          System::Call 'user32::IsWindow(p $PT_hMin) i .r0'
+          ${If} $0 <> 0
+            SetCtlColors $PT_hMin ${PT_ColorText} ${PT_ColorBg}
+            System::Call 'user32::RedrawWindow(p $PT_hMin, p 0, p 0, i 0x105) i .'
+          ${EndIf}
+        ${ElseIf} $PT_CapHover = 2
+          System::Call 'user32::IsWindow(p $PT_hClose) i .r0'
+          ${If} $0 <> 0
+            SetCtlColors $PT_hClose ${PT_ColorText} ${PT_ColorBg}
+            System::Call 'user32::RedrawWindow(p $PT_hClose, p 0, p 0, i 0x105) i .'
+          ${EndIf}
+        ${EndIf}
+        ${If} $PT_chTarget = 1
+          SetCtlColors $PT_hMin ${PT_ColorText} ${PT_ColorCapHover}
+          System::Call 'user32::RedrawWindow(p $PT_hMin, p 0, p 0, i 0x105) i .'
+        ${ElseIf} $PT_chTarget = 2
+          SetCtlColors $PT_hClose 0xFFFFFF ${PT_ColorError}
+          System::Call 'user32::RedrawWindow(p $PT_hClose, p 0, p 0, i 0x105) i .'
+        ${EndIf}
+        StrCpy $PT_CapHover $PT_chTarget
+      ${EndIf}
+    ${EndIf}
+
+    StrCpy $PT_chDown 0
+    IntOp $PT_chTmp $PT_CurL & 0x8000
+    ${If} $PT_chTmp <> 0
+      StrCpy $PT_chDown 1
+    ${EndIf}
+    ${If} $PT_Dragging = 1
+      ${If} $PT_chDown = 0
+        StrCpy $PT_Dragging 0
+      ${Else}
+        IntOp $PT_chNx $PT_CurX - $PT_DragOffX
+        IntOp $PT_chNy $PT_CurY - $PT_DragOffY
+        System::Call 'user32::SetWindowPos(p $HWNDPARENT, p 0, i $PT_chNx, i $PT_chNy, i 0, i 0, i 0x15) i .'
+      ${EndIf}
+    ${ElseIf} $PT_chDown = 1
+    ${AndIf} $PT_DragLDown = 0
+      ; 只在左键按下上升沿起拖：从最小化/关闭键或窗口外按下的拖动整段不跟窗
+      ${PT_Px} ${PT_CAPTION_H} $PT_chBandH
+      System::Call '*(i $PT_CurX, i $PT_CurY) p .r0'
+      StrCpy $PT_chPt $0
+      System::Call 'user32::ScreenToClient(p $HWNDPARENT, p $PT_chPt)'
+      System::Call '*$PT_chPt(i .r1, i .r2)'
+      StrCpy $PT_chCapX $1
+      StrCpy $PT_chCapY $2
+      System::Free $PT_chPt
+      ${If} $PT_chCapX >= 0
+      ${AndIf} $PT_chCapX < $PT_ClientW
+      ${AndIf} $PT_chCapY >= 0
+      ${AndIf} $PT_chCapY < $PT_chBandH
+        StrCpy $PT_chHwnd $PT_hMin
+        Call ${P}PT_ChromeHitWnd
+        ${If} $PT_chHit = 0
+          StrCpy $PT_chHwnd $PT_hClose
+          Call ${P}PT_ChromeHitWnd
+          ${If} $PT_chHit = 0
+            System::Call 'user32::GetWindowRect(p $HWNDPARENT, @r0)'
+            System::Call '*$0(i .r1, i .r2)'
+            StrCpy $PT_chL $1
+            StrCpy $PT_chT $2
+            System::Free $0
+            IntOp $PT_DragOffX $PT_CurX - $PT_chL
+            IntOp $PT_DragOffY $PT_CurY - $PT_chT
+            StrCpy $PT_Dragging 1
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+    ; ── 编辑框失焦自动确认 ──
+    ; ✓ 仅安装前缀编译：PT_LocCommit 是顶层安装态函数，un. 展开里 Call 非 un. 函数会被 makensis 拒
+    ; ✓ 只在编辑态、非弹窗期跑；真实构建轮询 GetFocus，干跑构建由探针置 $PT_DryBlur 强制触发
+    ;   （干跑样本窗口未必前台，GetFocus 恒 0 无法可靠复现「先得焦再失焦」，故走显式标志）
+!if "${P}" == ""
+    ${If} $PT_hLocEdit != ""
+!ifdef PT_DRY_UI
+      ${If} $PT_DryBlur = 1
+        StrCpy $PT_DryBlur 0
+        Call PT_LocCommit
+      ${EndIf}
+!else
+      System::Call 'user32::GetFocus() p .r0'
+      ${If} $0 = $PT_hLocEdit
+        StrCpy $PT_LayHadFocus 1
+      ${ElseIf} $PT_LayHadFocus = 1
+        StrCpy $PT_LayHadFocus 0
+        Call PT_LocCommit
+      ${EndIf}
+!endif
+    ${EndIf}
+!endif
+    StrCpy $PT_DragLDown $PT_chDown
   FunctionEnd
 
   Function ${P}PT_BtnHoverTimer
@@ -903,6 +1149,14 @@ Var PT_PillH
   ; 自定义页的 LEAVE：停悬停定时器，指针停在链接上时光标换回箭头（按钮位图进程内共享，不在此删）
   Function ${P}PT_PageLeave
     ${NSD_KillTimer} ${P}PT_BtnHoverTimer
+    ${NSD_KillTimer} ${P}PT_ChromeTick
+    ; ✓ 离页即销毁关闭键：× 的控件 id = IDCANCEL，内核切到安装页会 SetDlgItemText(2,"取消")+ShowWindow，
+    ;   × 还活着就会被刷成「取消」闪一帧。先销毁，内核的这次操作落到被页面对话框盖住的真实取消键上（不可见），
+    ;   新页 PT_BuildHeader 再重建 ×。位置：必须在内核 show 下一页之前，故放 Leave 不放 Show。
+    ${If} $PT_hClose <> ""
+      System::Call 'user32::DestroyWindow(p $PT_hClose) i .R0'
+      StrCpy $PT_hClose ""
+    ${EndIf}
     ; 类光标不随页面销毁，✗ 不换回箭头会让下一页的 Static 继续显示手型
     ${If} $PT_LinkHover = 1
       StrCpy $PT_LinkHover 0
@@ -982,6 +1236,11 @@ Var PT_PillH
     ShowWindow $mui.InstFilesPage.ProgressBar 0
 
     Call ${P}PT_BuildHeader
+    ; ✗ 安装段执行期间必须停掉 PT_ChromeTick 定时器（页头重建后随即杀掉）：
+    ;   依据：安装段在独立工作线程执行、段内 PT_UpdateProgress 密集调用 System::Call，System 插件不支持两线程并发调用；
+    ;   界面线程 30ms 定时器里仅一条 IsWindow 与它并发实测 2/24 次运行异常（插件副本按串名误落盘、进程早退），无 System::Call 对照 0/24。
+    ;   位置：定时器只在非段执行页运行，段结束恢复见 PT_InstLeave 失败分支与完成页的 PT_BuildHeader。
+    ${NSD_KillTimer} ${P}PT_ChromeTick
     ; 关闭键随页头重建，置灰必须在页头之后
     StrCpy $9 0
     Call ${P}PT_SetCloseEnabled
@@ -1043,6 +1302,8 @@ Var PT_PillH
     ${PT_CenterX} $R1 $R0
     StrCpy $PT_PillW $R1
     StrCpy $PT_PillH $R3
+    StrCpy $PT_PillX $R0
+    StrCpy $PT_PillY $R2
 
     ; 蓝字的窗口区域 = 胶囊形内缩 1px（与轨道位图的圆弧同心、半径小 1）。
     ; ✓ 句柄必须在建控件之前算好：区域调用会改写 $R0 / $R1，而它们是下面四个控件的 x / 宽
@@ -1081,6 +1342,16 @@ Var PT_PillH
     Call ${P}PT_Untransparent
     StrCpy $9 $PT_hPillText
     Call ${P}PT_Untransparent
+
+    ; 记录胶囊外接矩形（客户区坐标，含 2px 余量），供 PT_UpdateProgress 只重绘按钮带
+    IntOp $0 $PT_PillX - 2
+    IntOp $1 $PT_PillY - 2
+    IntOp $2 $PT_PillX + $PT_PillW
+    IntOp $2 $2 + 2
+    IntOp $3 $PT_PillY + $PT_PillH
+    IntOp $3 $3 + 2
+    System::Call '*(i r0, i r1, i r2, i r3) p .r0'
+    StrCpy $PT_PillRect $0
   FunctionEnd
 
   ; 输入 $9 = 标签句柄；去掉其 WS_EX_TRANSPARENT(0x20)
@@ -1147,11 +1418,11 @@ Var PT_PillH
       ShowWindow $PT_hFill 0
       ShowWindow $PT_hFillText 0
     ${EndIf}
-    ; 改文字会让页面先擦一遍三层底下的背景再等重绘，中间露出一帧页面底色。
-    ; 四层叠起来不透明且盖满整个矩形，用不着页面背景 ⇒ 先撤销页面的擦除，再同步重绘全部子窗口。
+    ; 只同步重绘胶囊外接矩形内的四层（不透明、盖满该矩形），✗ 不得 ValidateRect 整页——那会把尚未
+    ;   首绘的标题/副标题/版本一并标记为已画，导致它们不重绘而空白（实测 installing 态标题 0% 深色）。
+    ;   也 ✗ 不得整页 ALLCHILDREN——密集刷新时会连累图标/文字/链接强制重绘，真机表现为整屏闪烁。
     ; RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_UPDATENOW = 0x181
-    System::Call 'user32::ValidateRect(p $PT_Dialog, p 0) i .R1'
-    System::Call 'user32::RedrawWindow(p $PT_Dialog, p 0, p 0, i 0x181) i .R1'
+    System::Call 'user32::RedrawWindow(p $PT_Dialog, p $PT_PillRect, p 0, i 0x181) i .R1'
     Pop $R1
     Pop $R0
     Pop $2
@@ -1166,6 +1437,10 @@ Var PT_PillH
     StrCpy $PT_hPillText ""
     StrCpy $PT_hFillText ""
     StrCpy $PT_hHint ""
+    ${If} $PT_PillRect <> ""
+      System::Free $PT_PillRect
+      StrCpy $PT_PillRect ""
+    ${EndIf}
   FunctionEnd
 
   ; 安装段结束：成功 ⇒ 拆掉本页进完成页；失败 ⇒ 停在本页并给出可见的失败信息。
@@ -1182,6 +1457,7 @@ Var PT_PillH
     ;   WriteUninstaller / 注册表簇两处），到这里 IfAbort 就能接全。
     ; 失败之外的路径都要离开本页：✗ 本页对话框不随翻页销毁（没走 nsDialogs::Show），不在这里销毁就会盖在完成页上
     IfAbort pt_failed
+    ${NSD_KillTimer} ${P}PT_ChromeTick
     Call ${P}PT_DestroyPill
     System::Call 'user32::DestroyWindow(p $PT_Dialog) i .R0'
     StrCpy $PT_Dialog ""
@@ -1239,6 +1515,9 @@ Var PT_PillH
     ; ✓ 失败分支必须以 Abort 结束（内核停在整理按钮之前）：leave 回调正常返回后，内核会按「下一页」
     ;   整理主窗口——按 id 把关闭键的文字改成「取消」、重新显示「上一步」——之后却不再调用任何页面回调。
     ;   停在本页后关闭键仍走 IDCANCEL 通道，内核见安装已中止，以退出码 2 结束。
+    ; ✓ 失败留在本页时必须重建 PT_ChromeTick：此处安装段已结束，不会再与段线程并发调 System::Call（禁则依据见 PT_InstShow）
+    ${NSD_KillTimer} ${P}PT_ChromeTick
+    ${NSD_CreateTimer} ${P}PT_ChromeTick 15
     ; ✓ 先切 SetDetailsPrint textonly
     ;   依据：出错原因安装段已记进详情列表一遍，这里的 Abort 再写一遍就是重复。
     ;   Abort 不带消息：它只写进已隐藏的状态行，出错原因已由第 5 行给出。
@@ -1344,6 +1623,7 @@ Function PT_DetectPrevious
   Pop $PT_VerCmp
 FunctionEnd
 
+
 ; 升级前移除旧版：由安装段的 PREINSTALL 钩子调用。
 ; ✓ 同版本重装不卸载，与原「添加/重新安装组件」口径一致。
 ; ✓ 旧版卸载失败不得中止：原界面允许「不卸载直接安装」，这里沿用覆盖安装。
@@ -1384,25 +1664,40 @@ FunctionEnd
 ; ✓ 安装页必须带着置灰的链接一起建：
 ;   依据：整行按「路径 + 链接」的总宽居中，少建链接会让路径在开始安装的那一刻横移。
 ; ✗ 进度期间不得留一个点得动的入口：开始安装后再改路径不会生效。
+; 按实测墨迹宽重排「路径 + 更改」并整体居中：左缘 x = (ClientW - 路径宽 - 链接宽)/2，路径 SS_LEFT 紧贴链接框
+; ✓ 居中必须按实测文本宽而非定宽框名义宽：写死 420 框右对齐时可见灰字随路径长度漂移（实测偏右 +44 物理像素）
+Function PT_CenterLocationRow
+  StrCpy $9 $PT_FontSmall
+  StrCpy $8 "$(PT_InstallTo) $INSTDIR"
+  Call PT_TextWidth
+  IntOp $PT_locPathW $R0 + 2
+  ${PT_Px} 340 $PT_locCap
+  ${If} $PT_locPathW > $PT_locCap
+    StrCpy $PT_locPathW $PT_locCap
+  ${EndIf}
+  ${PT_FitWidth} $PT_FontSmall "$(PT_Change)" 46 4 $PT_locLinkW
+  ${PT_Px} ${PT_Y_ROW6} $PT_locY
+  ${PT_Px} ${PT_H_ROW6} $PT_locH
+  IntOp $PT_locX $PT_ClientW - $PT_locPathW
+  IntOp $PT_locX $PT_locX - $PT_locLinkW
+  IntOp $PT_locX $PT_locX / 2
+  IntOp $PT_locLinkX $PT_locX + $PT_locPathW
+  System::Call 'user32::MoveWindow(p $PT_hLoc, i $PT_locX, i $PT_locY, i $PT_locPathW, i $PT_locH, i 1) i .'
+  System::Call 'user32::MoveWindow(p $PT_hChange, i $PT_locLinkX, i $PT_locY, i $PT_locLinkW, i $PT_locH, i 1) i .'
+FunctionEnd
+
 Function PT_BuildLocation
   StrCpy $R5 $9
   ${PT_Px} ${PT_Y_ROW6} $R2
   ${PT_Px} ${PT_H_ROW6} $R3
-  ; 行名义宽 470 = 路径框 420 + 间距 4 + 链接最小宽 46（FitWidth 的 MIN 下限），左端 (PT_WIN_W - 470)/2 居中整行
-  IntOp $0 ${PT_WIN_W} - 470
-  IntOp $0 $0 / 2
-  ${PT_Px} $0 $R7
-  ${PT_Px} 420 $R4
-  ${NSD_CreateLabel} $R7 $R2 $R4 $R3 "$(PT_InstallTo) $INSTDIR"
+  ${PT_Px} 340 $R4
+  ${NSD_CreateLabel} 0 $R2 $R4 $R3 "$(PT_InstallTo) $INSTDIR"
   Pop $PT_hLoc
-  ; 右对齐：路径紧贴右侧的「更改」，长短路径都不会把两者拉开
-  ${NSD_AddStyle} $PT_hLoc ${SS_RIGHT}|${SS_CENTERIMAGE}|${SS_PATHELLIPSIS}
+  ${NSD_AddStyle} $PT_hLoc ${SS_LEFT}|${SS_CENTERIMAGE}|${SS_PATHELLIPSIS}
   SetCtlColors $PT_hLoc ${PT_ColorFaint} transparent
   SendMessage $PT_hLoc ${WM_SETFONT} $PT_FontSmall 1
-  IntOp $R7 $R7 + $R4
-  ${PT_Px} 4 $R6
-  IntOp $R7 $R7 + $R6
-  ${PT_FitWidth} $PT_FontSmall "$(PT_Change)" 46 4 $R4
+  StrCpy $R7 0
+  ${PT_Px} 46 $R4
   StrCpy $9 "$(PT_Change)"
   !insertmacro _PT_Link PT_OnChangeDir $PT_FontLinkSmall
   StrCpy $PT_hChange $R8
@@ -1410,6 +1705,7 @@ Function PT_BuildLocation
     EnableWindow $PT_hChange 0
     SetCtlColors $PT_hChange ${PT_ColorDisabled} transparent
   ${EndIf}
+  Call PT_CenterLocationRow
 FunctionEnd
 
 Function PT_WelcomeCreate
@@ -1507,14 +1803,278 @@ Function PT_OnAgreeToggle
   Call PT_BtnRefresh
 FunctionEnd
 
+; 「更改」= 行内编辑：隐藏展示行，原位建「编辑框 + 浏览 + 取消」，编辑框预填当前 $INSTDIR。
+; ✓ 控件必须直接建在最终居中坐标：✗ 不得先建在别处再 MoveWindow（实测会闪一帧错位、且首帧偏左）。
+; ✓ 先量宽再算坐标：PT_TextWidth 经 System::Call 冲 $R1-$R9/$1-$9，量宽与建控件之间不得依赖寄存器。
+; ✓ 编辑框样式 ✗ 不得含 ES_UPPERCASE(0x8)：那是「路径全大写」的根因（0x5400000C 低位 0xC=MULTILINE|UPPERCASE）。
+; 提交入口改为「失焦自动确认」（见 PT_ChromeTick），故不再有「确定」链接。
 Function PT_OnChangeDir
-  nsDialogs::SelectFolderDialog "$(PT_InstallTo)" "$INSTDIR"
-  Pop $0
-  ${If} $0 == "error"
+  ${If} $PT_hLocEdit <> ""
     Return
   ${EndIf}
-  StrCpy $INSTDIR $0
+  ShowWindow $PT_hLoc 0
+  ShowWindow $PT_hChange 0
+  ; 编辑态开始时清掉旧提示：✗ 不得让上一次的红字挂在本次编辑上
+  StrCpy $9 ""
+  Call PT_SetNote
+
+  ; ① 量宽（结果全落命名 Var，扛住 PT_TextWidth 的寄存器破坏）
+  ${PT_Px} ${PT_Y_ROW6} $PT_LayY
+  ${PT_Px} ${PT_H_ROW6} $PT_LayH
+  ${PT_Px} 300 $PT_LayWE
+  ${PT_Px} 4 $PT_LayPad
+  ${PT_Px} 12 $PT_LayGap
+  StrCpy $9 "$PT_FontLinkSmall"
+  StrCpy $8 "$(PT_Browse)"
+  Call PT_TextWidth
+  StrCpy $PT_LayWB $R0
+  IntOp $PT_LayWB $PT_LayWB + $PT_LayPad
+  StrCpy $9 "$PT_FontLinkSmall"
+  StrCpy $8 "$(PT_LocCancel)"
+  Call PT_TextWidth
+  StrCpy $PT_LayWC $R0
+  IntOp $PT_LayWC $PT_LayWC + $PT_LayPad
+
+  ; ② 总宽居中 → 三段 x（编辑框 / 浏览 / 取消，间隙 12）
+  IntOp $R6 $PT_LayWE + $PT_LayGap
+  IntOp $R6 $R6 + $PT_LayWB
+  IntOp $R6 $R6 + $PT_LayGap
+  IntOp $R6 $R6 + $PT_LayWC
+  ${PT_CenterX} $R6 $R7
+  StrCpy $PT_LayX0 $R7
+  IntOp $R7 $R7 + $PT_LayWE
+  IntOp $R7 $R7 + $PT_LayGap
+  StrCpy $PT_LayX1 $R7
+  IntOp $R7 $R7 + $PT_LayWB
+  IntOp $R7 $R7 + $PT_LayGap
+  StrCpy $PT_LayX2 $R7
+
+  ; ③ 直接落最终坐标建控件
+  ; ✓ CreateControl 无 parent 参数（签名 = class style exstyle x y w h text，控件自动挂当前 nsDialogs 页）；
+  ;   ✗ 不得把 $PT_Dialog 塞进参数列——会把 x 顶成句柄值、整体错位到屏幕外（实测编辑框 x=26214 消失）
+  nsDialogs::CreateControl EDIT 0x54000004, 0x200, $PT_LayX0, $PT_LayY, $PT_LayWE, $PT_LayH, ""
+  Pop $PT_hLocEdit
+  ${NSD_SetText} $PT_hLocEdit "$INSTDIR"
+  SendMessage $PT_hLocEdit ${WM_SETFONT} $PT_FontSmall 1
+  ; 底色必须不透明：编辑框自绘背景，透明底会透出页面底色导致文字残影
+  SetCtlColors $PT_hLocEdit ${PT_ColorText} 0xFFFFFF
+
+  StrCpy $7 0
+  StrCpy $9 "$(PT_Browse)"
+  StrCpy $R7 $PT_LayX1
+  StrCpy $R4 $PT_LayWB
+  StrCpy $R2 $PT_LayY
+  StrCpy $R3 $PT_LayH
+  !insertmacro _PT_Link PT_OnBrowseDir $PT_FontLinkSmall
+  StrCpy $PT_hBrowse $R8
+  StrCpy $7 0
+  StrCpy $9 "$(PT_LocCancel)"
+  StrCpy $R7 $PT_LayX2
+  StrCpy $R4 $PT_LayWC
+  StrCpy $R2 $PT_LayY
+  StrCpy $R3 $PT_LayH
+  !insertmacro _PT_Link PT_OnLocCancel $PT_FontLinkSmall
+  StrCpy $PT_hLocCancel $R8
+
+  StrCpy $PT_LayHadFocus 0
+  System::Call 'user32::SetFocus(p $PT_hLocEdit)'
+  ; EM_SETSEL(0,-1)：全选现值，直接打字即整体替换
+  SendMessage $PT_hLocEdit 0xB1 0 -1
+FunctionEnd
+
+; 收起编辑行、恢复展示行。✗ 不写 $INSTDIR——提交与放弃都走这里，写值由调用方负责
+Function PT_LocEditEnd
+  ${If} $PT_hLocEdit == ""
+    Return
+  ${EndIf}
+  System::Call 'user32::DestroyWindow(p $PT_hLocEdit) i .R0'
+  StrCpy $PT_hLocEdit ""
+  System::Call 'user32::DestroyWindow(p $PT_hBrowse) i .R0'
+  StrCpy $PT_hBrowse ""
+  System::Call 'user32::DestroyWindow(p $PT_hLocCancel) i .R0'
+  StrCpy $PT_hLocCancel ""
+  ShowWindow $PT_hLoc 1
+  ShowWindow $PT_hChange 1
+  ; 展示行文字随 $INSTDIR 重建：✗ 不得只靠创建时的初值（改路径后标签会停在旧值）
+  ; ✓ 展示行文字恒取 $INSTDIR，✗ 不得取编辑框串：提交后 $INSTDIR 才是权威值，编辑框可能含未提交的临时文本
   ${NSD_SetText} $PT_hLoc "$(PT_InstallTo) $INSTDIR"
+  Call PT_CenterLocationRow
+FunctionEnd
+
+; 读编辑框文本到 $9：✗ 不得用 SendMessage WM_GETTEXT 直写变量
+;   依据：实测 NSIS 只把指针串写进变量，且它按 512 字符越界覆写变量的窄缓冲，
+;   紧随其后的 nsDialogs::SelectFolderDialog 必崩（最小样本复现，退出码 0xC000041D）
+Function PT_ReadEditOut
+  System::Call '*(i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0, i 0,) p .R7'
+  System::Call 'user32::SendMessageW(p $PT_hLocEdit, i 0x000D, i 512, p R7) i .R8'
+  System::Call 'kernel32::lstrcpynW(t .r9, p R7, i 512) i .R8'
+  StrCpy $9 "$9"
+  System::Free $R7
+FunctionEnd
+
+; 提交编辑框：$0 = 1 已写入 $INSTDIR（或本就无编辑态）/ 0 路径无效（编辑行保持打开）
+; ✓ 校验只认「盘符绝对路径」：第 2 字符必须是冒号且总长 ≥3，相对路径与 UNC 一律拒绝
+;   依据：内核 File 以 $INSTDIR 为根，相对路径会落到安装器自身目录（实测同文本在 --real 腿写出错位）
+Function PT_LocCommit
+  ${If} $PT_hLocEdit == ""
+    StrCpy $0 1
+    Return
+  ${EndIf}
+  Call PT_ReadEditOut
+  StrCpy $1 $9
+  StrLen $2 $1
+  StrCpy $3 $1 1 1
+  ; ✓ 校验只认盘符绝对路径：总长 ≥3 且第 2 字符为冒号；相对路径与 UNC 一律拒绝
+  ${If} $2 < 3
+  ${OrIf} $3 != ":"
+    StrCpy $0 0
+    StrCpy $9 "$(PT_LocBad)"
+    Call PT_SetNote
+    Return
+  ${EndIf}
+  StrCpy $INSTDIR $1
+  Call PT_LocEditEnd
+  StrCpy $9 ""
+  Call PT_SetNote
+  StrCpy $0 1
+FunctionEnd
+
+; ── 「浏览…」：纯脚本 IFileOpenDialog 现代框 ──────────────────────────────
+; 现代框（Vista+ 通用项对话框）天生带可见可输入的「文件夹:」路径框，直接满足「弹窗内看路径 +
+;   手输路径」，✗ 不得再退回 nsDialogs 旧式树 + 助手实例跨进程显形那套（已退役）。
+; ✓ 全程用 System 插件手工搭 COM vtable 调用，✗ 不引第三方二进制插件；任一步 COM 失败即回退
+;   旧 nsDialogs 腿，✗ 不得让「浏览…」点了没反应。依据：最小样本实测全链 S_OK 并正确取回路径。
+; ✓ 接口指针跨 System::Call 必须放命名 Var（System 破坏 $0-$9），捕获先落寄存器再 StrCpy 转存。
+; IFileOpenDialog 的 CLSID/IID 与 IShellItem 的 IID
+!define PT_CLSID_FOD "{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}"
+!define PT_IID_FOD   "{d57c7288-d4ad-4768-be02-9d969532d960}"
+!define PT_IID_SI    "{43826d1e-e718-42ee-bc55-a1e261c37bfe}"
+; IFileOpenDialog : IFileDialog : IModalWindow : IUnknown 的 vtable 槽（0 基）
+!define PT_IFD_Release    2
+!define PT_IFD_Show       3
+!define PT_IFD_SetOptions 9
+!define PT_IFD_SetFolder  12
+!define PT_IFD_SetTitle   17
+!define PT_IFD_GetResult  20
+; IShellItem : IUnknown：GetDisplayName 在槽 5
+!define PT_SI_Release        2
+!define PT_SI_GetDisplayName 5
+; FOS_PICKFOLDERS(0x20)|FOS_FORCEFILESYSTEM(0x40)；SIGDN_FILESYSPATH
+!define PT_FOS_FOLDER 0x60
+!define PT_SIGDN_PATH 0x80058000
+
+Function PT_OnBrowseDir
+  ${If} $PT_hLocEdit == ""
+    Return
+  ${EndIf}
+  ; ✓ 弹窗期间挂起 PT_ChromeTick：现代框的模态循环仍派发页面 WM_TIMER，不挂起则拖动弹窗会
+  ;   连带拖动安装窗（实测），且编辑框失焦会被误判成「提交」。收尾统一在 pt_browse_close 复位。
+  StrCpy $PT_BrowseBusy 1
+  Call PT_ReadEditOut
+  StrCpy $PT_BrowsePath $9
+  StrCpy $PT_CoOwned 0
+
+  System::Call 'ole32::CoInitialize(p 0) i .r0'
+  ${If} $0 < 0
+    Goto pt_browse_fallback
+  ${EndIf}
+  StrCpy $PT_CoOwned 1
+
+  System::Call 'ole32::CoCreateInstance(g "${PT_CLSID_FOD}", p 0, i 1, g "${PT_IID_FOD}", *p .r1) i .r0'
+  ${If} $0 <> 0
+    Goto pt_browse_fallback
+  ${EndIf}
+  StrCpy $PT_IFD $1
+
+  ; SetOptions(FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM)：只要文件夹且限文件系统路径
+  StrCpy $0 "$PT_IFD"
+  System::Call '$0->${PT_IFD_SetOptions}(i ${PT_FOS_FOLDER}) i .r0'
+  ; SetTitle：复用「安装位置」语言包文案（单一口径）
+  StrCpy $0 "$PT_IFD"
+  System::Call '$0->${PT_IFD_SetTitle}(w "$(PT_InstallTo)") i .r0'
+  ; SetFolder(当前路径)：路径非法/空则跳过，对话框落系统默认位置
+  ${If} $PT_BrowsePath != ""
+    System::Call 'shell32::SHCreateItemFromParsingName(w "$PT_BrowsePath", p 0, g "${PT_IID_SI}", *p .r1) i .r0'
+    ${If} $0 = 0
+      StrCpy $PT_SI $1
+      StrCpy $0 "$PT_IFD"
+      System::Call '$0->${PT_IFD_SetFolder}(p r1) i .r0'
+      StrCpy $0 "$PT_SI"
+      System::Call '$0->${PT_SI_Release}()'
+      StrCpy $PT_SI ""
+    ${EndIf}
+  ${EndIf}
+
+  ; Show(主窗) 模态弹出；取消/失败返回非 S_OK，走收尾不回填
+  StrCpy $0 "$PT_IFD"
+  System::Call '$0->${PT_IFD_Show}(p $HWNDPARENT) i .r0'
+  ${If} $0 <> 0
+    Goto pt_browse_close
+  ${EndIf}
+
+  ; GetResult → IShellItem → GetDisplayName(SIGDN_FILESYSPATH) → PWSTR → NSIS 串
+  StrCpy $0 "$PT_IFD"
+  System::Call '$0->${PT_IFD_GetResult}(*p .r1) i .r0'
+  ${If} $0 <> 0
+    Goto pt_browse_close
+  ${EndIf}
+  StrCpy $PT_SI $1
+  StrCpy $0 "$PT_SI"
+  System::Call '$0->${PT_SI_GetDisplayName}(i ${PT_SIGDN_PATH}, *p .r1) i .r0'
+  ${If} $0 <> 0
+    StrCpy $0 "$PT_SI"
+    System::Call '$0->${PT_SI_Release}()'
+    StrCpy $PT_SI ""
+    Goto pt_browse_close
+  ${EndIf}
+  ; $1 = COM 分配的 PWSTR，取串后必须 CoTaskMemFree
+  System::Call '*$1(&w${NSIS_MAX_STRLEN} .r2)'
+  System::Call 'ole32::CoTaskMemFree(p r1)'
+  StrCpy $0 "$PT_SI"
+  System::Call '$0->${PT_SI_Release}()'
+  StrCpy $PT_SI ""
+  SendMessage $PT_hLocEdit ${WM_SETTEXT} 0 STR:$2
+  Goto pt_browse_close
+
+pt_browse_fallback:
+  ; COM 不可用时的降级：旧式 nsDialogs 目录树（无现代路径框，但可选目录）
+  nsDialogs::SelectFolderDialog "$(PT_InstallTo)" "$PT_BrowsePath"
+  Pop $1
+  ${If} $1 == "error"
+    Goto pt_browse_close
+  ${EndIf}
+  ; ✓ 回填前验目录存在：旧框文本非法时 shell 也可能带残留串关闭，✗ 不得直接回填垃圾
+  System::Call 'kernel32::GetFileAttributesW(t r1) i .r2'
+  ${If} $2 <> -1
+    SendMessage $PT_hLocEdit ${WM_SETTEXT} 0 STR:$1
+  ${EndIf}
+
+pt_browse_close:
+  ${If} $PT_IFD != ""
+    StrCpy $0 "$PT_IFD"
+    System::Call '$0->${PT_IFD_Release}()'
+    StrCpy $PT_IFD ""
+  ${EndIf}
+  ${If} $PT_CoOwned = 1
+    System::Call 'ole32::CoUninitialize()'
+    StrCpy $PT_CoOwned 0
+  ${EndIf}
+  ; 弹窗关闭后把焦点交还编辑框，失焦自动确认的 hadFocus 闩锁据此重新起算
+  ${If} $PT_hLocEdit != ""
+    System::Call 'user32::SetFocus(p $PT_hLocEdit)'
+  ${EndIf}
+  StrCpy $PT_BrowseBusy 0
+FunctionEnd
+
+
+; 「浏览…」入口 PT_OnBrowseDir 见上；COM 现代框失败时其内部已回退旧 nsDialogs 腿。
+
+
+
+Function PT_OnLocCancel
+  Call PT_LocEditEnd
+  StrCpy $9 ""
+  Call PT_SetNote
 FunctionEnd
 
 Function PT_OnLicense
@@ -1533,6 +2093,14 @@ FunctionEnd
 Function PT_OnInstall
   StrCpy $9 ""
   Call PT_SetNote
+
+  ; 编辑行开着就必须先提交：✗ 不得带着未提交的编辑进安装段（输入被静默丢弃即界面与行为脱钩）
+  Call PT_LocCommit
+  ${If} $0 = 0
+    StrCpy $9 "$(PT_LocBad)"
+    Call PT_SetNote
+    Return
+  ${EndIf}
 
   ${If} $PT_AgreeState <> 1
     StrCpy $9 "$(PT_NeedAgree)"

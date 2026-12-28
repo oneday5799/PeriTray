@@ -79,8 +79,13 @@
   渲染产物按「身份隔离（PeriTrayProto）+ 段模拟」变换成整套变体样本，`--audit` 串起安装器 / 卸载器
   各场景调 `nsis_audit.py`，跑完清现场。前置 `npm run tauri build -- --bundles nsis`。
   ✓ 只产隔离样本，✗ 开发机上绝不跑真实 PeriTray 安装器（详见 AGENTS.md NSIS 节）。
+- `local/nsis-browse-probe.py` —— 「浏览…」弹框腿的进程外回归探针：点链接 → 必须弹现代
+  IFileOpenDialog（DirectUI 面包屑标志类名）→ ESC 取消不改动编辑框且存活 → 再开框 Enter 确定 →
+  回填当前路径且进程存活。✗ 不得并进 `nsis_audit.py`：模态框会挂停页面线程的全部定时器，
+  审计的探针握手随之停摆（实测同进程等待自死锁）。
 - `local/nsis_audit.py` —— 单页界面的本机验收器（版式矩形逐状态相等 / 状态机 / 全程无对话框 /
-  叉号置灰 / 诱饵静默结束 / 强杀失败停欢迎页 / 主按钮文案断言 `--expect-btn-text` / 退出码）。**只按类名 + 尺寸 + 纵坐标定位控件**（文案只作断言期望），
+  叉号置灰 / 诱饵静默结束 / 强杀失败停欢迎页 / 主按钮文案断言 `--expect-btn-text` / 悬停、标题条拖动与
+  位置行居中像素断言与「更改」行内编辑链路断言（编辑框预填现值 / 非法路径拒绝 / 取消还原 / 确定回写）`--ui-interact`（坐标经干跑样本内探针注入，同样不动真实鼠标）/ 退出码）。**只按类名 + 尺寸 + 纵坐标定位控件**（文案只作断言期望），
   窗口按 `#32770` + PID 认领，点击一律 `PostMessage`（不动真实鼠标）；版式常量从
   `src-tauri/nsis/installer-ui.nsh` 读、按主窗口物理宽反推换算基准（混合 DPI 下 `GetDpiForWindow`
   会与内核模板单位错位）。由 `nsis-dryrun.mjs` 驱动，也可单跑一支样本。

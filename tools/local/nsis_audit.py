@@ -401,7 +401,8 @@ class Layout:
 #   调色板改了而审计阈值没改 = 拿旧口径验新界面（黑条事故当时的判据同样会放行走完版式面）
 _HEXES = re.findall(r'!define\s+(PT_Color\w+)\s+"0x([0-9A-Fa-f]{6})"', UI_NSH.read_text(encoding="utf-8"))
 COLORS = {k: (int(v[0:2], 16), int(v[2:4], 16), int(v[4:6], 16)) for k, v in _HEXES}
-for _k in ("PT_ColorTitle", "PT_ColorMuted", "PT_ColorError", "PT_ColorFill", "PT_ColorTrack", "PT_ColorTrackFailed"):
+for _k in ("PT_ColorTitle", "PT_ColorMuted", "PT_ColorError", "PT_ColorFill", "PT_ColorTrack", "PT_ColorTrackFailed",
+           "PT_ColorFaint", "PT_ColorLink", "PT_ColorBtnHover"):
     if _k not in COLORS:
         sys.exit(f"installer-ui.nsh 里缺少颜色常量定义：{_k}")
 _TITLE, _MUTED, _ERR, _FILL, _TRACK, _FAILTRACK = (COLORS[k] for k in
@@ -710,6 +711,382 @@ def check_pill(where, s, shot, mode):
             ok(f"pill[{where}]: 胶囊{tag}段偏红底色占比 {rt:.0%}")
 
 
+def check_location_row(where, s, shot):
+    """安装位置行按可见墨迹整体居中：灰字路径墨迹与蓝色「更改」墨迹合成一组的中心须落在窗口水平中心附近。
+
+    控件外框居中不等于可见文字居中：路径框写死宽并右对齐时，框内右侧贴满而左侧留白，
+    灰字中心与链接中心都会偏离窗口中心。只对读屏截图判定。
+    """
+    if shot is None or not shot_screen:
+        print(f"skip   location[{where}]: 未读屏")
+        return
+    row = sorted([c for c in vis(s) if c.cls == "Static" and c.t == LAYOUT.PT_Y_ROW6], key=lambda c: c.l)
+    if len(row) != 2:
+        fail(f"location[{where}]: 第 6 行应有 2 个 Static（路径框 + 更改链接），实际 {len(row)}")
+        return
+    fg_g, fg_b = COLORS["PT_ColorFaint"], COLORS["PT_ColorLink"]
+    y0, y1 = max(0, row[0].t + 2), min(shot.h, row[0].b - 2)
+
+    def is_gray(p):
+        return (all(abs(p[i] - fg_g[i]) <= 36 for i in range(3)) and max(p) - min(p) <= 12)
+
+    def is_link(p):
+        return all(abs(p[i] - fg_b[i]) <= 48 for i in range(3))
+
+    gray_x, blue_x = [], []
+    for y in range(y0, y1):
+        for x in range(max(0, row[0].l), min(shot.w, row[0].r)):
+            if is_gray(shot.px(x, y)):
+                gray_x.append(x)
+        for x in range(max(0, row[1].l), min(shot.w, row[1].r)):
+            if is_link(shot.px(x, y)):
+                blue_x.append(x)
+    if not gray_x or not blue_x:
+        fail(f"location[{where}]: 第 6 行没拍到路径灰字或链接蓝字墨迹（gray={len(gray_x)}, blue={len(blue_x)}）")
+        return
+    ink_l, ink_r = min(gray_x), max(blue_x)
+    g_right, b_left = max(gray_x), min(blue_x)
+    center = (ink_l + ink_r) / 2.0
+    win_c = shot.w / 2.0
+    tol = max(8, LAYOUT.px(8))
+    gap = b_left - g_right
+    if abs(center - win_c) > tol:
+        fail(f"location[{where}]: 「路径+更改」墨迹组中心 {center:.1f} 偏离窗口中心 {win_c:.1f} 达 {center - win_c:+.1f}px（容差 {tol}）")
+    else:
+        ok(f"location[{where}]: 「路径+更改」墨迹组居中（中心 {center:.1f} vs {win_c:.1f}）")
+    if gap < 0 or gap > LAYOUT.px(20):
+        fail(f"location[{where}]: 路径与更改间距异常 gap={gap}px（期望 0..{LAYOUT.px(20)}）")
+    else:
+        ok(f"location[{where}]: 路径与更改紧相邻（间距 {gap}px）")
+
+
+def probe_roundtrip(pid, code, p1=0, p2=0, p3=0, timeout=6.0):
+    """经 %TEMP%\\pt-uiprobe-<pid>.cmd/.done 与隔离样本内探针做一次同步问答。"""
+    base = Path(os.environ["TEMP"])
+    cmd_p = base / f"pt-uiprobe-{pid}.cmd"
+    done_p = base / f"pt-uiprobe-{pid}.done"
+    tmp_p = base / f"pt-uiprobe-{pid}.tmp"
+    done_p.unlink(missing_ok=True)
+    tmp_p.write_text(f"{code}\n{p1}\n{p2}\n{p3}\n", encoding="ascii")
+    os.replace(tmp_p, cmd_p)
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if done_p.exists():
+            try:
+                parts = done_p.read_text(encoding="ascii").split()
+            except OSError:
+                parts = []
+            if parts:
+                done_p.unlink(missing_ok=True)
+                return [int(x) for x in parts]
+        time.sleep(0.03)
+    raise RuntimeError(f"UI 探针超时（cmd={code}, pid={pid}）")
+
+
+def grab_fresh_shot(root, pid):
+    r = window_rect(root)
+    data = shot_from_screen(r) if point_ours((r.left + r.right) // 2, (r.top + r.bottom) // 2, pid) else None
+    via_screen = data is not None
+    if data is None:
+        data = shot_print_window(root, r)
+    if data is None:
+        return None, False
+    return Shot(r.right - r.left, r.bottom - r.top, data), via_screen
+
+
+def _btn_white_ratio(shot, btn):
+    x0, x1 = btn.l + int(btn.w * 0.30), btn.r - int(btn.w * 0.30)
+    cy = (btn.t + btn.b) // 2
+    half = max(4, int(btn.ht * 0.24))
+    y0, y1 = max(0, cy - half), min(shot.h, cy + half)
+    tot = hit = 0
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            p = shot.px(x, y)
+            tot += 1
+            if p[0] >= 225 and p[1] >= 225 and p[2] >= 225:
+                hit += 1
+    return (hit / tot) if tot else 0.0
+
+
+def _pt_screen_center(root, c):
+    rr = window_rect(root)
+    return rr.left + (c.l + c.r) // 2, rr.top + (c.t + c.b) // 2
+
+
+def _find_min_close(s):
+    ck = close_key(s)
+    if ck is None:
+        return None, None
+    mins = [c for c in vis(s) if c.cls == "Static" and abs(c.t - ck.t) <= 2
+            and abs(c.w - ck.w) <= 2 and abs(c.ht - ck.ht) <= 2
+            and 0 <= ck.l - c.r <= LAYOUT.px(24)]
+    return (mins[0] if len(mins) == 1 else None), ck
+
+
+def check_main_btn_hover_text(root, pid):
+    """主按钮 hover 与离开 hover 两态都必须同时保住底色胶囊与白字（合成坐标驱动生产 tick）。"""
+    s0 = snap(root)
+    btn = next((c for c in vis(s0) if c.cls == "Static" and is_pill(c, LAYOUT)), None)
+    if btn is None:
+        fail("hover-btn: 找不到主按钮")
+        return
+    hover_c = COLORS["PT_ColorBtnHover"]
+    fill_c = COLORS["PT_ColorFill"]
+
+    def is_hb(p):
+        return all(abs(p[i] - hover_c[i]) <= 6 for i in range(3))
+
+    def is_fb(p):
+        return all(abs(p[i] - fill_c[i]) <= 6 for i in range(3))
+
+    sx, sy = _pt_screen_center(root, btn)
+    try:
+        probe_roundtrip(pid, 0)
+        for tag, px_pos, pred in (("悬停态", (sx, sy), is_hb), ("离开悬停后", (-20000, -20000), is_fb)):
+            probe_roundtrip(pid, 1, px_pos[0], px_pos[1], 0)
+            time.sleep(0.2)
+            shot, scr = grab_fresh_shot(root, pid)
+            if shot is None or not scr:
+                print(f"skip   hover-btn[{tag}]: 未读屏")
+                continue
+            edge_px = list(pill_band(shot, btn, btn.l + 6, btn.l + 14))
+            bg_r = sum(1 for p in edge_px if pred(p)) / len(edge_px) if edge_px else 0.0
+            wr = _btn_white_ratio(shot, btn)
+            if bg_r < 0.7:
+                fail(f"hover-btn[{tag}]: 按钮底色未切到对应状态（边缘匹配占比 {bg_r:.0%}）")
+            else:
+                ok(f"hover-btn[{tag}]: 按钮底色切换到位（边缘匹配 {bg_r:.0%}）")
+            if wr < 0.015:
+                fail(f"hover-btn[{tag}]: 主按钮白字像素消失（中部近白像素占比 {wr:.2%}）")
+            else:
+                ok(f"hover-btn[{tag}]: 主按钮白字在位（中部近白占比 {wr:.1%}）")
+    finally:
+        probe_roundtrip(pid, 2)
+
+
+def check_caption_hover(root, pid):
+    """最小化与关闭键悬停时底色高亮且离开即恢复；最小化用浅灰底、关闭键用错误红底白字。"""
+    mn, ck = _find_min_close(snap(root))
+    if mn is None or ck is None:
+        fail(f"cap-hover: 未定位到最小化/关闭键（min={mn is not None}, close={ck is not None}）")
+        return
+    cap_hc = COLORS.get("PT_ColorCapHover", (0xE5, 0xE5, 0xE5))
+    close_c = COLORS["PT_ColorError"]
+    try:
+        probe_roundtrip(pid, 0)
+        for tag, ctl, hc in (("最小化", mn, cap_hc), ("关闭", ck, close_c)):
+            def near_hc(p):
+                return all(abs(p[i] - hc[i]) <= 5 for i in range(3))
+
+            sx, sy = _pt_screen_center(root, ctl)
+            probe_roundtrip(pid, 1, sx, sy, 0)
+            time.sleep(0.18)
+            shot, scr = grab_fresh_shot(root, pid)
+            if shot is None or not scr:
+                print(f"skip   cap-hover[{tag}]: 未读屏")
+                continue
+            bg_ref = shot.px(LAYOUT.px(200), LAYOUT.px(20))
+            inner = [shot.px(x, y) for y in range(max(0, ctl.t + 4), min(shot.h, ctl.b - 4))
+                     for x in range(max(0, ctl.l + 4), min(shot.w, ctl.r - 4))]
+            hr = sum(1 for p in inner if near_hc(p)) / len(inner) if inner else 0.0
+            if hr < 0.35:
+                fail(f"cap-hover[{tag}]: 悬停底色未出现（悬停色像素占比 {hr:.1%}）")
+            else:
+                ok(f"cap-hover[{tag}]: 悬停底色出现（占比 {hr:.0%}）")
+            if ctl is ck:
+                # ClearType 子像素使白字峰值带 R 偏低色偏（实测 (236,255,255)），红底 G/B 仅 43/28 ⇒ 卡 G、B ≥248
+                w_cnt = sum(1 for p in inner if p[1] >= 248 and p[2] >= 248)
+                if w_cnt < 4:
+                    fail(f"cap-hover[{tag}]: 悬停态叉号白字不可见（白像素 {w_cnt}）")
+                else:
+                    ok(f"cap-hover[{tag}]: 悬停态叉号白字在位（白像素 {w_cnt}）")
+
+            probe_roundtrip(pid, 1, -20000, -20000, 0)
+            time.sleep(0.18)
+            shot2, scr2 = grab_fresh_shot(root, pid)
+            if shot2 is None or not scr2:
+                print(f"skip   cap-leave[{tag}]: 未读屏")
+                continue
+            inner2 = [shot2.px(x, y) for y in range(max(0, ctl.t + 4), min(shot2.h, ctl.b - 4))
+                      for x in range(max(0, ctl.l + 4), min(shot2.w, ctl.r - 4))]
+            hr2 = sum(1 for p in inner2 if near_hc(p)) / len(inner2) if inner2 else 1.0
+            corners = [shot2.px(ctl.l + 5, ctl.t + 5), shot2.px(ctl.r - 6, ctl.t + 5),
+                       shot2.px(ctl.l + 5, ctl.b - 6), shot2.px(ctl.r - 6, ctl.b - 6)]
+            bg_ok = all(all(abs(p[i] - bg_ref[i]) <= 5 for i in range(3)) for p in corners)
+            if hr2 >= 0.05 or not bg_ok:
+                fail(f"cap-leave[{tag}]: 离开悬停后底色未恢复（残留悬停色 {hr2:.1%}, 背景吻合={bg_ok}）")
+            else:
+                ok(f"cap-leave[{tag}]: 离开悬停后底色恢复")
+    finally:
+        probe_roundtrip(pid, 2)
+
+
+def check_loc_edit(root, pid):
+    """「更改」= 行内编辑：编辑框必须预填当前安装位置、可手输、确定回写、取消还原、非法路径拒绝并留提示。
+
+    ✓ 全程不弹文件对话框：nsDialogs 的弹窗编辑框恒隐藏（实测 vis=0），既看不到现值也无法手输，
+      判据只认行内编辑这条腿。
+    """
+    WM_SETTEXT, WM_GETTEXT = 0x000C, 0x000D
+    get_txt = _proto(user32.SendMessageW, wt.LPARAM, wt.HWND, wt.UINT, wt.WPARAM, wt.LPWSTR)
+    set_txt = _proto(user32.SendMessageW, wt.LPARAM, wt.HWND, wt.UINT, wt.WPARAM, ctypes.c_wchar_p)
+
+    def read_edit(h):
+        buf = ctypes.create_unicode_buffer(512)
+        get_txt(wt.HWND(h), WM_GETTEXT, 512, buf)
+        return buf.value
+
+    def write_edit(h, v):
+        _proto(user32.SendMessageW, wt.LPARAM, wt.HWND, wt.UINT, wt.WPARAM, ctypes.c_wchar_p)
+        user32.SendMessageW(wt.HWND(h), WM_SETTEXT, 0, v)
+
+    def note_texts():
+        """提示行（$PT_hNote）的可见文字：按「无效」内容定位，✗ 不得按设计 y 过滤
+        （提示行与协议行同 y，且换页重建后外框 y 会漂）。"""
+        return [c.text for c in vis(snap(root)) if c.cls == "Static" and "无效" in c.text]
+
+    def dump_note_row():
+        for c in snap(root):
+            if c.cls == "Static" and abs(c.t - LAYOUT.px(LAYOUT.PT_Y_ROW5)) <= 4:
+                print(f"  note-row: t={c.t} y5px={LAYOUT.px(LAYOUT.PT_Y_ROW5)} vis={c.vis} text={c.text!r}")
+    s0 = snap(root)
+    ch = next((c for c in vis(s0) if c.cls == "Static" and c.text == "更改"), None)
+    if ch is None:
+        fail("locedit: 找不到「更改」链接")
+        return
+    orig = next((c for c in vis(s0) if c.cls == "Static" and c.text.startswith("安装位置：")), None)
+    if orig is None:
+        fail("locedit: 找不到安装位置标签")
+        return
+    orig_text = orig.text
+    click(ch.h)
+    time.sleep(0.3)
+
+    def edit_of():
+        e = next((c for c in vis(snap(root)) if c.cls == "Edit"), None)
+        return e
+
+    def statics_at_row6():
+        return [c for c in vis(snap(root)) if c.cls == "Static" and abs(c.t - orig.t) <= 2]
+
+    e = edit_of()
+    if e is None:
+        fail("locedit: 点「更改」后没有出现编辑框")
+        return
+    cur = read_edit(e.h)
+    INSTDIR_DEFAULT = cur
+    # 编辑框预填现值（大小写无关，兼容注册表旧值大小写差异）
+    if not cur or cur.lower() != orig_text.replace("安装位置：", "").strip().lower():
+        fail(f"locedit: 编辑框未预填当前安装位置（编辑=[{cur}] 展示行=[{orig_text}]）")
+    else:
+        ok(f"locedit: 编辑框预填现值 [{cur}]")
+    links = {c.text for c in statics_at_row6()}
+    if not {"浏览", "取消"} <= links:
+        fail(f"locedit: 编辑行缺少 浏览/取消 链接，实际 {sorted(links)}")
+    if "确定" in links:
+        fail("locedit: 「确定」链接应已移除（改为失焦自动确认）")
+    if note_texts():
+        fail(f"locedit: 进入编辑态前提示行应为空，实际 {note_texts()}")
+
+    # 两枚链接（浏览/取消）的横向间隙必须等于设计 12 逻辑像素（±4 容差）
+    row = sorted((c for c in statics_at_row6() if c.text in ("浏览", "取消")), key=lambda c: c.l)
+    if len(row) >= 2:
+        gap1 = row[1].l - row[0].r
+        want = LAYOUT.px(12)
+        if abs(gap1 - want) <= 4:
+            ok(f"locedit: 链接间隙 {gap1}px ≈ 设计 {want}px")
+        else:
+            fail(f"locedit: 链接间隙异常（{gap1}px，期望 {want}±4）")
+
+    # ✗ 不得在审计里真点「浏览」：模态框会挂停页面定时器，探针 .done 握手随之停摆自死锁。
+    #   弹框与「关闭后存活」两条回归由独立脚本 tools/local/nsis-browse-probe.py 从进程外驱动。
+
+    # 非法路径 → 失焦自动确认必须拒绝：编辑行保持打开、提示行写红字
+    write_edit(e.h, "relative/path")
+    probe_roundtrip(pid, 6)  # 探针置失焦标志，驱动 PT_ChromeTick 走提交
+    time.sleep(0.3)
+    if edit_of() is None:
+        fail("locedit: 非法路径竟被接受（编辑行已收起）")
+    elif not any("路径无效" in t for t in note_texts()):
+        fail(f"locedit: 非法路径被拒但提示行没有红字，实际 {note_texts()}")
+        dump_note_row()
+    else:
+        ok("locedit: 非法路径失焦被拒并给出提示")
+        # 取消还原
+        canc = next((c for c in statics_at_row6() if c.text == "取消"), None)
+        click(canc.h)
+        time.sleep(0.3)
+        if edit_of() is not None:
+            fail("locedit: 取消后编辑行未收起")
+        else:
+            ok("locedit: 取消还原编辑行")
+        # 合法路径 → 失焦自动确认回写展示行
+        click(next((c for c in vis(snap(root)) if c.cls == "Static" and c.text == "更改"), None).h)
+        time.sleep(0.3)
+        e = edit_of()
+        write_edit(e.h, r"D:\TestLoc")
+        probe_roundtrip(pid, 6)
+        time.sleep(0.3)
+        s2 = snap(root)
+        row = next((c for c in vis(s2) if c.cls == "Static" and c.text.startswith("安装位置：")), None)
+        if edit_of() is None and row is not None and row.text.lower().endswith(r"d:\testloc"):
+            ok("locedit: 合法路径失焦后回写展示行")
+        else:
+            fail(f"locedit: 合法路径未被回写（展示行=[{row.text if row else None}]）")
+        # 恢复原路径，避免影响后续场景；✗ 不得用截自 SS_PATHELLIPSIS 标签的显示文本来恢复
+        #   （截断串写回会把居中重排后的行宽改变，版式「各状态一致」判据随之假红）
+        click(next((c for c in vis(snap(root)) if c.cls == "Static" and c.text == "更改"), None).h)
+        time.sleep(0.3)
+        e = edit_of()
+        write_edit(e.h, INSTDIR_DEFAULT)
+        probe_roundtrip(pid, 6)
+        time.sleep(0.3)
+
+
+def check_caption_drag(root, pid):
+    """按住顶部标题区可拖动窗口，松键即停，按住最小化/关闭键位置拖动不动窗。"""
+    r0 = window_rect(root)
+    orig_l, orig_t = r0.left, r0.top
+    cap_h = LAYOUT.px(LAYOUT.c.get("PT_CAPTION_H", 52))
+    x0, y0 = r0.left + (r0.right - r0.left) // 4, r0.top + cap_h // 2
+    mn, ck = _find_min_close(snap(root))
+    try:
+        probe_roundtrip(pid, 0)
+        probe_roundtrip(pid, 1, x0, y0, 0x8000)
+        for i in (1, 2, 3):
+            probe_roundtrip(pid, 1, x0 + 40 * i, y0 + 25 * i, 0x8000)
+        r1 = window_rect(root)
+        err_l, err_t = (r1.left - orig_l) - 120, (r1.top - orig_t) - 75
+        if abs(err_l) <= 10 and abs(err_t) <= 10 and (abs(r1.left - orig_l) > 40):
+            ok(f"drag: 按住标题区拖动到位（位移 {r1.left - orig_l:+d},{r1.top - orig_t:+d}）")
+        else:
+            fail(f"drag: 按住标题区拖动位移异常（期望 +120,+75，实际 {r1.left - orig_l:+d},{r1.top - orig_t:+d}）")
+
+        cur_x, cur_y = x0 + 120, y0 + 75
+        probe_roundtrip(pid, 1, cur_x, cur_y, 0)
+        probe_roundtrip(pid, 1, cur_x + 80, cur_y + 50, 0)
+        r2 = window_rect(root)
+        if abs(r2.left - r1.left) <= 5 and abs(r2.top - r1.top) <= 5:
+            ok("drag: 松开左键后窗口停住不再跟随")
+        else:
+            fail(f"drag: 松开左键后窗口仍在移动（{r1.left},{r1.top} → {r2.left},{r2.top}）")
+
+        if mn is not None:
+            bx, by = _pt_screen_center(root, mn)
+            probe_roundtrip(pid, 1, bx, by, 0x8000)
+            probe_roundtrip(pid, 1, bx + 60, by + 40, 0x8000)
+            r3 = window_rect(root)
+            probe_roundtrip(pid, 1, bx + 60, by + 40, 0)
+            if abs(r3.left - r2.left) <= 6 and abs(r3.top - r2.top) <= 6:
+                ok("drag: 从最小化键按下拖动不移动窗口")
+            else:
+                fail(f"drag: 从最小化键按下竟拖动窗口（{r2.left},{r2.top} → {r3.left},{r3.top}）")
+    finally:
+        SetWindowPos(root, None, orig_l, orig_t, 0, 0, 0x15)
+        probe_roundtrip(pid, 2)
+
+
 def handle_box(mb, pid, out_dir, prefix, where):
     """接住冒出来的对话框。✓ fail-write 腿的内核写失败框（Abort/Retry/Ignore 三键）是预期形态：
       点 Ignore 交回 PT_CHK_FILE 显式 Abort——测的正是这条接线，✗ 不点 Retry（会循环弹框）。
@@ -754,6 +1131,7 @@ def wait_state(names, timeout_ms, root, proc, seen, out_dir, prefix):
     cand_since = 0.0
     while time.time() < deadline:
         if proc.exited():
+            print(f"exit   code={proc.exit_code()}")
             return "exited"
         mb = message_box_of(proc.pid, root)
         if mb is not None:
@@ -813,6 +1191,8 @@ def parse_args():
     ap.add_argument("--close-at", choices=["welcome", "installing", "done"], default="")
     ap.add_argument("--expect-btn-text", nargs="+", default=[],
                     help="欢迎页主按钮文字须命中候选之一（双语言样本按系统选语言的腿可给多个候选；只作断言，不作定位）")
+    ap.add_argument("--ui-interact", action="store_true",
+                    help="欢迎页经隔离样本探针驱动悬停态并核对像素（不移动真鼠标，不能与 --close-at 同用）")
     ap.add_argument("--args", default="", help="样本的额外启动参数，如 /NS")
     ap.add_argument("--gone", default="", help="卸载正常结束后该目录必须消失（轮询至多 10s）")
     ap.add_argument("--expect-kernel-box", action="store_true",
@@ -909,6 +1289,17 @@ def run(args):
         check_render(st, s, shot, retry=lambda p=os.path.join(args.out, f"{args.prefix}-{st}.png"): save_shot(root, p, pid))
         if st == "welcome":
             check_pill("welcome", s, shot, "primary")
+            if args.mode == "installer":
+                check_location_row("welcome", s, shot)
+        if args.ui_interact and st == "welcome":
+            check_main_btn_hover_text(root, pid)
+            check_caption_hover(root, pid)
+            check_caption_drag(root, pid)
+            if args.mode == "installer":
+                check_loc_edit(root, pid)
+                # 交互检查会真实改写 $INSTDIR 与展示行，welcome 快照必须重拍，
+                # ✗ 不得拿检查前的旧快照与安装页比版式
+                states[st] = snap(root)
         check_box("welcome", pid, root, args.out, args.prefix)
 
         if args.close_at == "welcome":
@@ -1147,7 +1538,8 @@ def run(args):
             else:
                 # BM_GETCHECK：第一个（左边的）是「创建桌面快捷方式」；带 /NS（不建快捷方式）启动时默认不勾
                 want = 0 if "/NS" in (args.args or "").upper().split() else 1
-                chk = SendMessage(boxes[0].h, BM_GETCHECK, 0, 0)
+                _proto(user32.SendMessageW, wt.LPARAM, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+                chk = user32.SendMessageW(wt.HWND(boxes[0].h), BM_GETCHECK, 0, 0)
                 if chk == want:
                     ok(f"done: 「创建桌面快捷方式」勾选态 = {want}")
                 else:

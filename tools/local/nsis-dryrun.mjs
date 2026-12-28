@@ -73,10 +73,26 @@ function readNoBom(p) {
 // ── 干跑变换片段 ────────────────────────────────────────────────────────────
 const dryDefines = [
   "; 干跑专用：显示名钉回真实产品名（PRODUCTNAME 已隔离），完成页两个动作换成写标记文件",
+  "; ✓ 早于 installer-hooks.nsh 定义，供 installer-ui.nsh 的失焦确认选择「探针强制」而非 GetFocus 轮询",
+  "!define PT_DRY_UI 1",
   '!define PT_DisplayName "PeriTray"',
   '!define PT_FN_CREATE_DESKTOP_SHORTCUT "PT_Dry_MarkDesktop"',
   '!define PT_FN_RUN_APP "PT_Dry_MarkRun"',
+  "; 探针 Var 必须在 installer-hooks.nsh（其内展开 PT_DEFINE_UI）之前声明，否则替换行进 $PT_DryCurX 时报 6000 吞变量",
+  "Var PT_DryProbeCmd",
+  "Var PT_DryProbeDone",
+  "Var PT_DryL0",
+  "Var PT_DryL1",
+  "Var PT_DryL2",
+  "Var PT_DryL3",
+  "Var PT_DryFh",
+  "Var PT_DryCurX",
+  "Var PT_DryCurY",
+  "Var PT_DryCurL",
+  "Var PT_DryBlur",
 ].join("\n");
+
+const hasChromeTick = readNoBom(uiFile).includes("Function ${P}PT_ChromeTick");
 
 const dryFuncs = [
   "; 干跑专用标记函数：文件出现即证明完成页回调真的调用了对应动作，又✗ 不碰真实桌面、不拉起应用",
@@ -91,6 +107,76 @@ const dryFuncs = [
   '  FileWrite $9 "1"',
   "  FileClose $9",
   "FunctionEnd",
+  "",
+  "; 隔离样本专用 UI 探针：外部审计写命令文件驱动状态，✗ 不移动真鼠标、不抢前台",
+  "!macro _PT_DRY_PROBE P",
+  "  Function ${P}PT_Dry_StartProbe",
+  "    System::Call 'kernel32::GetCurrentProcessId() i .r0'",
+  '    StrCpy $PT_DryProbeCmd "$TEMP\\pt-uiprobe-$0.cmd"',
+  '    StrCpy $PT_DryProbeDone "$TEMP\\pt-uiprobe-$0.done"',
+  "    Delete $PT_DryProbeCmd",
+  "    Delete $PT_DryProbeDone",
+  '    ${NSD_CreateTimer} ${P}PT_Dry_TestTick 50',
+  "  FunctionEnd",
+  "  Function ${P}PT_Dry_Drive",
+  ...(hasChromeTick
+    ? ["    Call ${P}PT_ChromeTick", "    Call ${P}PT_BtnHoverTimer"]
+    : ["    Call ${P}PT_BtnHoverTimer"]),
+  "  FunctionEnd",
+  "  Function ${P}PT_Dry_TestTick",
+  "    ClearErrors",
+  "    FileOpen $PT_DryFh $PT_DryProbeCmd r",
+  "    ${If} ${Errors}",
+  "      ClearErrors",
+  "      Return",
+  "    ${EndIf}",
+  "    FileRead $PT_DryFh $PT_DryL0",
+  "    FileRead $PT_DryFh $PT_DryL1",
+  "    FileRead $PT_DryFh $PT_DryL2",
+  "    FileRead $PT_DryFh $PT_DryL3",
+  "    FileClose $PT_DryFh",
+  "    Delete $PT_DryProbeCmd",
+  "    IntOp $PT_DryL0 $PT_DryL0 + 0",
+  "    IntOp $PT_DryL1 $PT_DryL1 + 0",
+  "    IntOp $PT_DryL2 $PT_DryL2 + 0",
+  "    IntOp $PT_DryL3 $PT_DryL3 + 0",
+  "    ${If} $PT_DryL0 = 0",
+  "      ${NSD_KillTimer} ${P}PT_BtnHoverTimer",
+  ...(hasChromeTick ? ['      ${NSD_KillTimer} ${P}PT_ChromeTick'] : []),
+  "    ${ElseIf} $PT_DryL0 = 1",
+  "      StrCpy $PT_DryCurX $PT_DryL1",
+  "      StrCpy $PT_DryCurY $PT_DryL2",
+  "      StrCpy $PT_DryCurL $PT_DryL3",
+  "      Call ${P}PT_Dry_Drive",
+  "    ${ElseIf} $PT_DryL0 = 2",
+  "      StrCpy $PT_DryCurX -20000",
+  "      StrCpy $PT_DryCurY -20000",
+  "      StrCpy $PT_DryCurL 0",
+  "      Call ${P}PT_Dry_Drive",
+  "      ${NSD_CreateTimer} ${P}PT_BtnHoverTimer 30",
+  ...(hasChromeTick ? ['      ${NSD_CreateTimer} ${P}PT_ChromeTick 15'] : []),
+  "    ${ElseIf} $PT_DryL0 = 5",
+  "      System::Call '*(i $PT_DryL1, i $PT_DryL2) p .r0'",
+  "      System::Call 'user32::ScreenToClient(p $PT_hBtnBmp, p r0)'",
+  "      System::Call '*$0(i .r1, i .r2)'",
+  "      StrCpy $PT_DryL1 $1",
+  "      StrCpy $PT_DryL2 $2",
+  "      System::Call 'user32::GetClientRect(p $PT_hBtnBmp, @r3)'",
+  "      System::Call '*$3(i, i, i .R4, i .R5)'",
+  "      StrCpy $PT_DryL3 $R4",
+  "      System::Free $0",
+  "      System::Free $3",
+  "    ${ElseIf} $PT_DryL0 = 6",
+  "      StrCpy $PT_DryBlur 1",
+  "      Call ${P}PT_Dry_Drive",
+  "    ${EndIf}",
+  "    FileOpen $PT_DryFh $PT_DryProbeDone w",
+  '    FileWrite $PT_DryFh "$PT_DryL0$\\r$\\n$PT_BtnHover$\\r$\\n$PT_DryL1 $PT_DryL2 $PT_DryL3 $R5$\\r$\\n"',
+  "    FileClose $PT_DryFh",
+  "  FunctionEnd",
+  "!macroend",
+  '!insertmacro _PT_DRY_PROBE ""',
+  '!insertmacro _PT_DRY_PROBE "un."',
 ].join("\n");
 
 const dryDirBlock = [
@@ -229,7 +315,7 @@ function transformBase({ simulate = true, outfile = "PeriTrayProto-dryrun" } = {
   if (!m || t.split(m[0]).length !== 2) {
     throw new Error(`变换断言失败：锚点「界面-钩子接入点」命中 ${m ? 1 : 0} 次（期望 1）`);
   }
-  t = t.replace(m[0], () => dryDefines + "\n" + m[0] + "\n" + dryFuncs);
+  t = t.replace(m[0], () => dryDefines + `\n!include "${outDir}\\hooks-dry.nsh"\n` + dryFuncs);
   return t;
 }
 
@@ -240,7 +326,7 @@ function deriveEn(zhText) {
   const j = new Jobs(zhText);
   j.sub("语言-删MUI表", /^!insertmacro MUI_LANGUAGE "SimpChinese"[^\n]*\n/m, "");
   j.sub("语言-删应用串", /^[ \t]*!include "[^"\n]*SimpChinese\.nsh"[^\n]*\n/m, "");
-  j.sub("语言-钩子改道", /^!include "[^"\n]*installer-hooks\.nsh"$/m, `!include "${outDir}\\hooks-en.nsh"`);
+  j.sub("语言-钩子改道", /^!include "[^"\n]*hooks-dry\.nsh"$/m, `!include "${outDir}\\hooks-en.nsh"`);
   j.sub("文案-Abort写入", /Abort "无法写入文件: PeriTrayProto\.exe"/,
     'Abort "Error opening file for writing: PeriTrayProto.exe"');
   j.sub("文案-Abort删除", /Abort "无法移除文件: PeriTrayProto\.exe"/,
@@ -249,7 +335,30 @@ function deriveEn(zhText) {
 }
 
 function writeEnSupportFiles() {
-  const uiLines = readNoBom(uiFile).split("\n");
+  const uiText = readNoBom(uiFile);
+  const probeJobs = new Jobs(uiText);
+  probeJobs.sub("探针-安装欢迎页挂钩",
+    /  StrCpy \$9 1\n  Call PT_BuildLocation\n\n  nsDialogs::Show/,
+    '  StrCpy $9 1\n  Call PT_BuildLocation\n\n  Call PT_Dry_StartProbe\n  nsDialogs::Show');
+  probeJobs.sub("探针-卸载欢迎页挂钩",
+    /  Call un\.PT_BuildDataOption\n\n  nsDialogs::Show/,
+    '  Call un.PT_BuildDataOption\n\n  Call un.PT_Dry_StartProbe\n  nsDialogs::Show');
+  probeJobs.sub("探针-主按钮合成光标",
+    /Function \$\{P\}PT_BtnHoverTimer\n    System::Call 'user32::GetCursorPos\(@r0\)'/,
+    "Function ${P}PT_BtnHoverTimer\n    System::Call '*(i $PT_DryCurX, i $PT_DryCurY) p .r0'");
+  if (hasChromeTick) {
+    probeJobs.sub("探针-页头合成光标",
+      /; PT_CHROME_INPUT_BEGIN[\s\S]*?; PT_CHROME_INPUT_END/,
+      "; PT_CHROME_INPUT_BEGIN\n    StrCpy $PT_CurX $PT_DryCurX\n    StrCpy $PT_CurY $PT_DryCurY\n    StrCpy $PT_CurL $PT_DryCurL\n    ; PT_CHROME_INPUT_END");
+  }
+  const probeUi = probeJobs.apply();
+  fs.writeFileSync(path.join(outDir, "installer-ui-dry.nsh"), "\uFEFF" + probeUi, "utf8");
+  const dryHooksJobs = new Jobs(readNoBom(hooksFile));
+  dryHooksJobs.sub("钩子-干跑界面改道", /^!include "\$\{__FILEDIR__\}\\installer-ui\.nsh"$/m,
+    `!include "${outDir}\\installer-ui-dry.nsh"`);
+  fs.writeFileSync(path.join(outDir, "hooks-dry.nsh"), "\uFEFF" + dryHooksJobs.apply(), "utf8");
+
+  const uiLines = probeUi.split("\n");
   const kept = uiLines.filter((l) => !/LangString.*LANG_SIMPCHINESE/.test(l));
   const removed = uiLines.length - kept.length;
   if (removed < 1) throw new Error("英文派生失败：installer-ui.nsh 里没匹配到中文 LangString 行");
@@ -314,8 +423,9 @@ function compile(makensis, scriptPath, flags, logPath) {
   const dec = new TextDecoder("gbk");
   const out = dec.decode(r.stdout || Buffer.alloc(0)) + dec.decode(r.stderr || Buffer.alloc(0));
   fs.writeFileSync(logPath, out);
-  if (r.status !== 0) {
-    const errLines = out.split("\n").filter((l) => /rror|nvalid|defined/.test(l)).slice(0, 20);
+  const unknownVar = out.split("\n").filter((l) => l.includes("warning 6000"));
+  if (r.status !== 0 || unknownVar.length) {
+    const errLines = out.split("\n").filter((l) => /rror|nvalid|defined|warning 6000/.test(l)).slice(0, 20);
     throw new Error(`makensis 失败（${path.basename(scriptPath)}，退出码 ${r.status}）：\n  ${errLines.join("\n  ") || out.slice(-800)}`);
   }
 }
@@ -420,6 +530,7 @@ function scenarioTable() {
     // ✓ zh / en 两条成功腿正向断言完成页标记文件（pt-dry-*），证明 done 页两个动作真的被调用；
     //   gen-* 只写 uninstall.exe 判据，不在此列
     { prefix: "zh", src: "PeriTrayProto-dryrun", exe: exe("PeriTrayProto-dryrun"), extra: ["--guard"], expectMarkers: true },
+    { prefix: "zh-ui-interact", src: "PeriTrayProto-dryrun", exe: exe("PeriTrayProto-dryrun"), extra: ["--ui-interact", "--guard"] },
     { prefix: "zh-fail", src: "PeriTrayProto-fail", exe: exe("PeriTrayProto-fail"), extra: ["--guard"] },
     { prefix: "zh-fail-write", src: "PeriTrayProto-badwrite", exe: exe("PeriTrayProto-badwrite"), extra: ["--guard", "--expect-kernel-box"] },
     { prefix: "en", src: "PeriTrayProto-en", exe: exe("PeriTrayProto-en"), extra: ["--guard"], expectMarkers: true },
