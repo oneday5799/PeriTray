@@ -318,7 +318,10 @@ Section WebView2
 
       !if "${INSTALLWEBVIEW2MODE}" == "embedBootstrapper"
         Delete "$TEMP\MicrosoftEdgeWebview2Setup.exe"
+        ; PeriTray 改动：内嵌引导器抽取失败显式中止（PT_CHK_FILE，清标志判据同定义处）
+        ClearErrors
         File "/oname=$TEMP\MicrosoftEdgeWebview2Setup.exe" "${WEBVIEW2BOOTSTRAPPERPATH}"
+        !insertmacro PT_CHK_FILE
         DetailPrint "$(installingWebview2)"
         StrCpy $6 "$TEMP\MicrosoftEdgeWebview2Setup.exe"
         Goto install_webview2
@@ -326,7 +329,10 @@ Section WebView2
 
       !if "${INSTALLWEBVIEW2MODE}" == "offlineInstaller"
         Delete "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe"
+        ; PeriTray 改动：离线安装器抽取失败显式中止（PT_CHK_FILE，清标志判据同定义处）
+        ClearErrors
         File "/oname=$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe" "${WEBVIEW2INSTALLERPATH}"
+        !insertmacro PT_CHK_FILE
         DetailPrint "$(installingWebview2)"
         StrCpy $6 "$TEMP\MicrosoftEdgeWebView2RuntimeInstaller.exe"
         Goto install_webview2
