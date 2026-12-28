@@ -473,9 +473,11 @@ def is_pill(c, L):
 
 
 def state_of(s, seen):
-    """状态按流程历史判定：胶囊带百分比 = 安装中；详情列表可见 = 失败；见过安装中之后 = 完成；否则 = 欢迎页。
+    """状态分类：带 % 进度胶囊 = installing；详情列表可见 = failed；进度后的稳定完成页 = done；其余换页帧 = transition / welcome。
 
-    欢迎页的协议复选框与完成页的选项同为 Button 类，不能按类名区分。
+    ✓ installing 只凭带 % 的进度胶囊认定（完成页与失败页的胶囊文字都不带 %）。
+    ✗ 不得把换页空档或失败分支过渡帧判成 installing/done：done 另要求关闭键可点、无 % 胶囊在场、第 5 行无全宽阶段标签。
+    依据：PT_InstLeave 失败分支先改胶囊文字、藏第 6 行、恢复关闭键、保留第 5 行红字标签，最后才 ShowWindow 详情列表。
     """
     v = vis(s)
     if any(c.cls == "Static" and is_pill(c, L) and re.search(r"\d+%", c.text) for c in v):
@@ -483,10 +485,14 @@ def state_of(s, seen):
         return "installing"
     if any(c.cls == "SysListView32" for c in v):
         return "failed"
-    # 完成页还要求主按钮在场：安装页销毁到完成页建起之间有一段空档，只看历史会把它误判成完成
-    if seen.get("installing"):
-        return "done" if any(is_pill(c, L) for c in v) else "installing"
-    return "welcome"
+    if not seen.get("installing"):
+        return "welcome"
+    x = close_key(s)
+    has_hint = any(c.cls == "Static" and c.t == L.PT_Y_ROW5 and c.w == L.PT_WIN_W for c in v)
+    has_btn = any(c.cls == "Static" and is_pill(c, L) for c in v)
+    if x is not None and x.en and has_btn and not has_hint:
+        return "done"
+    return "transition"
 
 
 def key_rects(s):
@@ -737,9 +743,15 @@ def check_box(where, pid, root, out_dir, prefix):
 
 
 def wait_state(names, timeout_ms, root, proc, seen, out_dir, prefix):
-    """轮询等状态迁移。✓ 等待期间冒出的框必须当场接住：此前只在固定检查点采样，
-      BADWRITE 的内核写失败框恰好只在 wait 里存在 ⇒「全程没有对话框」被假绿顶掉。"""
+    """轮询等状态迁移。
+
+    ✓ 等待期间冒出的框必须当场接住：BADWRITE 的内核写失败框只在等待期间存在，漏接会把「全程无对话框」假绿。
+    ✓ installing 首次目击即返回：% 胶囊只在进度页存在，而真卸载进度可短于 150ms，加稳定窗会漏掉 installing。
+    ✓ done/failed 候选须连续保持 ≥150ms 才采纳：这两个状态后续要截图与点按钮，不能落在换页中间帧上。
+    """
     deadline = time.time() + timeout_ms / 1000
+    cand = None
+    cand_since = 0.0
     while time.time() < deadline:
         if proc.exited():
             return "exited"
@@ -748,8 +760,16 @@ def wait_state(names, timeout_ms, root, proc, seen, out_dir, prefix):
             handle_box(mb, proc.pid, out_dir, prefix, "wait")
         st = state_of(snap(root), seen)
         if st in names:
-            return st
-        time.sleep(0.1)
+            if st == "installing":
+                return st
+            now = time.time()
+            if st != cand:
+                cand, cand_since = st, now
+            elif (now - cand_since) * 1000 >= 150:
+                return st
+        else:
+            cand = None
+        time.sleep(0.05)
     return "timeout"
 
 
@@ -976,37 +996,46 @@ def run(args):
         if st != "installing":
             fail(f"点击主按钮后没有经过安装中状态（state={st}）")
         else:
-            # 先注入再截图：截图要等窗口不被别的窗口盖住（最长 2.5s），而模拟安装 1.4s 左右就跑完，
-            # 注入晚于完成页就成了在完成页上按取消，会把「安装中撤回关闭」误判成进程退出
             s = snap(root)
-            states["installing"] = s
-            x = close_key(s)
-            if x is None:
-                fail("installing: 没有关闭键")
-            elif x.en:
-                fail("installing: 关闭键仍可点")
+            if state_of(s, seen) != "installing":
+                if args.guard:
+                    fail("installing: 目击 % 胶囊后快照时已离开进度页，无法执行 guard 注入")
+                print("skip   installing 控件与像素检查：真实进度极短，快照时已离开进度页")
             else:
-                ok("installing: 关闭键已置灰")
-            if args.guard:
-                # Esc 与 Alt+F4 / 任务栏关闭：对话框管理器把 Esc 翻成 WM_COMMAND(IDCANCEL)，这里直接投递同一条消息
-                PostMessage(root, WM_COMMAND, 2, 0)
-                time.sleep(0.15)
-                PostMessage(root, WM_CLOSE, 0, 0)
-                time.sleep(0.15)
-                if x is not None:
-                    click(x.h)
-                time.sleep(0.2)
-                check_box("guard", pid, root, args.out, args.prefix)
-                if proc.exited():
-                    fail(f"guard: 注入关闭请求后进程退出了 code={proc.exit_code()}")
-                elif state_of(snap(root), seen) == "installing":
-                    ok("guard: IDCANCEL + WM_CLOSE + 点叉号 之后仍在安装")
+                states["installing"] = s
+                x = close_key(s)
+                if x is None:
+                    fail("installing: 没有关闭键")
+                elif x.en:
+                    fail("installing: 关闭键仍可点")
                 else:
-                    fail(f"guard: 注入后状态异常 state={state_of(snap(root), seen)}")
-            check_box("installing", pid, root, args.out, args.prefix)
-            shot = save_shot(root, os.path.join(args.out, f"{args.prefix}-installing.png"), pid)
-            check_render("installing", s, shot, retry=lambda p=os.path.join(args.out, f"{args.prefix}-installing.png"): save_shot(root, p, pid))
-            check_pill("installing", s, shot, "progress")
+                    ok("installing: 关闭键已置灰")
+                # 先注入再截图：截图要等窗口不被别的窗口盖住（最长 2.5s），而模拟安装 1.4s 左右就跑完，
+                # 注入晚于完成页就成了在完成页上按取消，会把「安装中撤回关闭」误判成进程退出
+                if args.guard:
+                    # Esc 与 Alt+F4 / 任务栏关闭：对话框管理器把 Esc 翻成 WM_COMMAND(IDCANCEL)，这里直接投递同一条消息
+                    PostMessage(root, WM_COMMAND, 2, 0)
+                    time.sleep(0.15)
+                    PostMessage(root, WM_CLOSE, 0, 0)
+                    time.sleep(0.15)
+                    if x is not None:
+                        click(x.h)
+                    time.sleep(0.2)
+                    check_box("guard", pid, root, args.out, args.prefix)
+                    if proc.exited():
+                        fail(f"guard: 注入关闭请求后进程退出了 code={proc.exit_code()}")
+                    elif state_of(snap(root), seen) == "installing":
+                        ok("guard: IDCANCEL + WM_CLOSE + 点叉号 之后仍在安装")
+                    else:
+                        fail(f"guard: 注入后状态异常 state={state_of(snap(root), seen)}")
+                if state_of(snap(root), seen) == "installing":
+                    check_box("installing", pid, root, args.out, args.prefix)
+                    shot = save_shot(root, os.path.join(args.out, f"{args.prefix}-installing.png"), pid)
+                    if state_of(snap(root), seen) == "installing":
+                        check_render("installing", s, shot, retry=lambda p=os.path.join(args.out, f"{args.prefix}-installing.png"): save_shot(root, p, pid))
+                        check_pill("installing", s, shot, "progress")
+                    else:
+                        print("skip   pill[installing]: 截图期间进度页已翻走，不作像素判据")
 
         if args.close_at == "installing":
             x = close_key(snap(root))
