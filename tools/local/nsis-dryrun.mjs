@@ -1,7 +1,7 @@
 // nsis-dryrun.mjs — NSIS 安装器 / 卸载器干跑样本构建 + 验收矩阵驱动（本机验收工具，不进 CI）
 // 职责：把 tauri build 的渲染产物按「身份隔离 + 段模拟」变换成 PeriTrayProto 干跑样本（变体集见 VARIANTS），
 //       驱动 nsis_audit.py 跑完安装器 / 卸载器矩阵并汇总，结束时清干净全部现场痕迹。
-// 用法：node tools/local/nsis-dryrun.mjs [--audit] [--only <前缀子串>]（--real 六场景不受 --only 过滤：场景间有装机依赖，恒全跑）
+// 用法：node tools/local/nsis-dryrun.mjs [--audit] [--only <前缀子串>]（--real 场景不受 --only 过滤：场景间有装机依赖，恒全跑）
 // 依赖：先跑 `npm run tauri build -- --bundles nsis`（渲染脚本在 src-tauri/target/release/nsis/x64/）；
 //       makensis（%LOCALAPPDATA%\tauri\NSIS）；python + 同目录 nsis_audit.py。
 // ✗ 开发机上不得运行真实 PeriTray 安装器：本工具产出并只运行 PeriTrayProto 隔离样本。
@@ -27,6 +27,8 @@ const auditPy = path.join(repoRoot, "tools", "local", "nsis_audit.py");
 const tempDir = process.env.TEMP;
 const dryDirs = ["PeriTrayProtoDryRun", "PeriTrayProtoDryRunFail"];
 const markers = ["pt-dry-desktop.txt", "pt-dry-run.txt", "pt-un-data.txt"];
+// 卸载数据勾选的真实清理目标：BUNDLEID 已隔离成 com.ptproto.tray（template 的 deleteAppData 段只删这两处 + 隔离注册表键）
+const appDataDirs = [path.join(process.env.APPDATA, "com.ptproto.tray"), path.join(process.env.LOCALAPPDATA, "com.ptproto.tray")];
 const decoyName = "PeriTrayProto.exe";
 
 const argv = process.argv.slice(2);
@@ -405,12 +407,15 @@ function genUnSamples(built, results) {
   }
 }
 
-// 矩阵 = 安装器 10（版式 / 段内 Abort 失败 / 真实 File 写失败 / 英文 / 诱饵 / 强杀失败 / 两个叉号出口）
-//      + 卸载器 9（同一套 + 数据勾选标记；被动路径未测项留给 --real）；--audit 另跑 4 个 gen 场景
+// 矩阵 = 安装器（版式 / 段内 Abort 失败 / 真实 File 写失败 / 英文 / 诱饵 / 强杀失败 / 叉号出口 / 预置旧版注册表的欢迎页文案）
+//      + 卸载器（同一套 + 数据勾选与否双向标记；被动路径未测项留给 --real）；--audit 另跑 gen 生成场景
+// preVer：审计前预写 HKCU 卸载键 DisplayVersion + 指向不存在路径的 UninstallString（PT_DetectPrevious 只读这两项，
+// PT_RemovePrevious 卸载失败按既有判据覆盖继续），场景间由 purgeReal 清键保证隔离
 function scenarioTable() {
   const decoy = path.join(decoyDir, decoyName);
   const exe = (n) => path.join(outDir, `${n}.exe`);
   const un = (n) => path.join(unDir, `${n}.exe`);
+  const dataMarker = path.join(tempDir, "pt-un-data.txt");
   return [
     // ✓ zh / en 两条成功腿正向断言完成页标记文件（pt-dry-*），证明 done 页两个动作真的被调用；
     //   gen-* 只写 uninstall.exe 判据，不在此列
@@ -424,11 +429,15 @@ function scenarioTable() {
     { prefix: "en-killfail", src: "PeriTrayProto-en", exe: exe("PeriTrayProto-en"), extra: ["--decoy", decoy, "--kill-fail"] },
     { prefix: "zh-close-welcome", src: "PeriTrayProto-dryrun", exe: exe("PeriTrayProto-dryrun"), extra: ["--close-at", "welcome", "--no-shots"] },
     { prefix: "zh-close-done", src: "PeriTrayProto-dryrun", exe: exe("PeriTrayProto-dryrun"), extra: ["--close-at", "done", "--no-shots"] },
+    { prefix: "zh-upgrade-btn", src: "PeriTrayProto-dryrun", exe: exe("PeriTrayProto-dryrun"), preVer: "0.1.0", extra: ["--expect-btn-text", "升级", "--guard"] },
+    { prefix: "zh-downgrade-btn", src: "PeriTrayProto-dryrun", exe: exe("PeriTrayProto-dryrun"), preVer: "99.0.0", extra: ["--expect-btn-text", "降级", "--guard"] },
+    { prefix: "en-downgrade-btn", src: "PeriTrayProto-en", exe: exe("PeriTrayProto-en"), preVer: "99.0.0", extra: ["--expect-btn-text", "Downgrade", "--guard"] },
     { prefix: "un-zh", sample: "un-zh", exe: un("un-zh"), extra: ["--mode", "uninstaller", "--guard"] },
     { prefix: "un-zh-fail", sample: "un-zh-fail", exe: un("un-zh-fail"), extra: ["--mode", "uninstaller", "--guard"] },
     { prefix: "un-en", sample: "un-en", exe: un("un-en"), extra: ["--mode", "uninstaller", "--guard"] },
     { prefix: "un-en-fail", sample: "un-en-fail", exe: un("un-en-fail"), extra: ["--mode", "uninstaller", "--guard"] },
-    { prefix: "un-zh-data", sample: "un-zh", exe: un("un-zh"), extra: ["--mode", "uninstaller", "--check-data", "--data-marker", path.join(tempDir, "pt-un-data.txt")] },
+    { prefix: "un-zh-data", sample: "un-zh", exe: un("un-zh"), extra: ["--mode", "uninstaller", "--check-data", "--data-marker", dataMarker] },
+    { prefix: "un-zh-data-off", sample: "un-zh", exe: un("un-zh"), extra: ["--mode", "uninstaller", "--data-marker", dataMarker] },
     { prefix: "un-zh-running", sample: "un-zh", exe: un("un-zh"), extra: ["--mode", "uninstaller", "--decoy", decoy, "--guard"] },
     { prefix: "un-zh-killfail", sample: "un-zh", exe: un("un-zh"), extra: ["--mode", "uninstaller", "--decoy", decoy, "--kill-fail", "--guard"] },
     { prefix: "un-zh-close-welcome", sample: "un-zh", exe: un("un-zh"), extra: ["--mode", "uninstaller", "--close-at", "welcome", "--no-shots"] },
@@ -463,6 +472,7 @@ function cleanup(beforeUn) {
   killStragglers();
   cleanMarkers();
   for (const d of dryDirs) fs.rmSync(path.join(tempDir, d), { recursive: true, force: true });
+  for (const d of appDataDirs) fs.rmSync(d, { recursive: true, force: true });
   for (const d of snapshotUnCopies()) {
     if (!beforeUn.has(d)) fs.rmSync(path.join(tempDir, d), { recursive: true, force: true });
   }
@@ -481,7 +491,10 @@ function cleanup(beforeUn) {
   }
   // ✓ 隔离身份在收尾后必须一无所有（不区分是否跑了 --real：干跑腿也不许碰这些落点）
   if (fs.existsSync(realInstallDir)) left.push(`残留安装目录 ${realInstallDir}`);
-  if (regValue(regUninstallKey, "DisplayName") !== null) left.push("残留注册表卸载键 PeriTrayProto");
+  if (regKeyExists(regUninstallKey)) left.push("残留注册表卸载键 PeriTrayProto");
+  for (const d of appDataDirs) {
+    if (fs.existsSync(d)) left.push(`残留数据目录 ${d}`);
+  }
   if (regKeyExists(regManuKey)) left.push(`残留注册表键 ${regManuKey}`);
   if (regKeyExists("HKCU\\Software\\ptproto")) left.push("残留注册表厂商键 HKCU\\Software\\ptproto");
   if (fs.existsSync(startMenuLnk)) left.push(`残留开始菜单快捷方式 ${startMenuLnk}`);
@@ -493,7 +506,7 @@ function cleanup(beforeUn) {
     for (const k of [regUninstallKey, "HKCU\\Software\\ptproto"]) {
       if (regKeyExists(k)) spawnSync("reg", ["delete", k, "/f"], { stdio: "ignore" });
     }
-    for (const p of [realInstallDir, startMenuLnk, path.join(process.env.USERPROFILE, "Desktop", "PeriTrayProto.lnk")]) {
+    for (const p of [realInstallDir, startMenuLnk, ...appDataDirs, path.join(process.env.USERPROFILE, "Desktop", "PeriTrayProto.lnk")]) {
       fs.rmSync(p, { recursive: true, force: true });
     }
     for (const d of snapshotUnCopies()) {
@@ -510,7 +523,7 @@ function cleanup(beforeUn) {
 // 保留真实 Section Install / Uninstall，装的是 ping.exe 改名的 PeriTrayProto.exe，
 // 身份全隔离（HKCU\Software\ptproto\PeriTrayProto + 卸载键 + %LOCALAPPDATA%\PeriTrayProto）。
 // 场景：/S 静默、/P 被动、旧版→新版升级、静默写入失败（PT_CHK_FILE 接线）、
-//       带 UI 完整流程（真实段 × 自绘页链）与卸载器 UI 流程。
+//       带 UI 完整流程（真实段 × 自绘页链）、卸载器 UI 流程、UI 升级按钮文案与勾选删除数据的真实清理。
 const realExe = () => path.join(outDir, "PeriTrayProto-real.exe");
 const oldExe = () => path.join(outDir, "PeriTrayProto-old.exe");
 const wfExe = () => path.join(outDir, "PeriTrayProto-real-wf.exe");
@@ -527,6 +540,15 @@ function purgeReal() {
   }
   fs.rmSync(startMenuLnk, { force: true });
   fs.rmSync(path.join(process.env.USERPROFILE, "Desktop", "PeriTrayProto.lnk"), { force: true });
+  for (const d of appDataDirs) fs.rmSync(d, { recursive: true, force: true });
+}
+
+// 预置「已装旧版」卸载登记：UninstallString 指向不存在文件，防止误启动真实卸载器
+function seedPrevVersion(ver) {
+  for (const [name, val] of [["UninstallString", `"C:\\nonexistent\\PeriTrayProto-un.exe"`], ["DisplayVersion", ver]]) {
+    const r = spawnSync("reg", ["add", regUninstallKey, "/v", name, "/d", val, "/f"], { windowsHide: true });
+    if (r.status !== 0) throw new Error(`预置卸载键 ${name} 失败：reg add exit=${r.status}`);
+  }
 }
 
 // 从渲染脚本读回真实版本号，✗ 不写死（bump 后自动跟随）
@@ -677,6 +699,35 @@ function runRealScenarios(results) {
     if (regValue(regUninstallKey, "DisplayName") !== null) fail("卸载向导后注册表卸载键仍在");
     purgeReal();
   });
+  // ⑦ UI 升级：先装 0.9.0 → 带 UI 跑新版，断言欢迎页主按钮是升级文案并走完真实安装段（放 ⑥ 后，不动 ⑤→⑥ 的装机依赖）
+  checkReal("real-ui-upgrade", results, (fail) => {
+    purgeReal();
+    if (runInstaller(oldExe(), ["/S", "/NS"]) !== 0) fail("旧版安装退出码非 0");
+    if (!runAudit("real-ui-upgrade", realExe(), ["--args", "/NS", "--expect-btn-text", "升级", "Update"])) fail("real-ui-upgrade 审计未通过");
+    if (regValue(regUninstallKey, "DisplayVersion") !== ver) fail(`UI 升级后 DisplayVersion 应为 ${ver}`);
+    if (!uninstallSilent()) fail("UI 升级后静默卸载没清干净");
+    purgeReal();
+  });
+  // ⑧ 卸载数据勾选真实清理：静默装机 → 在两处 com.ptproto.tray 数据目录放探针文件 → 勾选「删除应用程序数据」走卸载向导
+  //    ✓ 真实腿只以目录消失为判据（pt-un-data.txt 只由干跑模拟段写出，真实卸载段不产生）
+  checkReal("real-un-data-ui", results, (fail) => {
+    purgeReal();
+    if (runInstaller(realExe(), ["/S", "/NS"]) !== 0) fail("前置静默安装退出码非 0");
+    for (const d of appDataDirs) {
+      fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(d, "probe.txt"), "1");
+    }
+    const un = path.join(realInstallDir, "uninstall.exe");
+    if (!runAudit("real-un-data-ui", un, ["--mode", "uninstaller", "--check-data",
+      "--gone", realInstallDir])) {
+      fail("real-un-data-ui 审计未通过");
+    }
+    for (const d of appDataDirs) {
+      if (fs.existsSync(d)) fail(`勾选删除数据后目录仍在：${d}`);
+    }
+    if (regValue(regUninstallKey, "DisplayName") !== null) fail("卸载向导后注册表卸载键仍在");
+    purgeReal();
+  });
 }
 
 // ── 主流程 ──────────────────────────────────────────────────────────────────
@@ -736,7 +787,7 @@ function main() {
   const results = [];
   let crashed = false;
   try {
-    // ✓ 像素腿跑前先探读屏：锁屏 / 显示关闭时 BitBlt 全黑，23 个场景会整批假红——判环境不可用直接收工
+    // ✓ 像素腿跑前先探读屏：锁屏 / 显示关闭时 BitBlt 全黑，审计场景会整批假红——判环境不可用直接收工
     if (optAudit || optReal) {
       const pf = spawnSync("python", ["-X", "utf8", auditPy, "--preflight"], { encoding: "utf8", timeout: 30000, cwd: repoRoot });
       if (pf.status === 3) {
@@ -749,6 +800,10 @@ function main() {
       genUnSamples(built, results);
       purgeReal();
       for (const s of allScen) {
+        if (s.preVer) {
+          purgeReal();
+          seedPrevVersion(s.preVer);
+        }
         let passed = runAudit(s.prefix, s.exe, s.extra);
         // ✓ 每场景收尾即 purge：干跑样本写的是真实卸载注册键，攒到终局只剩兜底清扫，
         //   「残留未清干净」每次必红且场景间不再互相独立

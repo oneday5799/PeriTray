@@ -10,7 +10,7 @@
 用法：
   python tools/local/nsis_audit.py --exe <样本.exe> --out <目录> [--prefix audit]
       [--mode installer|uninstaller] [--decoy <诱饵.exe>] [--guard] [--check-data]
-      [--kill-fail] [--no-shots] [--close-at welcome|installing|done|failed] [--args "/NS"]
+      [--kill-fail] [--no-shots] [--close-at welcome|installing|done] [--args "/NS"]
       [--gone <安装目录>]（卸载器正常结束后该目录必须消失）
 
 退出码：0 全部通过；2 有失败项；1 流程没走通（找不到窗口 / 没到完成页）。
@@ -790,7 +790,9 @@ def parse_args():
     ap.add_argument("--data-marker", default="", help="卸载器结束后读这个文件，内容须为 1（勾选）/ 0（未勾选）")
     ap.add_argument("--kill-fail", action="store_true", help="配合 --decoy：看门狗反复拉起诱饵，复现「结束运行中的程序」失败")
     ap.add_argument("--no-shots", action="store_true")
-    ap.add_argument("--close-at", choices=["welcome", "installing", "done", "failed"], default="")
+    ap.add_argument("--close-at", choices=["welcome", "installing", "done"], default="")
+    ap.add_argument("--expect-btn-text", nargs="+", default=[],
+                    help="欢迎页主按钮文字须命中候选之一（双语言样本按系统选语言的腿可给多个候选；只作断言，不作定位）")
     ap.add_argument("--args", default="", help="样本的额外启动参数，如 /NS")
     ap.add_argument("--gone", default="", help="卸载正常结束后该目录必须消失（轮询至多 10s）")
     ap.add_argument("--expect-kernel-box", action="store_true",
@@ -915,6 +917,11 @@ def run(args):
         if btn is None:
             fail("welcome: 没找到主按钮")
             return 1, False
+        if args.expect_btn_text:
+            if btn.text in args.expect_btn_text:
+                ok(f"welcome: 主按钮文字 = 「{btn.text}」")
+            else:
+                fail(f"welcome: 主按钮文字应命中 {args.expect_btn_text}，实际「{btn.text}」")
 
         if args.kill_fail:
             # 强杀失败：诱饵被结束后由看门狗立刻拉起 ⇒ 复查仍在运行。期望：停在欢迎页、提示行出红字、不弹窗
@@ -1132,7 +1139,7 @@ def run(args):
             click(next(c for c in vis(states["done"]) if c.cls == "Static" and is_pill(c, L)).h)
             # 点完成 = 正常结束：退出码 0
             expect_exit("finish", 0, 6000, proc)
-        elif args.close_at != "failed":
+        elif st == "failed":
             click(x.h)
             # 失败页点叉号：安装 / 卸载段已中止，内核走 onInstFailed 后以 2 结束
             expect_exit("close@failed", 2, 6000, proc)
