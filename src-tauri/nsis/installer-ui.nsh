@@ -1388,6 +1388,7 @@ Function PT_BuildLocation
   StrCpy $R5 $9
   ${PT_Px} ${PT_Y_ROW6} $R2
   ${PT_Px} ${PT_H_ROW6} $R3
+  ; 行名义宽 470 = 路径框 420 + 间距 4 + 链接最小宽 46（FitWidth 的 MIN 下限），左端 (PT_WIN_W - 470)/2 居中整行
   IntOp $0 ${PT_WIN_W} - 470
   IntOp $0 $0 / 2
   ${PT_Px} $0 $R7

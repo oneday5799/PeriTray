@@ -328,7 +328,7 @@ class Shot:
 
 def _capture(w, h, draw):
     """建一张 w×h 的 32 位 DIB，交给 draw(mdc) 画满，返回 BGRA 字节。
-    ✓ 尺寸非法或 DIB 建不出来时返回 None（PrintWindow 对某些窗口会失败），✗ 不得崩在这里。"""
+    ✗ 尺寸非法或 DIB 建不出来时不得抛异常崩掉进程：PrintWindow 对部分窗口会失败，此时返回 None 由调用方处理。"""
     if w <= 0 or h <= 0:
         return None
     screen = GetWindowDC(None)
@@ -468,8 +468,8 @@ def rect(c):
     return f"({c.l},{c.t})-({c.r},{c.b}) {c.w}x{c.ht}" if c else "<none>"
 
 
-def is_pill(c, L):
-    return c.w == L.PT_W_BTN and c.ht == L.PT_H_BTN
+def is_pill(c, layout):
+    return c.w == layout.PT_W_BTN and c.ht == layout.PT_H_BTN
 
 
 def state_of(s, seen):
@@ -480,7 +480,7 @@ def state_of(s, seen):
     依据：PT_InstLeave 失败分支先改胶囊文字、藏第 6 行、恢复关闭键、保留第 5 行红字标签，最后才 ShowWindow 详情列表。
     """
     v = vis(s)
-    if any(c.cls == "Static" and is_pill(c, L) and re.search(r"\d+%", c.text) for c in v):
+    if any(c.cls == "Static" and is_pill(c, LAYOUT) and re.search(r"\d+%", c.text) for c in v):
         seen["installing"] = True
         return "installing"
     if any(c.cls == "SysListView32" for c in v):
@@ -488,8 +488,8 @@ def state_of(s, seen):
     if not seen.get("installing"):
         return "welcome"
     x = close_key(s)
-    has_hint = any(c.cls == "Static" and c.t == L.PT_Y_ROW5 and c.w == L.PT_WIN_W for c in v)
-    has_btn = any(c.cls == "Static" and is_pill(c, L) for c in v)
+    has_hint = any(c.cls == "Static" and c.t == LAYOUT.PT_Y_ROW5 and c.w == LAYOUT.PT_WIN_W for c in v)
+    has_btn = any(c.cls == "Static" and is_pill(c, LAYOUT) for c in v)
     if x is not None and x.en and has_btn and not has_hint:
         return "done"
     return "transition"
@@ -498,13 +498,13 @@ def state_of(s, seen):
 def key_rects(s):
     v = vis(s)
     uniq = lambda items: ";".join(sorted(set(items)))
-    icon = [c for c in v if c.cls == "Static" and c.text == "" and c.w == L.PT_ICON and c.ht == L.PT_ICON]
-    title = [c for c in v if c.cls == "Static" and c.w == L.PT_WIN_W and c.ht == L.PT_H_TITLE]
-    sub = [c for c in v if c.cls == "Static" and c.w == L.PT_WIN_W and c.ht == L.PT_H_SUB]
+    icon = [c for c in v if c.cls == "Static" and c.text == "" and c.w == LAYOUT.PT_ICON and c.ht == LAYOUT.PT_ICON]
+    title = [c for c in v if c.cls == "Static" and c.w == LAYOUT.PT_WIN_W and c.ht == LAYOUT.PT_H_TITLE]
+    sub = [c for c in v if c.cls == "Static" and c.w == LAYOUT.PT_WIN_W and c.ht == LAYOUT.PT_H_SUB]
     note = note_of(s)
-    btn = [c for c in v if is_pill(c, L)]
-    row5 = [c for c in v if c.t == L.PT_Y_ROW5]
-    row6 = [c for c in v if c.t == L.PT_Y_ROW6]
+    btn = [c for c in v if is_pill(c, LAYOUT)]
+    row5 = [c for c in v if c.t == LAYOUT.PT_Y_ROW5]
+    row6 = [c for c in v if c.t == LAYOUT.PT_Y_ROW6]
     return {
         "Icon": uniq(rect(c) for c in icon), "Title": uniq(rect(c) for c in title),
         "Sub": uniq(rect(c) for c in sub), "Note": rect(note) if note else "",
@@ -516,7 +516,7 @@ def key_rects(s):
 
 def note_of(s):
     for c in vis(s):
-        if c.cls == "Static" and c.w == L.PT_WIN_W and c.ht == L.PT_H_NOTE and c.t == L.PT_Y_NOTE:
+        if c.cls == "Static" and c.w == LAYOUT.PT_WIN_W and c.ht == LAYOUT.PT_H_NOTE and c.t == LAYOUT.PT_Y_NOTE:
             return c
     return None
 
@@ -539,7 +539,7 @@ expect_kernel_box = False
 kernel_box_hits = 0
 kernel_box_dismissed = None  # 已点过 Ignore 的框句柄——忽略生效前框还在，不得重复计数
 topmost_hwnd = None  # 场景期间被置 TOPMOST 的主窗，收尾必须还原（见 run 内设置点判据）
-L = None  # 版式常量表（Layout），run() 认出主窗宽度后才实例化；裸读它的函数都只在窗口出现后被调
+LAYOUT = None  # 版式常量表（Layout），run() 认出主窗宽度后才实例化；裸读它的函数都只在窗口出现后被调
 
 
 def fail(msg):
@@ -610,8 +610,8 @@ def check_render(where, s, shot, retry=None):
     if shot is None or not shot_screen:
         print(f"skip   render[{where}]: 未读屏")
         return
-    title = next((c for c in vis(s) if c.cls == "Static" and c.w == L.PT_WIN_W and c.ht == L.PT_H_TITLE), None)
-    sub = next((c for c in vis(s) if c.cls == "Static" and c.w == L.PT_WIN_W and c.ht == L.PT_H_SUB), None)
+    title = next((c for c in vis(s) if c.cls == "Static" and c.w == LAYOUT.PT_WIN_W and c.ht == LAYOUT.PT_H_TITLE), None)
+    sub = next((c for c in vis(s) if c.cls == "Static" and c.w == LAYOUT.PT_WIN_W and c.ht == LAYOUT.PT_H_SUB), None)
     if not title or not sub:
         fail(f"render[{where}]: 缺标题 / 小字控件")
         return
@@ -660,7 +660,7 @@ def check_pill(where, s, shot, mode):
     if shot is None or not shot_screen:
         print(f"skip   pill[{where}]: 未读屏")
         return
-    c = next((x for x in vis(s) if is_pill(x, L)), None)
+    c = next((x for x in vis(s) if is_pill(x, LAYOUT)), None)
     if c is None:
         fail(f"pill[{where}]: 找不到胶囊控件")
         return
@@ -845,7 +845,7 @@ def newest_un_copy(exclude):
 
 def run(args):
     """走完整流程，返回 (退出码, 流程是否走通)。失败项累在 fails 里。"""
-    global L
+    global LAYOUT
     pre_un = un_copies([])
     decoy = watch = proc = None
     try:
@@ -896,8 +896,8 @@ def run(args):
         #   下 GetDpiForWindow 给出屏幕值，而布局按系统值，期望全体错位。
         rr = window_rect(root)
         base_w = Layout.dpi_from_window(rr.right - rr.left)
-        L = Layout(base_w)
-        print(f"dpi    {L.dpi}（窗口宽 {rr.right - rr.left} 反推 → 逻辑 → 物理）")
+        LAYOUT = Layout(base_w)
+        print(f"dpi    {LAYOUT.dpi}（窗口宽 {rr.right - rr.left} 反推 → 逻辑 → 物理）")
         time.sleep(1.2)
         seen = {}
         states = {}
@@ -918,7 +918,7 @@ def run(args):
             return (2 if fails else 0), True
 
         if args.check_data:
-            cb = next((c for c in vis(s) if c.cls == "Button" and c.t == L.PT_Y_ROW6), None)
+            cb = next((c for c in vis(s) if c.cls == "Button" and c.t == LAYOUT.PT_Y_ROW6), None)
             if cb is None:
                 fail("welcome: 没找到「删除应用程序数据」复选框")
             else:
@@ -933,7 +933,7 @@ def run(args):
                 ok(f"decoy: 点击前诱饵在运行 pid={decoy.pid}")
 
         # 主按钮：最上层的胶囊尺寸 Static（文字层），不按文案定位
-        btn = next((c for c in vis(s) if c.cls == "Static" and is_pill(c, L)), None)
+        btn = next((c for c in vis(s) if c.cls == "Static" and is_pill(c, LAYOUT)), None)
         if btn is None:
             fail("welcome: 没找到主按钮")
             return 1, False
@@ -987,7 +987,7 @@ def run(args):
             alive = pids_named(DECOY_NAME)
             if alive:
                 fail(f"killfail: 收不掉诱饵（pid={alive}）")
-            btn = next((c for c in vis(snap(root)) if c.cls == "Static" and is_pill(c, L)), None)
+            btn = next((c for c in vis(snap(root)) if c.cls == "Static" and is_pill(c, LAYOUT)), None)
 
         click(btn.h)
         t0 = time.time()
@@ -1113,7 +1113,7 @@ def run(args):
             ok("提示行：各状态空白")
         # 失败页：内核状态行必须保持隐藏（出错原因已由第 5 行红字给出，再显示等于重复日志末行）
         if "failed" in states:
-            band = [c for c in vis(states["failed"]) if L.PT_Y_ROW5 + L.PT_H_ROW5 <= c.t < L.PT_Y_ROW6]
+            band = [c for c in vis(states["failed"]) if LAYOUT.PT_Y_ROW5 + LAYOUT.PT_H_ROW5 <= c.t < LAYOUT.PT_Y_ROW6]
             if band:
                 fail("失败页：内核状态行仍可见 → " + " ; ".join(f"{c.cls} {rect(c)} [{c.text}]" for c in band))
             else:
@@ -1123,24 +1123,24 @@ def run(args):
             #   洞区上沿 PT_Y_HOLE 在其上方，列表从 PT_Y_LOG 起填满洞。
             if lv is None:
                 fail("失败页：详情日志不见了")
-            elif lv.t == L.PT_Y_LOG:
+            elif lv.t == LAYOUT.PT_Y_LOG:
                 ok(f"失败页：详情日志位置不变 {rect(lv)}")
             else:
-                fail(f"失败页：详情日志位置变了 {rect(lv)}（期望顶边 = {L.PT_Y_LOG}）")
+                fail(f"失败页：详情日志位置变了 {rect(lv)}（期望顶边 = {LAYOUT.PT_Y_LOG}）")
         if args.mode == "installer" and "installing" in states:
-            a = ";".join(rect(c) for c in vis(states["welcome"]) if c.t == L.PT_Y_ROW6)
-            b = ";".join(rect(c) for c in vis(states["installing"]) if c.t == L.PT_Y_ROW6)
+            a = ";".join(rect(c) for c in vis(states["welcome"]) if c.t == LAYOUT.PT_Y_ROW6)
+            b = ";".join(rect(c) for c in vis(states["installing"]) if c.t == LAYOUT.PT_Y_ROW6)
             if a == b:
                 ok("版式：安装位置行从欢迎页到安装页矩形不变（无横移）")
             else:
                 fail(f"版式：安装位置行横移了 [{a}] → [{b}]")
-            chg = [c for c in vis(states["installing"]) if c.t == L.PT_Y_ROW6 and c.text != ""][-1:]
+            chg = [c for c in vis(states["installing"]) if c.t == LAYOUT.PT_Y_ROW6 and c.text != ""][-1:]
             if chg and chg[0].en:
                 fail("installing: 「更改」链接仍可点")
             elif chg:
                 ok("installing: 「更改」链接已置灰")
         if args.mode == "installer" and "done" in states:
-            boxes = [c for c in vis(states["done"]) if c.cls == "Button" and c.t == L.PT_Y_ROW6]
+            boxes = [c for c in vis(states["done"]) if c.cls == "Button" and c.t == LAYOUT.PT_Y_ROW6]
             print(f"done: 第 6 行选项数={len(boxes)}")
             if not boxes:
                 fail("done: 没有完成页选项")
@@ -1165,7 +1165,7 @@ def run(args):
             click(x.h)
             expect_exit("close@done", 1, 6000, proc)
         elif st == "done":
-            click(next(c for c in vis(states["done"]) if c.cls == "Static" and is_pill(c, L)).h)
+            click(next(c for c in vis(states["done"]) if c.cls == "Static" and is_pill(c, LAYOUT)).h)
             # 点完成 = 正常结束：退出码 0
             expect_exit("finish", 0, 6000, proc)
         elif st == "failed":

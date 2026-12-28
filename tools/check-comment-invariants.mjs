@@ -382,7 +382,7 @@ const LEX_CASES = [
     lines: ["; ✓ 分号行注释", "/* ✓ 块首行", "✓ 块续行 */"],
   },
   {
-    // ✓ 这条夹具按 `LEX_BY_EXT[".nsi"]` 取词法：后缀没登记时取到 undefined，
+    // 这条夹具按 `LEX_BY_EXT[".nsi"]` 取词法：后缀没登记时取到 undefined，
     //   commentLinesOf 直接抛错 ⇒ 自检转红，钉住「SYMBOL_EXTS 加了 .nsi 但词法表没加」的半截登记。
     name: ".nsi 后缀登记到 NSIS 词法（漏登记会回落成 C 系吃掉分号判据）",
     lex: LEX_BY_EXT[".nsi"],
