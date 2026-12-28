@@ -224,7 +224,7 @@ beta 跳过 Wiki 校准轮，正式版必做。**详见 Wiki 09。**
   矩形与文字都对但底色错乱）。
 - ✓ **`WindowFromPoint` 的 POINT 按值入栈**（`System::Call` 直接给 `i,x;i,y`），✗ 不得传指针。
 - ✓ **`System::Call` 会破坏 `$0-$9` / `$R0-$R9`**：跨多条 `System::Call` 存活的值（GDI 句柄、尺寸、
-  输入色）✓ 必须放命名 Var，✗ 存这些寄存器会被冲成垃圾（实测胶囊画成白块、失败态标题被清空）。
+  输入色）✓ 必须放命名 Var，✗ 存这些寄存器会被冲成垃圾。
 - ✓ **GDI 画刷色是 COLORREF `0x00BBGGRR`**，与 `SetCtlColors` 的 `0xRRGGBB` 红蓝反序：
   把语言包 / define 里的 `0xRRGGBB` 喂 `CreateSolidBrush` 前 ✓ 必须换序，否则蓝画成橙。
 - ✓ **任何路径都不得弹确认框**：运行中的程序直接结束，强杀失败只在主按钮上方提示行写红字、页面
@@ -233,27 +233,30 @@ beta 跳过 Wiki 校准轮，正式版必做。**详见 Wiki 09。**
   （IfErrors → DetailPrint + Abort）**：NSIS 3.11/3.13 没有 FileErrors 类指令，致命 File 写失败
   只置 Errors 并**继续跑段**（静默探针实测：后继指令照跑、退出码 0）；✗ 指望内核自动终止 =
   失败被当成成功走到完成页。Error 标志是全局残留位：插件调用查不到进程即置位、`File` 成功不清，
-  ✗ 受测指令前不清零 = 把上游 helper 的残留误判成本条抽取失败（实测 `--real` 全场景被误中止）。
+  ✗ 受测指令前不清零 = 把上游 helper 的残留误判成本条抽取失败。
   接线后静默失败退出码 2，与失败页点叉号同一出口语义；⚠ UI 态内核会弹 A/R/I 错误框，属上游
   `File` 行为、不在自绘页控制面内（→ Wiki 08 §10）。
 - ✗ **开发机上绝不运行真实 PeriTray 安装器**（会覆盖用户正在用的应用）；验收一律走
-  `tools/local/nsis-dryrun.mjs` 的 PeriTrayProto 隔离样本（矩阵判据见 `nsis_audit.py`）。
+  `tools/local/nsis-dryrun.mjs` 的 PeriTrayProto 隔离样本（矩阵判据见 `nsis_audit.py`；
+  现代目录框由 `nsis-browse-probe.py` 进程外驱动，已并入 `--audit` 矩阵）。
 - ✓ **安装器界面文案的唯一来源是 `PT_DECLARE_LANG` 的 `LangString`**（zh + en 两套）——
   这是「界面文案纪律」的**例外**：安装期应用语言包尚未就位，NSIS 拿不到
   `src-tauri/locales/*.json`，故文案独立在 nsh 里；✗ 与前端 i18n 不共享，改一处不联动另一处。
   ⚠ 例外中的例外：卸载页「删除应用程序数据」勾选复用模板内置 `$(deleteAppData)` 文案与
   `$DeleteAppDataCheckboxState` 状态变量——它与内核清理段同源，✗ 不得在 `PT_DECLARE_LANG`
   另立同义第二套（两套勾一漏一即界面承诺与实际清理脱钩）。
-- ✓ **`.nsi` / `.nsh` 的承重注释进 `check-comment-invariants.mjs` 的 `SYMBOL_EXTS`**（`.nsi` 本批新登记）。
+- ✓ **`.nsi` / `.nsh` 的承重注释进 `check-comment-invariants.mjs` 的 `SYMBOL_EXTS`**（只过符号体检，
+  不进登记锚点——强度分层见「符号集覆盖纪律」）。
 
 ## 提交自动闸门（强制）
 
 `.git/hooks/pre-commit` 依次跑：`node tools/check.mjs` →
 （`src-tauri/locales` / `src-tauri/dist` / `src-tauri/src` / `tools/i18n-debt.txt` /
 `tools/check-i18n.mjs` 有暂存改动时）`check-i18n.mjs` →
-（`src-tauri/src` / `src-tauri/dist` / `tools` 有暂存改动时）`check-comment-invariants.mjs` →
+（`src-tauri/src` / `src-tauri/dist` / `src-tauri/nsis` / `tools` 有暂存改动时）`check-comment-invariants.mjs` →
 （Rust 暂存改动时）`cargo fmt --check` + `check-rust-warnings.mjs` + `check-clippy.mjs --optional`。
-✗ **触发路径不得漏 `src-tauri/dist`**：符号体检管的就是 dist 注释，漏列 ⇒ 纯前端提交一次都不跑。
+✗ **触发路径不得漏 `src-tauri/dist` / `src-tauri/nsis`**：符号体检管的就是这两处的注释，
+漏列 ⇒ 纯前端 / 纯安装器提交一次都不跑。
 CI 另跑 `tools/doc-table-audit.mjs`（**pre-commit 不接**：文档变更频率低，
 且 pre-commit 要守住增量预算），并把 `check-comment-invariants.mjs` 与
 `check-i18n.mjs --selftest` **全量复跑**（本地只在对应路径有暂存改动时跑）。
@@ -291,7 +294,7 @@ B 的 en 值 / 理由），✗ 不是把不同 surface 的文案合并成一键�
 ✓ 新增一种带注释的文件形态 ⇒ 必须同批登记进 `check-comment-invariants.mjs` 的
 `SYMBOL_DIRS` / `SYMBOL_EXTS` / `SYMBOL_FILES` 三个常量之一，漏一种就是那种文件的注释完全脱保。
 ⚠ 两类文件的**保护强度不同**：登记锚点靠 Rust 符号正则，只有 `.rs` / `.mjs` 享受
-「删判据转红」；`.js` / `.html` / `.css` / `.py` / `.ps1` 只过符号体检
+「删判据转红」；`.js` / `.html` / `.css` / `.py` / `.ps1` / `.nsh` / `.nsi` 只过符号体检
 （写错符号 / 用 emoji 会红，删一条判据不会）。
 ⚠ **验收脚本不是闸门**：`tools/verify-batch-*.mjs` / `verify-final.mjs` 是一次性验收，
 既不进 pre-commit 也不进 CI ⇒ 改语言包口径后必须手动复跑（清单与结论见 Wiki 17 §8）。

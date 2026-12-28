@@ -1,5 +1,5 @@
-# 「浏览」腿的独立回归探针：✗ 不得并进 nsis_audit.py —— 同步 SendMessage 点链接会阻塞到
-#   模态框关闭，而关闭只能由本进程消息泵派发，同进程等待 = 自死锁（实测 python ETIMEDOUT）。
+# 「浏览」腿的独立回归探针（已并入 nsis-dryrun.mjs --audit 收尾）：✗ 不得并进 nsis_audit.py —— 同步
+#   SendMessage 点链接会阻塞到模态框关闭，而关闭只能由本进程消息泵派发，同进程等待 = 自死锁（实测 python ETIMEDOUT）。
 #   本脚本从进程外驱动：点「浏览」→ 必须弹现代 IFileOpenDialog（DirectUI 面包屑标志类名）
 #   → ESC 取消不改动编辑框且存活 → 再开框 Enter 确定 → 安装器编辑框回填当前路径且存活。
 # 用法：python tools/local/nsis-browse-probe.py <样本exe>（样本须停在欢迎页，须反斜杠绝对路径）
@@ -162,7 +162,10 @@ def main():
         return 1
     print("ok   弹框为现代 IFileOpenDialog（DirectUI 面包屑齐备）")
     time.sleep(0.6)
-    shot(dlg, r"D:\Code\PeriTray\.superpowers\scratch\pt-browse-modern.png")
+    # 截图落仓库本地暂存目录（不入库）：✗ 不得写死盘符绝对路径，异机 / 目录缺失即抛异常吞掉判据
+    shot_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".superpowers", "scratch")
+    os.makedirs(shot_dir, exist_ok=True)
+    shot(dlg, os.path.join(shot_dir, "pt-browse-modern.png"))
 
     # 把安装器编辑框钉到一个必然存在的目录（%TEMP%），令 SetFolder 定位成功、确定可预期
     target = os.environ["TEMP"]

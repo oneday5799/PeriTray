@@ -107,14 +107,9 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !include "{{installer_hooks}}"
 {{/if}}
 
-; PeriTray 改动：安装段每处 File 抽取后的显式中止接线。
-; ✗ 不得依赖内核自动终止：NSIS 3.11/3.13 没有 FileErrors 类指令，致命 File 写失败
-;   实测（静默）只置 Errors 并继续跑段、退出码 0 ⇒ 不接线失败会被当成成功走到完成页；
-;   接线后静默失败退出码 2，与失败页点叉号的出口语义一致。
-; ✓ 受测指令前一行必须 ClearErrors：Error 标志是全局残留位，插件调用（实测
-;   nsis_tauri_utils::FindProcessCurrentUser 查不到进程即置位）与多数指令成功都不清零，
-;   ✗ 不清就接线会把「上游 helper 的残留」误判成「本条 File 失败」。
-; ⚠ UI 态下内核 File 失败会弹 Abort/Retry/Ignore 错误框，属上游 File 指令行为，不在本页控制面内。
+; PeriTray 改动：安装段每处 File / WriteUninstaller 抽取后的显式中止接线（${Errors} → DetailPrint + Abort）。
+; ✓ 受测指令前一行必须 ClearErrors：Error 标志是全局残留位，受测指令前不清零 = 把上游 helper
+;   的残留误判成本条抽取失败。判据全文与实测依据见 AGENTS「NSIS 安装器 / 卸载器界面」与 Wiki 08 §10。
 !macro PT_CHK_FILE
   ${If} ${Errors}
     DetailPrint "$(PT_WriteFailed)"
@@ -191,7 +186,6 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define MUI_LANGDLL_REGISTRY_VALUENAME "Installer Language"
 
 ; PeriTray 改动：分页向导整体换成单页界面（欢迎 → 原地安装 → 完成），页面声明在 installer-ui.nsh。
-; 原有的「重装 / 卸载旧版」询问页由升级前静默卸载取代（installer-hooks.nsh 的 PREINSTALL 钩子）。
 !insertmacro PT_DECLARE_PAGES
 
 ; PeriTray 改动：完成页「立即启动」经 PT_FN_RUN_APP 调用
@@ -375,7 +369,7 @@ Section WebView2
             ${If} $1 = 0
               DetailPrint "$(webview2InstallSuccess)"
             ${Else}
-              ; PeriTray 改动注：全界面唯一保留的弹窗。只在 MINIMUMWEBVIEW2VERSION 已配置、
+              ; PeriTray 改动：全界面唯一保留的弹窗。只在 MINIMUMWEBVIEW2VERSION 已配置、
               ; 系统已装 WebView2 但版本不够、且 Edge 更新器升级失败时可达；当前 tauri.conf
               ; 未设该项，此支不参与编译（✗ 若日后启用，需连同自绘页口径一并复核）。
               MessageBox MB_ICONEXCLAMATION|MB_ABORTRETRYIGNORE "$(webview2InstallError)" IDIGNORE ignore IDRETRY update_webview

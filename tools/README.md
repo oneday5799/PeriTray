@@ -77,9 +77,10 @@
   本身**：红与跳都要按判据口径复核，✗ 不得为了让脚本绿而改断言（`--selftest` 只证判据逻辑没坏）。
 - `local/nsis-dryrun.mjs` —— NSIS 单页安装器 / 卸载器的**干跑构建 + 矩阵驱动**：把 `tauri build`
   渲染产物按「身份隔离（PeriTrayProto）+ 段模拟」变换成整套变体样本，`--audit` 串起安装器 / 卸载器
-  各场景调 `nsis_audit.py`，跑完清现场。前置 `npm run tauri build -- --bundles nsis`。
+  各场景调 `nsis_audit.py`，收尾跑 `nsis-browse-probe.py` 现代目录框腿，跑完清现场。前置 `npm run tauri build -- --bundles nsis`。
   ✓ 只产隔离样本，✗ 开发机上绝不跑真实 PeriTray 安装器（详见 AGENTS.md NSIS 节）。
-- `local/nsis-browse-probe.py` —— 「浏览…」弹框腿的进程外回归探针：点链接 → 必须弹现代
+- `local/nsis-browse-probe.py` —— 「浏览」弹框腿的进程外回归探针（已并入 `nsis-dryrun.mjs --audit`
+  收尾）：点链接 → 必须弹现代
   IFileOpenDialog（DirectUI 面包屑标志类名）→ ESC 取消不改动编辑框且存活 → 再开框 Enter 确定 →
   回填当前路径且进程存活。✗ 不得并进 `nsis_audit.py`：模态框会挂停页面线程的全部定时器，
   审计的探针握手随之停摆（实测同进程等待自死锁）。
