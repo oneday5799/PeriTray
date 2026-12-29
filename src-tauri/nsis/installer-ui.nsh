@@ -72,7 +72,7 @@
 !define PT_Y_ROW6 514
 !define PT_H_ROW6 24
 ; 编辑框回读容量单一口径：PT_EDITCAP = WM_GETTEXT 的字符数上限，PT_EDITBYTES = 缓冲字节数
-; ✓ 两处长度参数与分配都由此派生，✗ 不得再写字面量（旧版分配 200B 却收 512 字符 ⇒ 长路径必越界毁堆）
+; ✓ 全部长度参数与分配都由这两个常量派生，✗ 不得再写字面量：分配与 count 不同源即越界毁堆
 !define PT_EDITCAP 512
 !define PT_EDITBYTES 1024
 ; 失败态露出内核详情列表的洞：从第 6 行起开到底
@@ -112,6 +112,9 @@ Var PT_Dpi
 Var PT_ClientW
 Var PT_ClientH
 Var PT_Dialog
+; PT_CreateIcon 的跨 System::Call 存值：图标边长（物理像素）与自身模块句柄，✗ 不得留在 $0-$9/$R0-$R9
+Var PT_IcoPx
+Var PT_IcoMod
 Var PT_FontTitle
 Var PT_FontSub
 Var PT_FontBody
@@ -371,7 +374,7 @@ Var PT_PillRect
   ${NSD_OnClick} $PT_hBtnBmp ${HANDLER}
   ${NSD_CreateLabel} $R0 $R2 $R1 $R3 $9
   Pop $PT_hBtnText
-  ; SWP_NOSIZE|SWP_NOMOVE|SWP_NOZORDER = 0x1|0x2|0x10
+  ; SWP_NOSIZE|SWP_NOMOVE|SWP_NOACTIVATE = 0x1|0x2|0x10（SWP_NOZORDER 是 0x4，此处刻意不设：文字层要提到 z 序顶）
   System::Call 'user32::SetWindowPos(p $PT_hBtnText, p 0, i 0, i 0, i 0, i 0, i 0x13)'
   ; 真实点击命中的是文字层（WS_EX_TRANSPARENT 只管绘制顺序，不让鼠标穿透）⇒ 两层都绑
   ${NSD_OnClick} $PT_hBtnText ${HANDLER}
@@ -701,7 +704,8 @@ Var PT_PillRect
     System::Call 'user32::GetWindowLongW(p $HWNDPARENT, i -16) i .r0'
     IntOp $0 $0 & 0x7F3FFFFF
     System::Call 'user32::SetWindowLongW(p $HWNDPARENT, i -16, i r0)'
-    ; 清 ex-style 的 WS_EX_DLGMODALFRAME / WINDOWEDGE / CLIENTEDGE
+    ; 清 ex-style 的 WS_EX_WINDOWEDGE(0x100) / WS_EX_CLIENTEDGE(0x200)。
+    ;   ✗ 不写 WS_EX_DLGMODALFRAME：无框外观已由版式验收核对过，扩掩码属无对照的行为改动
     System::Call 'user32::GetWindowLongW(p $HWNDPARENT, i -20) i .r0'
     IntOp $0 $0 & 0x7FFFFCFF
     System::Call 'user32::SetWindowLongW(p $HWNDPARENT, i -20, i r0)'
@@ -733,6 +737,8 @@ Var PT_PillRect
     CreateFont $PT_FontBody "$(PT_FontUI)" 10 400
     CreateFont $PT_FontBtn "$(PT_FontUI)" 15 400
     CreateFont $PT_FontSmall "$(PT_FontUI)" 9 400
+    ; 标题键字形字体是例外：−/× 的字形量测按 Segoe UI 钉死（依据见 PT_OnMinimize 的 U+2212 判据），
+    ;   换字族则宽度失衡判据作废，✗ 不随 $(PT_FontUI) 切换
     CreateFont $PT_FontCap "Segoe UI" 12 400
     ; 链接字体 = 同号字体的下划线版，度量与正文一致
     CreateFont $PT_FontLink "$(PT_FontUI)" 11 400 /UNDERLINE
@@ -793,6 +799,9 @@ Var PT_PillRect
     StrCpy $PT_hBrowse ""
     StrCpy $PT_hLocCancel ""
     StrCpy $PT_hMin ""
+    ; ✓ 主按钮两层句柄同理作废：悬停轮询的胶囊矩形命中以位图层句柄为坐标原点，旧句柄被新窗口复用即假命中
+    StrCpy $PT_hBtnBmp ""
+    StrCpy $PT_hBtnText ""
     ; ✓ 勾选框句柄与链接同理作废：悬停轮询按句柄比对，旧句柄值可能被新页面的窗口复用
     StrCpy $PT_AgreeChk ""
     StrCpy $PT_DeskChk ""
@@ -817,13 +826,16 @@ Var PT_PillRect
     ${PT_Px} $8 $R1
     ${PT_Px} $7 $R2
     ${PT_CenterX} $R1 $R3
+    StrCpy $PT_IcoPx $R1
     nsDialogs::CreateControl ${__NSD_Icon_CLASS} ${__NSD_Icon_STYLE}|${SS_CENTERIMAGE} ${__NSD_Icon_EXSTYLE} $R3 $R2 $R1 $R1 ""
-    Pop $R0
     ; LoadImage 带 cx/cy 会把多尺寸图标按需要的大小重新取样，比默认 32px 清晰
     ; ✓ 带 LR_SHARED(0x80)：句柄走系统共享缓存，安装器与卸载器各页复用同一枚，✗ 不得 DeleteObject
-    System::Call 'kernel32::GetModuleHandle(i 0) p .R5'
-    System::Call 'user32::LoadImageW(p R5, p 103, i 1, i R1, i R1, i 0x80) p .R5'
-    SendMessage $R0 ${STM_SETICON} $R5 0
+    ; ✓ 模块句柄捕获即转存命名 Var、HWND 的 Pop 排在调用之后：System::Call 清寄存器，✗ 不得用 $R5/$R0 跨调用（AGENTS NSIS 节）
+    System::Call 'kernel32::GetModuleHandle(i 0) p .r1'
+    StrCpy $PT_IcoMod $1
+    System::Call 'user32::LoadImageW(p $PT_IcoMod, p 103, i 1, i $PT_IcoPx, i $PT_IcoPx, i 0x80) p .r1'
+    Pop $R0
+    SendMessage $R0 ${STM_SETICON} $1 0
   FunctionEnd
 
   ; 在当前页面对话框的右上角建「−」最小化键，各页同一位置同一字体
@@ -939,7 +951,11 @@ Var PT_PillRect
     ${EndIf}
     System::Call 'user32::LoadCursorW(p 0, p $PT_CurId) p .r0'
     StrCpy $PT_CurH $0
-    System::Call 'user32::SetClassLongW(p $PT_hBtnBmp, i -12, p $PT_CurH)'
+    ; ✓ 位图控件可能已随换页作废（PT_OpenDialog 置空）：空句柄跳过 STATIC 类这一路，
+    ;   BUTTON 类与 SetCursor 仍生效；句柄在场时才需要它（IDOK 探针只覆盖 BUTTON 类）
+    ${If} $PT_hBtnBmp <> ""
+      System::Call 'user32::SetClassLongW(p $PT_hBtnBmp, i -12, p $PT_CurH)'
+    ${EndIf}
     GetDlgItem $0 $HWNDPARENT 1
     System::Call 'user32::SetClassLongW(p r0, i -12, p $PT_CurH)'
     System::Call 'user32::SetCursor(p $PT_CurH)'
@@ -1130,15 +1146,17 @@ Var PT_PillRect
   FunctionEnd
 
   Function ${P}PT_BtnHoverTimer
-    System::Call 'user32::GetCursorPos(@r0)'
-    ; ✓ POINT 缓冲指针在后续任何 System::Call 之前先转存命名 Var：跨调用存活值不得留在 $0-$9（AGENTS）
-    StrCpy $PT_HvPt0 $0
     ; ✓ 浏览弹窗期间整段跳过（与 PT_ChromeTick 同一门槛，判据见 PT_OnBrowseDir 的 PT_BrowseBusy）：
-    ;   不跳过则手型类光标会经弹窗内的同类控件复活——类副本按窗口类全进程共享，shell 对话框同进程
+    ;   不跳过则手型类光标会经弹窗内的同类控件复活——类副本按窗口类全进程共享，shell 对话框同进程。
+    ;   ✓ 门槛必须排在任何 System::Call 之前：弹窗期间整段一次 API 都不许碰
     ${If} $PT_BrowseBusy <> 0
-      System::Free $PT_HvPt0
       Return
     ${EndIf}
+    ; PT_CURSOR_INPUT_BEGIN：干跑探针在接缝处换装合成坐标（替换腿见 nsis-dryrun.mjs「探针-主按钮合成光标」）
+    System::Call 'user32::GetCursorPos(@r0)'
+    ; PT_CURSOR_INPUT_END
+    ; ✓ POINT 缓冲指针在后续任何 System::Call 之前先转存命名 Var：跨调用存活值不得留在 $0-$9（AGENTS）
+    StrCpy $PT_HvPt0 $0
     ; 悬停手型光标：指针落在任一可点控件上就换手型，离开换回箭头。覆盖清单：
     ; 链接（协议 / 隐私 / 更改 / 浏览 / 取消）、标题条「− / ×」、勾选框（协议 / 桌面 / 启动 / 删数据）
     ; ✓ 新增可点控件必须同批改这份清单与主按钮矩形命中——漏列的控件永远箭头，评审是唯一防线
@@ -1168,23 +1186,27 @@ Var PT_PillRect
         StrCpy $7 1
       ${EndIf}
     ${EndIf}
-    ; ScreenToClient 把缓冲原地改写成客户区坐标（上一步已用它取过屏幕坐标，此处起读的是换算结果）
-    System::Call 'user32::ScreenToClient(p $PT_hBtnBmp, p $PT_HvPt0)'
-    System::Call '*$PT_HvPt0(i .r1, i .r2)'
-    StrCpy $PT_HvX $1
-    StrCpy $PT_HvY $2
-    System::Call 'user32::GetClientRect(p $PT_hBtnBmp, @r3)'
-    StrCpy $PT_HvPt3 $3
-    ; System 插件寄存器名区分大小写：下方取宽高用 $R4 / $R5，这里必须写 .R4 / .R5（探针实测 .r4 落到 $4）
-    System::Call '*$PT_HvPt3(i, i, i .R4, i .R5)'
-    StrCpy $PT_HvW $R4
-    StrCpy $PT_HvH $R5
+    ; ✓ 胶囊命中区只在位图控件在场时判定：句柄随换页作废后 ✗ 不得拿旧句柄做 ScreenToClient
+    ;   （旧句柄值可能被新窗口复用 ⇒ 假命中），不在场页 $6 恒 0，只剩链接/勾选框清单生效
     StrCpy $6 0
-    ${If} $PT_HvX >= 0
-    ${AndIf} $PT_HvX < $PT_HvW
-    ${AndIf} $PT_HvY >= 0
-    ${AndIf} $PT_HvY < $PT_HvH
-      StrCpy $6 1
+    ${If} $PT_hBtnBmp <> ""
+      ; ScreenToClient 把缓冲原地改写成客户区坐标（上一步已用它取过屏幕坐标，此处起读的是换算结果）
+      System::Call 'user32::ScreenToClient(p $PT_hBtnBmp, p $PT_HvPt0)'
+      System::Call '*$PT_HvPt0(i .r1, i .r2)'
+      StrCpy $PT_HvX $1
+      StrCpy $PT_HvY $2
+      System::Call 'user32::GetClientRect(p $PT_hBtnBmp, @r3)'
+      StrCpy $PT_HvPt3 $3
+      ; System 插件寄存器名区分大小写：下方取宽高用 $R4 / $R5，这里必须写 .R4 / .R5（探针实测 .r4 落到 $4）
+      System::Call '*$PT_HvPt3(i, i, i .R4, i .R5)'
+      StrCpy $PT_HvW $R4
+      StrCpy $PT_HvH $R5
+      ${If} $PT_HvX >= 0
+      ${AndIf} $PT_HvX < $PT_HvW
+      ${AndIf} $PT_HvY >= 0
+      ${AndIf} $PT_HvY < $PT_HvH
+        StrCpy $6 1
+      ${EndIf}
     ${EndIf}
 
     ; ✓ 主按钮与填充悬停共用同一门槛后并入手型：未同意协议是禁用态不给手型
@@ -1200,7 +1222,10 @@ Var PT_PillRect
     ${EndIf}
 
     System::Free $PT_HvPt0
-    System::Free $PT_HvPt3
+    ; ✓ Pt3 只在胶囊分支里分配，释放必须同门槛：跳过分支时它还是上一拍的旧指针，再 Free 即双释
+    ${If} $PT_hBtnBmp <> ""
+      System::Free $PT_HvPt3
+    ${EndIf}
 
     ${If} $6 != $PT_BtnHover
       StrCpy $PT_BtnHover $6
@@ -1581,6 +1606,10 @@ Var PT_PillRect
     ; ✓ 失败留在本页时必须重建 PT_ChromeTick：此处安装段已结束，不会再与段线程并发调 System::Call（禁则依据见 PT_InstShow）
     ${NSD_KillTimer} ${P}PT_ChromeTick
     ${NSD_CreateTimer} ${P}PT_ChromeTick 15
+    ; ✓ 悬停轮询必须一并重挂（节拍与 _PT_MainButton 处 60ms 同口径）：失败页 × 已解禁、链接在场，
+    ;   不重挂则可点控件永远箭头——胶囊分支靠 hBtnBmp 已作废自动缺席，不会给死胶囊假手型
+    ${NSD_KillTimer} ${P}PT_BtnHoverTimer
+    ${NSD_CreateTimer} ${P}PT_BtnHoverTimer 60
     ; ✓ 先切 SetDetailsPrint textonly
     ;   依据：出错原因安装段已记进详情列表一遍，这里的 Abort 再写一遍就是重复。
     ;   Abort 不带消息：它只写进已隐藏的状态行，出错原因已由第 5 行给出。
@@ -1712,7 +1741,9 @@ Function PT_RemovePrevious
   ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
   ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
   ; /S：静默卸载不弹向导；_?= 让卸载器原地运行，ExecWait 才等得到它结束
-  StrCpy $R1 "$R1 /S _?=$4"
+  ; ✓ 必须带 /UPDATE：这是「先卸后装」链，旧卸载器不得删 Run 键 / 桌面快捷方式——本安装器随后重建，
+  ;   删了再建之间若用户勾掉「创建快捷方式」就是静默丢入口；卸载器侧解析与守护见 installer.nsi 的 UpdateMode
+  StrCpy $R1 "$R1 /S _?=$4 /UPDATE"
   ClearErrors
   ExecWait '$R1' $0
   ${If} ${Errors}
@@ -1972,8 +2003,7 @@ FunctionEnd
 ; 读编辑框文本到 $9：✗ 不得用 SendMessage WM_GETTEXT 直写变量
 ;   依据：实测 NSIS 只把指针串写进变量，且它按 512 字符越界覆写变量的窄缓冲，
 ;   紧随其后的 nsDialogs::SelectFolderDialog 必崩（最小样本复现，退出码 0xC000041D）
-; ✓ 缓冲按 PT_EDITCAP 口径分配 PT_EDITBYTES 字节（= ×2，UTF-16），拷贝与取串共用同一常量：
-;   分配与 count 不同源即堆越界（旧版 200B 缓冲接 512 字符，浏览回填 260+ 字符长路径必毁堆）
+; ✓ 缓冲与两处 count 全部取自 PT_EDITCAP / PT_EDITBYTES（单一口径与判据见其定义处）
 Function PT_ReadEditOut
   System::Call 'kernel32::LocalAlloc(i 0, i ${PT_EDITBYTES}) p .r0'
   StrCpy $PT_EdBuf $0
@@ -2081,6 +2111,22 @@ Function PT_OnBrowseDir
   ${EndIf}
   Call PT_ReadEditOut
   StrCpy $PT_BrowsePath $9
+  ; ✓ 含引号即弃整串、落对话框默认位置：System::Call 参数按 " 收尾，带引号路径会把
+  ;   SHCreateItemFromParsingName 的实参错位（与提交链 pt_lc_scan「含引号一律判非法」同一口径，
+  ;   此处读的是未提交的编辑框原文，提交链挡不住它）
+  StrCpy $4 0
+  pt_browse_qscan:
+    StrCpy $3 $PT_BrowsePath 1 $4
+    ${If} $3 == ""
+      Goto pt_browse_qdone
+    ${EndIf}
+    ${If} $3 == '"'
+      StrCpy $PT_BrowsePath ""
+      Goto pt_browse_qdone
+    ${EndIf}
+    IntOp $4 $4 + 1
+    Goto pt_browse_qscan
+  pt_browse_qdone:
   StrCpy $PT_CoOwned 0
 
   System::Call 'ole32::CoInitialize(p 0) i .r0'

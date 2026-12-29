@@ -793,6 +793,14 @@ def probe_roundtrip(pid, code, p1=0, p2=0, p3=0, timeout=6.0):
     raise RuntimeError(f"UI 探针超时（cmd={code}, pid={pid}）")
 
 
+def probe_restart(pid):
+    """交互腿收尾重挂生产 tick：异常就地转 fail，✗ 不得裸放 finally（会顶掉腿体原始异常，故障被误归因）。"""
+    try:
+        probe_roundtrip(pid, 2)
+    except Exception as e:
+        fail(f"probe: 收尾重启轮询失败（后续腿可能拿残留态读数）：{e}")
+
+
 def grab_fresh_shot(root, pid):
     r = window_rect(root)
     data = shot_from_screen(r) if point_ours((r.left + r.right) // 2, (r.top + r.bottom) // 2, pid) else None
@@ -872,7 +880,7 @@ def check_main_btn_hover_text(root, pid):
             else:
                 ok(f"hover-btn[{tag}]: 主按钮白字在位（中部近白占比 {wr:.1%}）")
     finally:
-        probe_roundtrip(pid, 2)
+        probe_restart(pid)
 
 
 def check_caption_hover(root, pid):
@@ -929,14 +937,15 @@ def check_caption_hover(root, pid):
             else:
                 ok(f"cap-leave[{tag}]: 离开悬停后底色恢复")
     finally:
-        probe_roundtrip(pid, 2)
+        probe_restart(pid)
 
 
 def check_hand_cursor(root, pid, mode):
-    """悬停手型光标必须覆盖欢迎页全部可点控件：主按钮、−/×、勾选框（BUTTON 类）、更改链路与编辑行的浏览/取消；
-    纯文本标签（版本行）与离开窗口区一律箭头。✓ 判定只读样本线程回执的光标两列（进程外读不到样本线程光标），
+    """悬停手型光标必须覆盖欢迎页全部可点控件：主按钮、−/×、勾选框（BUTTON 类）、协议行两枚链接、
+    更改链路与编辑行的浏览/取消；纯文本标签（「和」连接词、版本行）与离开窗口区一律箭头。
+    ✓ 判定只读样本线程回执的光标两列（进程外读不到样本线程光标），
     ✗ 控件定位只按类名 + 几何（文案随界面语言变，行内取「最右」一类几何锚点）。
-    ✓ mode 非 "installer" 时跳过「更改/编辑行」腿（完成页第 6 行的行内静态是勾选框文字标签，不是链接）。"""
+    ✓ mode 非 "installer" 时跳过「协议行 / 更改 / 编辑行」腿（卸载欢迎页没有协议链接，完成页第 6 行的行内静态是勾选框文字标签，不是链接）。"""
 
     def probe_cursor_at(x, y):
         parts = probe_roundtrip(pid, 1, int(x), int(y), 0)
@@ -992,12 +1001,22 @@ def check_hand_cursor(root, pid, mode):
         else:
             fail("hand-cursor[关闭键]: 未定位到控件")
         chks = [c for c in vis(snap(root)) if c.cls == "Button"]
-        if not chks:
+        if not chks and mode != "done":
+            # ✓ 完成页豁免：卸载器完成页没有勾选框（数据勾选在欢迎页），BUTTON 类腿只在两页有勾选框时才是硬覆盖项
             fail("hand-cursor: 页面上没有 Button 类勾选框（BUTTON 类腿失去覆盖）")
         for c in chks:
             # 禁用勾选框（无应用数据可删）按「灰=不可点」保持箭头
             expect(f"勾选框#{c.h & 0xFFFF:04x}", c, bool(c.en))
         if mode == "installer":
+            # 协议行按几何取三枚内容宽小静态（勾后顺序 = 协议 / 和 / 隐私）：
+            #   提示行与版本行都是全宽框，被宽度过滤天然排除；「和」是普通标签，必须保持箭头
+            row5 = [c for c in row_statics(LAYOUT.PT_Y_ROW5) if c.w <= LAYOUT.px(120)]
+            if len(row5) != 3:
+                fail(f"hand-cursor[协议行]: 行内应为三枚小静态（协议/和/隐私），实际 {len(row5)}")
+            else:
+                expect("协议链接", row5[0], True)
+                expect("和标签", row5[1], False)
+                expect("隐私链接", row5[2], True)
             row6 = row_statics(LAYOUT.PT_Y_ROW6)
             if len(row6) >= 2:
                 expect("更改", row6[-1], True)
@@ -1025,7 +1044,7 @@ def check_hand_cursor(root, pid, mode):
         else:
             ok("hand-cursor[离窗]: 离开后回箭头")
     finally:
-        probe_roundtrip(pid, 2)
+        probe_restart(pid)
 
 
 def check_loc_edit(root, pid):
@@ -1048,23 +1067,26 @@ def check_loc_edit(root, pid):
         user32.SendMessageW(wt.HWND(h), WM_SETTEXT, 0, v)
 
     def note_texts():
-        """提示行（$PT_hNote）的可见文字：按「无效」内容定位，✗ 不得按设计 y 过滤
-        （提示行与协议行同 y，且换页重建后外框 y 会漂）。"""
-        return [c.text for c in vis(snap(root)) if c.cls == "Static" and "无效" in c.text]
+        """提示行（$PT_hNote）的可见文字：复用 note_of 的唯一口径（PT_Y_NOTE 全宽高框），
+        ✗ 不得按内容关键词定位（文案随界面语言变），✗ 也不得按协议行 y 找（提示行在 314，协议行在 468）。"""
+        n = note_of(snap(root))
+        return [n.text] if n is not None else []
 
     def dump_note_row():
         for c in snap(root):
-            if c.cls == "Static" and abs(c.t - LAYOUT.px(LAYOUT.PT_Y_ROW5)) <= 4:
-                print(f"  note-row: t={c.t} y5px={LAYOUT.px(LAYOUT.PT_Y_ROW5)} vis={c.vis} text={c.text!r}")
+            if c.cls == "Static" and abs(c.t - LAYOUT.PT_Y_NOTE) <= LAYOUT.px(6):
+                print(f"  note-row: t={c.t} yNote={LAYOUT.PT_Y_NOTE} vis={c.vis} w={c.w} ht={c.ht} text={c.text!r}")
+    # ✓ 控件一律按几何选（展示行 = 恰好两枚静态：左为路径标签、右为「更改」链接），文案只作断言期望
+    def row6_statics(s):
+        return sorted((c for c in vis(s) if c.cls == "Static"
+                       and abs(c.t - LAYOUT.PT_Y_ROW6) <= LAYOUT.px(2)), key=lambda c: c.l)
     s0 = snap(root)
-    ch = next((c for c in vis(s0) if c.cls == "Static" and c.text == "更改"), None)
-    if ch is None:
-        fail("locedit: 找不到「更改」链接")
+    r6 = row6_statics(s0)
+    if len(r6) < 2:
+        fail(f"locedit: 展示行静态不足两枚（{len(r6)}）")
         return
-    orig = next((c for c in vis(s0) if c.cls == "Static" and c.text.startswith("安装位置：")), None)
-    if orig is None:
-        fail("locedit: 找不到安装位置标签")
-        return
+    ch = r6[-1]
+    orig = r6[0]
     orig_text = orig.text
     click(ch.h)
     time.sleep(0.3)
@@ -1074,7 +1096,7 @@ def check_loc_edit(root, pid):
         return e
 
     def statics_at_row6():
-        return [c for c in vis(snap(root)) if c.cls == "Static" and abs(c.t - orig.t) <= 2]
+        return [c for c in vis(snap(root)) if c.cls == "Static" and abs(c.t - LAYOUT.PT_Y_ROW6) <= LAYOUT.px(2)]
 
     e = edit_of()
     if e is None:
@@ -1087,19 +1109,18 @@ def check_loc_edit(root, pid):
         fail(f"locedit: 编辑框未预填当前安装位置（编辑=[{cur}] 展示行=[{orig_text}]）")
     else:
         ok(f"locedit: 编辑框预填现值 [{cur}]")
-    links = {c.text for c in statics_at_row6()}
-    if not {"浏览", "取消"} <= links:
-        fail(f"locedit: 编辑行缺少 浏览/取消 链接，实际 {sorted(links)}")
-    if "确定" in links:
-        fail("locedit: 「确定」链接应已移除（改为失焦自动确认）")
-    if note_texts():
+    # ✓ 编辑态静态恰好两枚（浏览/取消）即结构正确：「确定」若复活会成第三枚，计数天然覆盖该判据
+    links = statics_at_row6()
+    if len(links) != 2:
+        fail(f"locedit: 编辑行链接应为两枚（浏览/取消），实际 {len(links)}：{sorted(c.text for c in links)}")
+    if any(t.strip() for t in note_texts()):
         fail(f"locedit: 进入编辑态前提示行应为空，实际 {note_texts()}")
 
     # 两枚链接（浏览/取消）的横向间隙必须等于设计 12 逻辑像素（±4 容差）
-    # ✓ len<2 必须 fail：旧版静默跳过 = 「浏览没建出来」也能走完版式腿
-    row = sorted((c for c in statics_at_row6() if c.text in ("浏览", "取消")), key=lambda c: c.l)
+    # ✓ len<2 必须 fail：静默跳过 = 「浏览没建出来」也能走完版式腿
+    row = sorted(links, key=lambda c: c.l)
     if len(row) < 2:
-        fail(f"locedit: 编辑行链接少于两枚（{sorted(c.text for c in statics_at_row6())}）")
+        fail(f"locedit: 编辑行链接少于两枚（{sorted(c.text for c in links)}）")
     else:
         gap1 = row[1].l - row[0].r
         want = LAYOUT.px(12)
@@ -1127,35 +1148,47 @@ def check_loc_edit(root, pid):
     time.sleep(0.3)
     if edit_of() is None:
         fail("locedit: 非法路径竟被接受（编辑行已收起）")
-    elif not any("路径无效" in t for t in note_texts()):
-        fail(f"locedit: 非法路径被拒但提示行没有红字，实际 {note_texts()}")
+    elif not any(t.strip() for t in note_texts()):
+        fail(f"locedit: 非法路径被拒但提示行没有给出拒绝文案，实际 {note_texts()}")
         dump_note_row()
     else:
         ok("locedit: 非法路径失焦被拒并给出提示")
-        # 取消还原
-        canc = next((c for c in statics_at_row6() if c.text == "取消"), None)
-        click(canc.h)
+        # 取消还原：编辑行最右一枚静态
+        canc = sorted(statics_at_row6(), key=lambda c: c.l)
+        if not canc:
+            fail("locedit: 取消还原前编辑行静态消失")
+            return
+        click(canc[-1].h)
         time.sleep(0.3)
         if edit_of() is not None:
             fail("locedit: 取消后编辑行未收起")
         else:
             ok("locedit: 取消还原编辑行")
-        # 合法路径 → 失焦自动确认回写展示行
-        click(next((c for c in vis(snap(root)) if c.cls == "Static" and c.text == "更改"), None).h)
+        # 合法路径 → 失焦自动确认回写展示行（收起后展示行最右 = 「更改」链接）
+        r = row6_statics(snap(root))
+        if len(r) < 2:
+            fail(f"locedit: 还原后展示行静态不足两枚（{len(r)}）")
+            return
+        click(r[-1].h)
         time.sleep(0.3)
         e = edit_of()
         write_edit(e.h, r"D:\TestLoc")
         probe_roundtrip(pid, 6)
         time.sleep(0.3)
         s2 = snap(root)
-        row = next((c for c in vis(s2) if c.cls == "Static" and c.text.startswith("安装位置：")), None)
+        r2 = row6_statics(s2)
+        row = r2[0] if len(r2) >= 2 else None
         if edit_of() is None and row is not None and row.text.lower().endswith(r"d:\testloc"):
             ok("locedit: 合法路径失焦后回写展示行")
         else:
             fail(f"locedit: 合法路径未被回写（展示行=[{row.text if row else None}]）")
         # 恢复原路径，避免影响后续场景；✗ 不得用截自 SS_PATHELLIPSIS 标签的显示文本来恢复
         #   （截断串写回会把居中重排后的行宽改变，版式「各状态一致」判据随之假红）
-        click(next((c for c in vis(snap(root)) if c.cls == "Static" and c.text == "更改"), None).h)
+        r = row6_statics(snap(root))
+        if len(r) < 2:
+            fail(f"locedit: 回写后展示行静态不足两枚（{len(r)}），无法恢复原路径")
+            return
+        click(r[-1].h)
         time.sleep(0.3)
         e = edit_of()
         write_edit(e.h, INSTDIR_DEFAULT)
@@ -1203,7 +1236,7 @@ def check_caption_drag(root, pid):
                 fail(f"drag: 从最小化键按下竟拖动窗口（{r2.left},{r2.top} → {r3.left},{r3.top}）")
     finally:
         SetWindowPos(root, None, orig_l, orig_t, 0, 0, 0x15)
-        probe_roundtrip(pid, 2)
+        probe_restart(pid)
 
 
 def handle_box(mb, pid, out_dir, prefix, where):
@@ -1319,6 +1352,16 @@ def parse_args():
     args = ap.parse_args()
     if not args.preflight and (not args.exe or not args.out):
         ap.error("--exe / --out 必填（--preflight 除外）")
+    # ✓ 路径必须绝对化反斜杠形态：NSIS GetOptions 按「含 / 的片段」匹配旗标，
+    #   正斜杠相对路径里的目录段（如 /PeriTrayProto）会被卸载器误吃成旗标 ⇒ 无窗口静默跑完
+    if args.exe:
+        args.exe = os.path.normpath(os.path.abspath(args.exe))
+    if args.decoy:
+        args.decoy = os.path.normpath(os.path.abspath(args.decoy))
+    if args.data_marker:
+        args.data_marker = os.path.normpath(os.path.abspath(args.data_marker))
+    if args.out:
+        args.out = os.path.normpath(os.path.abspath(args.out))
     return args
 
 
@@ -1681,9 +1724,9 @@ def run(args):
                     ok(f"done: 「创建桌面快捷方式」勾选态 = {want}")
                 else:
                     fail(f"done: 「创建桌面快捷方式」勾选态应为 {want}（BM_GETCHECK={chk}）")
-            # 完成页的勾选框与主按钮同样要过手型光标判据（mode 传非 installer：跳过「更改/编辑行」腿）
-            if args.ui_interact and st == "done":
-                check_hand_cursor(root, pid, "done")
+        # ✓ 完成页的手型光标判据安装 / 卸载都要跑（mode 传 "done"：跳过协议行 / 行内编辑腿，勾选框缺失豁免）
+        if args.ui_interact and "done" in states:
+            check_hand_cursor(root, pid, "done")
         if args.data_marker:
             time.sleep(0.3)
             want = "1" if args.check_data else "0"

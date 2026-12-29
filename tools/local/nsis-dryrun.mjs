@@ -119,6 +119,7 @@ const dryFuncs = [
   '    StrCpy $PT_DryProbeDone "$TEMP\\pt-uiprobe-$0.done"',
   "    Delete $PT_DryProbeCmd",
   "    Delete $PT_DryProbeDone",
+  "    Delete $PT_DryProbeDone.tmp",
   '    ${NSD_CreateTimer} ${P}PT_Dry_TestTick 50',
   "  FunctionEnd",
   "  Function ${P}PT_Dry_Drive",
@@ -156,8 +157,10 @@ const dryFuncs = [
   "      StrCpy $PT_DryCurY -20000",
   "      StrCpy $PT_DryCurL 0",
   "      Call ${P}PT_Dry_Drive",
-  "      ${NSD_CreateTimer} ${P}PT_BtnHoverTimer 30",
-  ...(hasChromeTick ? ['      ${NSD_CreateTimer} ${P}PT_ChromeTick 15'] : []),
+  // ✓ 先杀再挂并取生产同节拍（60/15）：不先杀则重复 code-2 会叠定时器，节拍不同则验收口径失真
+  "      ${NSD_KillTimer} ${P}PT_BtnHoverTimer",
+  "      ${NSD_CreateTimer} ${P}PT_BtnHoverTimer 60",
+  ...(hasChromeTick ? ['      ${NSD_KillTimer} ${P}PT_ChromeTick', '      ${NSD_CreateTimer} ${P}PT_ChromeTick 15'] : []),
   "    ${ElseIf} $PT_DryL0 = 6",
   "      StrCpy $PT_DryBlur 1",
   "      Call ${P}PT_Dry_Drive",
@@ -170,9 +173,11 @@ const dryFuncs = [
   "    StrCpy $PT_DryCurRef $0",
   "    System::Call 'user32::GetCursor() p .r0'",
   "    StrCpy $PT_DryCurH $0",
-  "    FileOpen $PT_DryFh $PT_DryProbeDone w",
+  // ✓ 回执走「写临时名 → Rename」：审计按 .done 存在即读取，直写会让轮询撞见半截文件（缺列→取证误判）
+  "    FileOpen $PT_DryFh $PT_DryProbeDone.tmp w",
   '    FileWrite $PT_DryFh "$PT_DryL0$\\r$\\n$PT_BtnHover$\\r$\\n$PT_DryL1 $PT_DryL2 $PT_DryL3 $R5$\\r$\\n$PT_DryCurH $PT_DryCurRef$\\r$\\n"',
   "    FileClose $PT_DryFh",
+  "    Rename $PT_DryProbeDone.tmp $PT_DryProbeDone",
   "  FunctionEnd",
   "!macroend",
   '!insertmacro _PT_DRY_PROBE ""',
@@ -351,8 +356,8 @@ function writeEnSupportFiles() {
     /  !insertmacro _PT_MainButton "un\." un\.PT_OnUnFinish\n\n  nsDialogs::Show/,
     '  !insertmacro _PT_MainButton "un." un.PT_OnUnFinish\n\n  Call un.PT_Dry_StartProbe\n  nsDialogs::Show');
   probeJobs.sub("探针-主按钮合成光标",
-    /Function \$\{P\}PT_BtnHoverTimer\n    System::Call 'user32::GetCursorPos\(@r0\)'/,
-    "Function ${P}PT_BtnHoverTimer\n    System::Call '*(i $PT_DryCurX, i $PT_DryCurY) p .r0'");
+    /; PT_CURSOR_INPUT_BEGIN[\s\S]*?; PT_CURSOR_INPUT_END/,
+    "; PT_CURSOR_INPUT_BEGIN\n    System::Call '*(i $PT_DryCurX, i $PT_DryCurY) p .r0'\n    ; PT_CURSOR_INPUT_END");
   if (hasChromeTick) {
     probeJobs.sub("探针-页头合成光标",
       /; PT_CHROME_INPUT_BEGIN[\s\S]*?; PT_CHROME_INPUT_END/,
@@ -369,6 +374,15 @@ function writeEnSupportFiles() {
   const kept = uiLines.filter((l) => !/LangString.*LANG_SIMPCHINESE/.test(l));
   const removed = uiLines.length - kept.length;
   if (removed < 1) throw new Error("英文派生失败：installer-ui.nsh 里没匹配到中文 LangString 行");
+  // ✓ 派生正确性 = 双语成对：删掉的每条中文 LangString 必须在英文侧有同名键兜底，
+  //   否则 en 样本运行时该文案直接报「未定义」——只数删除行数放行的是半残派生
+  const langKey = (l) => (l.match(/^\s*LangString\s+(\S+)/) || [])[1];
+  const zhKeys = new Set(uiLines.filter((l) => /^\s*LangString.*LANG_SIMPCHINESE/.test(l)).map(langKey));
+  const enKeys = new Set(uiLines.filter((l) => /^\s*LangString.*LANG_ENGLISH/.test(l)).map(langKey));
+  const missingEn = [...zhKeys].filter((k) => k && !enKeys.has(k));
+  if (zhKeys.size === 0 || missingEn.length > 0) {
+    throw new Error(`英文派生不健全：中文 LangString ${zhKeys.size} 条，缺英文对应 ${missingEn.length} 条（${missingEn.slice(0, 5).join(", ")}）`);
+  }
   // 位图改纯 GDI 现画后 installer-ui.nsh 不再引 ${__FILEDIR__}\res\，en 版只需删中文 LangString 行
   fs.writeFileSync(path.join(outDir, "installer-ui-en.nsh"), "\uFEFF" + kept.join("\n"), "utf8");
 
@@ -483,6 +497,10 @@ function rmRetry(p) {
 // ── 审计驱动 ────────────────────────────────────────────────────────────────
 function cleanMarkers() {
   for (const m of markers) fs.rmSync(path.join(tempDir, m), { force: true });
+  // ✓ 探针 cmd/done/tmp 按 PID 落盘：样本进程崩溃时自身的 Delete 走不到，每腿开工前按前缀全扫兜底
+  for (const f of fs.readdirSync(tempDir)) {
+    if (f.startsWith("pt-uiprobe-")) fs.rmSync(path.join(tempDir, f), { force: true });
+  }
 }
 
 function runAudit(prefix, exe, extra) {
@@ -551,6 +569,8 @@ function scenarioTable() {
     { prefix: "zh-downgrade-btn", src: "PeriTrayProto-dryrun", exe: exe("PeriTrayProto-dryrun"), preVer: "99.0.0", extra: ["--expect-btn-text", "降级", "--guard"] },
     { prefix: "en-downgrade-btn", src: "PeriTrayProto-en", exe: exe("PeriTrayProto-en"), preVer: "99.0.0", extra: ["--expect-btn-text", "Downgrade", "--guard"] },
     { prefix: "un-zh", sample: "un-zh", exe: un("un-zh"), extra: ["--mode", "uninstaller", "--guard"] },
+    // ✓ 卸载器也必须走交互腿：手型光标覆盖清单与勾选框 BUTTON 类腿是双端共用代码，✗ 只测安装器会漏掉整半
+    { prefix: "un-zh-ui-interact", sample: "un-zh", exe: un("un-zh"), extra: ["--mode", "uninstaller", "--ui-interact", "--guard"] },
     { prefix: "un-zh-fail", sample: "un-zh-fail", exe: un("un-zh-fail"), extra: ["--mode", "uninstaller", "--guard"] },
     { prefix: "un-en", sample: "un-en", exe: un("un-en"), extra: ["--mode", "uninstaller", "--guard"] },
     { prefix: "un-en-fail", sample: "un-en-fail", exe: un("un-en-fail"), extra: ["--mode", "uninstaller", "--guard"] },
@@ -602,6 +622,9 @@ function cleanup(beforeUn) {
   }
   for (const m of markers) {
     if (fs.existsSync(path.join(tempDir, m))) left.push(`残留标记 ${m}`);
+  }
+  for (const f of fs.readdirSync(tempDir)) {
+    if (f.startsWith("pt-uiprobe-")) left.push(`残留探针文件 ${f}`);
   }
   // ✓ 同样按快照差集判残留：用户自己历史的 ~nsu* 不算本次遗留（✗ 直接全数会误伤）
   for (const d of snapshotUnCopies()) {
