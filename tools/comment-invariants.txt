@@ -2127,6 +2127,8 @@ tools/local/dlna_probe_lib.mjs	<file>	✗	6
 tools/local/dlna_soap_fault.mjs	<file>	✗	4
 tools/local/dlna_ssdp_probe.mjs	<file>	✓	1
 tools/local/dlna_ssdp_probe.mjs	<file>	✗	6
+tools/local/nsis-dryrun.mjs	<file>	✓	27
+tools/local/nsis-dryrun.mjs	<file>	✗	12
 tools/local/verify-b14.mjs	<file>	✗	2
 tools/local/verify-enum-i18n.mjs	<file>	✓	25
 tools/local/verify-enum-i18n.mjs	<file>	✗	16
@@ -2143,4 +2145,4 @@ tools/svg-offset.mjs	<file>	✗	5
 tools/verify-batch-4.mjs	<file>	✓	5
 tools/verify-batch-4.mjs	<file>	✗	8
 
-# FLOOR	✗+✓ 总数下界	3923
+# FLOOR	✗+✓ 总数下界	3962

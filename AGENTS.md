@@ -199,21 +199,64 @@ beta 跳过 Wiki 校准轮，正式版必做。**详见 Wiki 09。**
 ✓ **安装器语言核对**：`bundle.windows.nsis.languages` 必须为 `["English", "SimpChinese"]` 且
 **English 居首**——NSIS 按系统 UI 语言自动选、表内无匹配时回落首项，即「默认英文、安装器不弹选择框」；
 向导实际显示语言由用户真机核对。
-⚠ **卸载向导的语言框压不掉**（与 `displayLanguageSelector` 无关）：模板只 `!define` 了
-`MUI_LANGDLL_REGISTRY_*` 三件套、卸载时 `DeleteRegValue`，**全程无人写入该值** ⇒
-`MUI_UNGETLANGUAGE` 必落进 `MUI_LANGDLL_DISPLAY` 分支（判据见生成物 `installer.nsi` 的
-`!if "${DISPLAYLANGUAGESELECTOR}"` 门与 `un.onInit`）。要压制得自定义 nsi 模板，本期不做。
+⚠ **卸载向导的语言框已随自定义模板压掉**（旧结论「压不掉、本期不做」作废）：上游
+`MUI_UNGETLANGUAGE` 在 `Installer Language` 注册表值为空时必落进 `MUI_LANGDLL_DISPLAY` 弹框，
+而安装期无人写入该值（MUI 只在安装页 leave 写）⇒ 原版卸载每次弹语言框。自定义模板改用
+`PT_UNGETLANGUAGE`（`installer-ui.nsh`）：`GetUserDefaultUILanguage` → 只写 `$LANGUAGE`，
+✗ 不读注册表残留值、不弹框，与安装器「按系统 UI 语言自动选」同一口径。判据详见下一节与 Wiki 08 §10。
 ✗ 语言取值必须是合法 NSIS 语言名（`SimpChinese`，不是 `zh-CN`）。
 ✗ 不要开 `displayLanguageSelector`：需求是按系统语言自动识别，弹选择框是多做一步。
+
+## NSIS 安装器 / 卸载器界面（`src-tauri/nsis/`）
+
+单页自绘安装界面（无框圆角、原地进度胶囊、无分页向导），由自定义模板 + 钩子实现：
+`installer.nsi`（上游 CLI 模板 + 以「PeriTray 改动」注释为逐处锚点）、`installer-ui.nsh`（界面全部）、
+`installer-hooks.nsh`（入口 + 前/后钩子宏）。按钮 / 进度胶囊的圆角底色由**运行期纯 GDI32 现画 HBITMAP**
+（`PT_MakePill`，无位图资源、不引 gdiplus）。判据全文见 **Wiki 08 §10**。
+
+- ✓ **升级 `@tauri-apps/cli` 后必须比对** `installer.nsi` 与新版上游模板
+  （`crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi`）并逐条合并；改动处以「PeriTray 改动」
+  开头，✗ 不得顺手改写上游行（否则 diff 对不上）。
+- ✓ **钩子必须排在全部 `!define` / `Var` / `!addplugindir` 之后接入**（界面要用模板的 define、
+  变量与 `nsis_tauri_utils` 插件）；被 include 的文件 ✓ 必须用 `${__FILEDIR__}` 拼绝对路径
+  （makensis 的 `!include` 相对路径不搜被包含文件所在目录）。
+- ✓ **`SetCtlColors` 的颜色必须是编译期字面量**，✗ 不得经 `$` 变量传入（传变量整行变黑条，
+  矩形与文字都对但底色错乱）。
+- ✓ **`WindowFromPoint` 的 POINT 按值入栈**（`System::Call` 直接给 `i,x;i,y`），✗ 不得传指针。
+- ✓ **`System::Call` 会破坏 `$0-$9` / `$R0-$R9`**：跨多条 `System::Call` 存活的值（GDI 句柄、尺寸、
+  输入色）✓ 必须放命名 Var，✗ 存这些寄存器会被冲成垃圾。
+- ✓ **GDI 画刷色是 COLORREF `0x00BBGGRR`**，与 `SetCtlColors` 的 `0xRRGGBB` 红蓝反序：
+  把语言包 / define 里的 `0xRRGGBB` 喂 `CreateSolidBrush` 前 ✓ 必须换序，否则蓝画成橙。
+- ✓ **任何路径都不得弹确认框**：运行中的程序直接结束，强杀失败只在主按钮上方提示行写红字、页面
+  原地不动；⚠ 段内 `Abort "msg"` 非静默模式不弹框，失败态由 `PT_InstLeave` 经 `IfAbort` 接成。
+- ✓ **安装段每处 `File` / `WriteUninstaller` 前必须 `ClearErrors`、抽取后接 `PT_CHK_FILE`
+  （IfErrors → DetailPrint + Abort）**：NSIS 3.11/3.13 没有 FileErrors 类指令，致命 File 写失败
+  只置 Errors 并**继续跑段**（静默探针实测：后继指令照跑、退出码 0）；✗ 指望内核自动终止 =
+  失败被当成成功走到完成页。Error 标志是全局残留位：插件调用查不到进程即置位、`File` 成功不清，
+  ✗ 受测指令前不清零 = 把上游 helper 的残留误判成本条抽取失败。
+  接线后静默失败退出码 2，与失败页点叉号同一出口语义；⚠ UI 态内核会弹 A/R/I 错误框，属上游
+  `File` 行为、不在自绘页控制面内（→ Wiki 08 §10）。
+- ✗ **开发机上绝不运行真实 PeriTray 安装器**（会覆盖用户正在用的应用）；验收一律走
+  `tools/local/nsis-dryrun.mjs` 的 PeriTrayProto 隔离样本（矩阵判据见 `nsis_audit.py`；
+  现代目录框由 `nsis-browse-probe.py` 进程外驱动，已并入 `--audit` 矩阵）。
+- ✓ **安装器界面文案的唯一来源是 `PT_DECLARE_LANG` 的 `LangString`**（zh + en 两套）——
+  这是「界面文案纪律」的**例外**：安装期应用语言包尚未就位，NSIS 拿不到
+  `src-tauri/locales/*.json`，故文案独立在 nsh 里；✗ 与前端 i18n 不共享，改一处不联动另一处。
+  ⚠ 例外中的例外：卸载页「删除应用程序数据」勾选复用模板内置 `$(deleteAppData)` 文案与
+  `$DeleteAppDataCheckboxState` 状态变量——它与内核清理段同源，✗ 不得在 `PT_DECLARE_LANG`
+  另立同义第二套（两套勾一漏一即界面承诺与实际清理脱钩）。
+- ✓ **`.nsi` / `.nsh` 的承重注释进 `check-comment-invariants.mjs` 的 `SYMBOL_EXTS`**（只过符号体检，
+  不进登记锚点——强度分层见「符号集覆盖纪律」）。
 
 ## 提交自动闸门（强制）
 
 `.git/hooks/pre-commit` 依次跑：`node tools/check.mjs` →
 （`src-tauri/locales` / `src-tauri/dist` / `src-tauri/src` / `tools/i18n-debt.txt` /
 `tools/check-i18n.mjs` 有暂存改动时）`check-i18n.mjs` →
-（`src-tauri/src` / `src-tauri/dist` / `tools` 有暂存改动时）`check-comment-invariants.mjs` →
+（`src-tauri/src` / `src-tauri/dist` / `src-tauri/nsis` / `tools` 有暂存改动时）`check-comment-invariants.mjs` →
 （Rust 暂存改动时）`cargo fmt --check` + `check-rust-warnings.mjs` + `check-clippy.mjs --optional`。
-✗ **触发路径不得漏 `src-tauri/dist`**：符号体检管的就是 dist 注释，漏列 ⇒ 纯前端提交一次都不跑。
+✗ **触发路径不得漏 `src-tauri/dist` / `src-tauri/nsis`**：符号体检管的就是这两处的注释，
+漏列 ⇒ 纯前端 / 纯安装器提交一次都不跑。
 CI 另跑 `tools/doc-table-audit.mjs`（**pre-commit 不接**：文档变更频率低，
 且 pre-commit 要守住增量预算），并把 `check-comment-invariants.mjs` 与
 `check-i18n.mjs --selftest` **全量复跑**（本地只在对应路径有暂存改动时跑）。
@@ -251,7 +294,7 @@ B 的 en 值 / 理由），✗ 不是把不同 surface 的文案合并成一键�
 ✓ 新增一种带注释的文件形态 ⇒ 必须同批登记进 `check-comment-invariants.mjs` 的
 `SYMBOL_DIRS` / `SYMBOL_EXTS` / `SYMBOL_FILES` 三个常量之一，漏一种就是那种文件的注释完全脱保。
 ⚠ 两类文件的**保护强度不同**：登记锚点靠 Rust 符号正则，只有 `.rs` / `.mjs` 享受
-「删判据转红」；`.js` / `.html` / `.css` / `.py` / `.ps1` 只过符号体检
+「删判据转红」；`.js` / `.html` / `.css` / `.py` / `.ps1` / `.nsh` / `.nsi` 只过符号体检
 （写错符号 / 用 emoji 会红，删一条判据不会）。
 ⚠ **验收脚本不是闸门**：`tools/verify-batch-*.mjs` / `verify-final.mjs` 是一次性验收，
 既不进 pre-commit 也不进 CI ⇒ 改语言包口径后必须手动复跑（清单与结论见 Wiki 17 §8）。

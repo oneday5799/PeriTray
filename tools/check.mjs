@@ -674,14 +674,14 @@ for (const f of fs.readdirSync(path.join(DIST, "scripts"))) {
         if (m) trigger = m[1];
       }
       recognized.add(idx);
-      const missing = ["src-tauri/src", "src-tauri/dist", "tools"].filter(
+      const missing = ["src-tauri/src", "src-tauri/dist", "src-tauri/nsis", "tools"].filter(
         (p) => !trigger || !trigger.split(/\s+/).includes(p),
       );
       if (missing.length) {
         errors.push(
           `tools/pre-commit 第 ${idx + 1} 行的承重注释闸门触发路径不完整（实得 ${JSON.stringify(trigger)}）：\n` +
             `    缺 ${missing.map((m) => `\`${m}\``).join(" / ")} ⇒ 该路径下的纯改动提交不会跑\n` +
-            `    check-comment-invariants，dist 的注释符号体检形同虚设。`,
+            `    check-comment-invariants，dist 与 nsis 的注释符号体检形同虚设。`,
         );
       }
     }
